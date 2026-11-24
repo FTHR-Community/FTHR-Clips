@@ -22,8 +22,8 @@ Use the x86-64 AppImage on a graphical Linux desktop with glibc 2.35 or newer. U
 | Session or feature | What to have running |
 | --- | --- |
 | KDE Plasma or GNOME on Wayland | PipeWire, the session D-Bus, `xdg-desktop-portal` and your desktop’s ScreenCast portal backend. Approve the screen or window in the desktop picker. |
-| Hyprland or another supported Wayland compositor | Direct output capture uses wlr-screencopy or ext-image-copy-capture. Window capture requires a window-capable ScreenCast portal. Direct output screenshots use `grim`. |
-| Native X11 | `xrandr` for display capture. Local window capture uses the X server’s Composite and X-Resource extensions. A verified window can be used for **Game Profiles** and **Allowed games**. Profiles match the executable path, so games launched by the same Java binary share that identity. |
+| Hyprland or another supported Wayland compositor | Direct output capture uses wlr-screencopy or ext-image-copy-capture. Window capture requires a window-capable ScreenCast portal. Direct output screenshots use `grim`. Desktops that provide a Screenshot portal can also offer an interactive picker. |
+| Native X11 | `xrandr` for display capture. Local window capture uses the X server’s Composite and X-Resource extensions. A verified window can be used for **Game Profiles** and **Allowed games**. Executable matching is available on native X11. Profiles match the executable path, so games launched by the same Java binary share that identity. |
 | Desktop sound and microphone | A running PulseAudio server or PipeWire with its PulseAudio compatibility service, plus permission to use the microphone in the desktop sound settings. |
 | Optional features | A mapped controller and the SDL2 runtime for controller shortcuts. Netcat (`nc` with Unix socket support) for command-based shortcuts. A working desktop tray for **Keep running when closed**. |
 
@@ -62,4 +62,4 @@ Open the upload settings to install and enable the optional uploader and choose 
 - **Editor has no picture** — Start the AppImage from a terminal and check the Qt multimedia diagnostic. Remove a previously configured `QT_MEDIA_BACKEND=windows` override from the launch environment. Try the same clip with software H.264.
 - **More diagnostics** — Application logs live under `~/.fthr/logs/`; capture diagnostics include `~/.fthr/diagnostics/<session>/engine.log`. In a source checkout, `bash tools/linux_system_report.sh` and `bash tools/linux_appimage_report.sh /path/to/FTHRClips.AppImage` produce support reports. Review paths and device names before sharing them.
 
-This build was exercised on controlled Linux display and audio devices. The physical microphone, GPU encoders, KDE/GNOME permission dialogs, controller hardware, phone transfers and a live Discord client still need hardware or service testing.
+Recording and simultaneous replay saves were tested on X11 and headless Sway with virtual audio devices. The packaged editor played back the resulting X11 recording. The physical microphone, GPU encoders, KDE/GNOME permission dialogs, controller hardware, phone transfers and a live Discord client still need hardware or service testing.

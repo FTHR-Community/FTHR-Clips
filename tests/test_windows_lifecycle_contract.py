@@ -1,6 +1,8 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_SOURCE = (ROOT / 'FTHR_UI' / 'main.py').read_text(encoding='utf-8')
@@ -10,7 +12,6 @@ ENGINE_SOURCE = (ROOT / 'FTHRcapture' / 'FTHRclips' / 'src' / 'main.cpp').read_t
     encoding='utf-8')
 ENGINE_HEADER = (ROOT / 'FTHRcapture' / 'FTHRclips' / 'include' / 'shared_memory.h').read_text(
     encoding='utf-8')
-LAUNCHER = (ROOT / 'launch_windows.bat').read_text(encoding='utf-8')
 
 
 def test_background_mode_defers_heavy_main_ui_but_starts_core_services():
@@ -58,4 +59,12 @@ def test_source_engine_discovery_is_shared_and_frozen_uses_its_bundle():
     assert "bundled_engine = Path(sys._MEIPASS) / 'engine' / 'FTHRClips.exe'" in MAIN_SOURCE
     assert 'self.engine_path = bundled_engine if bundled_engine.is_file() else None' in MAIN_SOURCE
     assert 'print(f"Engine found: {self.engine_path.resolve()}")' in MAIN_SOURCE
-    assert 'FTHR_UI\\core\\engine_discovery.py' in LAUNCHER
+
+
+def test_windows_source_launcher_uses_shared_engine_discovery():
+    launcher = ROOT / 'launch_windows.bat'
+    try:
+        source = launcher.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        pytest.skip('This source checkout does not include launch_windows.bat')
+    assert 'FTHR_UI\\core\\engine_discovery.py' in source

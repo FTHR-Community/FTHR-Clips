@@ -84,6 +84,6 @@ this is just a unordered list of things that we need to address as we move on, p
 - capture card doesn't always display correct amount of seconds of the actual clip but rather follows the selected length even if it wasn't reached
 - The manual recording timer shows approximate elapsed time; the saved notification reports measured video duration when available. Physical start/stop timing and long recordings remain part of hardware qualification.
 - Linux ScreenCast portal capture can temporarily appear as "CAPTURE STALLED"
-  while the desktop's first-run screen picker is open. The picker controls the
-  selected screen; the separate screenshot path still depends on `grim` and is
-  not proven by working portal video capture.
+  while the desktop's first-run picker is open. Wayland screenshots use `grim`
+  for direct output capture or a separate interactive Screenshot portal when
+  the desktop provides one.
