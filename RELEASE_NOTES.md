@@ -6,7 +6,7 @@
 - Select a local X11 window, apply per-executable game profiles and use allowed-game rules. Window capture keeps its selected source when another window covers it.
 - Adds Linux controller shortcuts, tray and login integration, browser overlays and an optional Catbox/SFTP uploader. [Linux setup guide](docs/linux.md)
 - The x86-64 AppImage targets Ubuntu 22.04 and glibc 2.35. Qualification covered FUSE and extract-and-run startup in WSLg and overlapping recording and replay on X11 and headless Sway. The packaged editor played the resulting manual recording with both audio tracks.
-- Physical GPU, audio, compositor, and distribution qualification remains open.
+- Native Linux GPU driver, physical audio, desktop portal and cross-distribution qualification remains open.
 
 ## 23 November 2026 — Windows update
 

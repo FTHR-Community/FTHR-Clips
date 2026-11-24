@@ -11321,12 +11321,24 @@ class MainWindow(QMainWindow):
             expected_config: CaptureConfig | None = None,
             expected_token: int | None = None) -> None:
         """Defer encoder inspection without letting a stale timer read new state."""
+        deadline = time.monotonic() + 30.0
+
         def check_if_current():
             if (not self._owns_engine_attempt(generation, process, bridge)
                     or (expected_token is not None
                         and not self._owns_capture_apply(
                             expected_token, expected_config))):
                 return
+            if sys.platform.startswith('linux') and not bridge.get_active_codec():
+                # The engine connects IPC before probing FFmpeg candidates.
+                # Wait for a name, a terminal failure, or the startup deadline.
+                status = bridge.get_status()
+                if (status.get('connected')
+                        and not (status.get('capture_health_flags', 0)
+                                 & CaptureHealthFlag.BACKEND_FAILED)
+                        and time.monotonic() < deadline):
+                    QTimer.singleShot(500, check_if_current)
+                    return
             self._check_hardware_encoding_status(
                 expected_generation=generation,
                 expected_process=process,

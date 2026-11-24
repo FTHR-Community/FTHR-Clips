@@ -507,6 +507,9 @@ def test_queued_handshake_failure_maps_public_code_by_native_evidence(
     import main
 
     events = []
+    queued_retries = []
+    monkeypatch.setattr(main.QTimer, 'singleShot',
+                        lambda _delay, callback: queued_retries.append(callback))
     monkeypatch.setattr(main, 'emit_event',
                         lambda *args, **kwargs: events.append((args, kwargs)))
     host = _host(main, _Bridge(), startup_text=startup_text)
@@ -516,6 +519,7 @@ def test_queued_handshake_failure_maps_public_code_by_native_evidence(
     targets[0]()
     assert len(host._queued_callbacks) == 1
     host._queued_callbacks.pop()()
+    assert len(queued_retries) == (1 if expected_code == 'Error 004' else 0)
 
     assert host._errors[-1][0][0] == expected_title
     context = host._errors[-1][1]['diagnostic_context']
