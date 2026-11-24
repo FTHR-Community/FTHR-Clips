@@ -27,6 +27,16 @@ Use the x86-64 AppImage on a graphical Linux desktop with glibc 2.35 or newer. U
 | Desktop sound and microphone | A running PulseAudio server or PipeWire with its PulseAudio compatibility service, plus permission to use the microphone in the desktop sound settings. |
 | Optional features | A mapped controller and the SDL2 runtime for controller shortcuts. Netcat (`nc` with Unix socket support) for command-based shortcuts. A working desktop tray for **Keep running when closed**. |
 
+### Ubuntu 22.04 package names
+
+On an Ubuntu desktop, try the app with the desktop’s existing sound and screen-sharing services first. If you need the FUSE 2 library, the `pactl` sound diagnostic or the `xrandr` display tool, install them with the following command.
+
+```bash
+sudo apt install libfuse2 pulseaudio-utils x11-xserver-utils
+```
+
+If the Wayland picker is missing, install `xdg-desktop-portal` and the backend for your session (`xdg-desktop-portal-gnome` on GNOME or `xdg-desktop-portal-kde` on Plasma), then log out and back in. For optional features, Ubuntu provides `libsdl2-2.0-0` for controllers, `netcat-openbsd` for command shortcuts, `gvfs-backends` for MTP and `bluez` for Bluetooth. Package names can differ on other distributions.
+
 ## Make a recording with microphone audio
 
 1. Open **Source**. For a display choose **Desktop** and your monitor. For a window choose **Window / Game**, then select the running window on X11 or approve it in your desktop’s picker. Select the window again after restarting its application. A native X11 window replay reads the selected window’s backing image, even when another window covers it. This mode omits the desktop pointer. If capture stops after the window is minimized or resized, restore it and reselect it.
@@ -49,7 +59,7 @@ For controller shortcuts, connect the controller, select the controller binding 
 
 The keyboard overlay accepts a browser source URL. Enter the visualizer’s HTTPS URL or its supported local HTTP address, apply it, and check the preview. The embedded browser uses the desktop’s Chromium sandbox. A native X11 session also supports selecting a visualizer window.
 
-Use **Settings → Plugins** to install the optional Discord Rich Presence or Send to Phone package from the delivery folder. Discord uses a running desktop client with activity sharing enabled. For USB transfers, unlock the Android phone, enable File transfer, and open its storage in a file manager using GVfs MTP. For Bluetooth, pair the phone in your desktop settings, install the BlueZ tools (`bluetoothctl` and `sdptool`), then enable receiving in the mobile app.
+Use **Settings → Plugins** to install the optional Discord Rich Presence or Send to Phone package from the delivery folder. Discord uses a running desktop client with activity sharing enabled. For USB transfers, unlock the Android phone, enable File transfer, and open its storage in a file manager using GVfs MTP. For Bluetooth, pair the phone in your desktop settings, install the BlueZ tools (`bluetoothctl` and `sdptool`), then enable Bluetooth receiving in the FTHR Clips mobile app under **Settings → Clip transfer**.
 
 Open the upload settings to install and enable the optional uploader and choose a provider. Catbox and SFTP are available. For SFTP, obtain the host’s SHA256 fingerprint from the server administrator, configure the remote directory and public HTTPS folder, and unlock your desktop Secret Service keyring to store the password. Uploads and sharing are optional.
 
