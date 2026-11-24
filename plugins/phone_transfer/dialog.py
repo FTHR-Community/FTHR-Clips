@@ -1,6 +1,7 @@
 """The phone picker and the background transfer lifecycle."""
 from contextlib import nullcontext
 import logging
+import sys
 from pathlib import Path
 from threading import Event, Thread
 
@@ -34,7 +35,9 @@ def button(text, *, primary=False):
 
 
 def open_bluetooth_settings(parent):
-    if not QDesktopServices.openUrl(QUrl('ms-settings:bluetooth')):
+    if sys.platform.startswith('linux'):
+        FthrMessageDialog.information(parent, 'Bluetooth settings', 'Open your desktop Bluetooth settings and pair your phone.')
+    elif not QDesktopServices.openUrl(QUrl('ms-settings:bluetooth')):
         FthrMessageDialog.warning(parent, 'Bluetooth settings',
                                   'Open Bluetooth & devices in Windows Settings.')
 

@@ -277,17 +277,19 @@ sudo apt install build-essential cmake pkg-config binutils \
   libswscale-dev libswresample-dev \
   libwayland-dev wayland-protocols libwayland-bin \
   libpipewire-0.3-dev libdbus-1-dev patchelf \
+  libxcb-composite0-dev libxcb-res0-dev \
   libpulse-dev libportaudio2 \
+  libnspr4 libnss3 libxcomposite1 libxdamage1 libxtst6 libxkbfile1 \
   libegl1 libxcb-cursor0 libxkbcommon-x11-0
 
 # Arch
 sudo pacman -S base-devel cmake pkgconf binutils ffmpeg wayland wayland-protocols \
-  pipewire dbus libpulse portaudio patchelf
+  pipewire dbus libpulse libxcb portaudio patchelf
 
 # Fedora
 sudo dnf install gcc-c++ cmake pkgconf ffmpeg-devel wayland-devel \
   wayland-protocols-devel pipewire-devel dbus-devel pulseaudio-libs-devel \
-  portaudio patchelf
+  libxcb-devel portaudio patchelf
 ```
 
 The PipeWire and D-Bus development packages provide headers for the ScreenCast
@@ -398,10 +400,12 @@ sudo usermod -aG audio "$USER"   # then log out and back in
 ### 5. AppImage
 
 ```bash
+python -m pip install -r requirements-uploader.txt
 bash build_linux.sh
 ```
 
-Steps: dependency check → engine build → PyInstaller bundle → strip unused
+Steps: dependency check → engine build → seal the optional uploader →
+PyInstaller bundle → strip unused
 libraries → smoke test → assemble AppDir → **licence verification** →
 `appimagetool` → glibc-baseline gate → checksum. The filename carries the
 version from `FTHR_UI/version.py`. The checksum and success banner are created
@@ -411,6 +415,11 @@ are fetched through the pinned manifest in
 size/SHA-256 verification and atomic cache replacement. The runtime is passed
 explicitly with `--runtime-file`; the build never downloads a mutable
 `continuous` runtime.
+
+The optional browser overlay runs Qt WebEngine's Chromium sandbox. Launch the
+AppImage as a regular user on a system that allows Chromium's user namespaces.
+The upload extension stays dormant until the user accepts its terms in
+FTHR Clips. Saving SFTP passwords uses the desktop Secret Service.
 
 #### Portable glibc baseline (issue #28)
 

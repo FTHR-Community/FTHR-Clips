@@ -3,6 +3,8 @@
 #include "capture_config_limits.h"
 #include "shared_memory.h"
 #include <algorithm>
+#include <sstream>
+#include <charconv>
 #include <chrono>
 #include <iostream>
 #include <cstdlib>
@@ -35,10 +37,26 @@ int main(int argc, char* argv[]) {
     // Keep positional arguments aligned with the UI and Windows engine.
     // See docs/engine-startup.md for platform differences and reserved slots.
 
-    if (argc == 2 && std::strcmp(argv[1], "--list-playback-devices") == 0) {
+    if (argc == 5 && std::strcmp(argv[1], "--preview-microphone") == 0) {
+        const bool listen = std::strcmp(argv[3], "listen") == 0;
+        if (!listen && std::strcmp(argv[3], "meter") != 0) return 1;
+        return fthr::PreviewMicrophone(argv[2], listen, std::min(200u, arg_u32(argv, 4, 100)));
+    }
+    if (argc == 3 && std::strcmp(argv[1], "--probe-encoder") == 0) {
+        if (std::strcmp(argv[2], "--audio-exclusions-capability") == 0)
+            std::cout << "FTHR_AUDIO_EXCLUSIONS_CAPABILITY_V1" << std::endl;
+        else if (std::strcmp(argv[2], "--audio-backup-capability") == 0)
+            std::cout << "FTHR_AUDIO_BACKUP_CAPABILITY_V1" << std::endl;
+        else return 1;
+        return 0;
+    }
+    if (argc == 2 && (std::strcmp(argv[1], "--list-playback-devices") == 0
+                      || std::strcmp(argv[1], "--list-microphones") == 0)) {
         std::vector<fthr::AudioEndpoint> endpoints;
         std::string error;
-        const bool ok = fthr::EnumeratePlaybackSinks(&endpoints, &error);
+        const bool ok = std::strcmp(argv[1], "--list-microphones") == 0
+            ? fthr::EnumerateMicrophones(&endpoints, &error)
+            : fthr::EnumeratePlaybackSinks(&endpoints, &error);
         std::cout << (ok ? fthr::FormatEndpointListJson(endpoints)
                          : fthr::FormatEndpointListError(error)) << std::endl;
         return ok ? 0 : 1;
@@ -50,15 +68,30 @@ int main(int argc, char* argv[]) {
 
     fthr::CaptureConfig cfg{};
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--capture-cursor") != 0) continue;
-        if (i + 1 >= argc || (std::strcmp(argv[i + 1], "0") != 0
-                            && std::strcmp(argv[i + 1], "1") != 0)) {
-            std::cerr << "FTHR_STARTUP_ERROR: --capture-cursor requires 0 or 1"
-                      << std::endl;
-            return 1;
-        }
-        cfg.capture_cursor = std::strcmp(argv[i + 1], "1") == 0;
-        // Remove named cursor arguments before the replay parser consumes its
+        if (std::strcmp(argv[i], "--audio-exclusions") == 0) {
+            if (++i >= argc || !argv[i][0]) return 1;
+            std::istringstream names(argv[i]);
+            std::string name;
+            while (std::getline(names, name, '|')) {
+                if (name.empty() || name.size() > 128 || cfg.excluded_programs.size() >= 64 ||
+                    name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789 ._+()'-") != std::string::npos)
+                    return 1;
+                cfg.excluded_programs.insert(name);
+            }
+            --i;
+        } else if (std::strcmp(argv[i], "--keep-system-audio-backup") == 0) {
+            if (i + 1 >= argc || std::strcmp(argv[i + 1], "0") != 0) return 1;
+            cfg.keep_audio_backup = false;
+        } else if (std::strcmp(argv[i], "--capture-cursor") == 0) {
+            if (i + 1 >= argc || (std::strcmp(argv[i + 1], "0") != 0
+                                && std::strcmp(argv[i + 1], "1") != 0)) {
+                std::cerr << "FTHR_STARTUP_ERROR: --capture-cursor requires 0 or 1"
+                          << std::endl;
+                return 1;
+            }
+            cfg.capture_cursor = std::strcmp(argv[i + 1], "1") == 0;
+        } else continue;
+        // Remove named capture arguments before the replay parser consumes its
         // named tail and the legacy positional arguments are interpreted.
         for (int j = i; j + 2 < argc; ++j) argv[j] = argv[j + 2];
         argc -= 2;
@@ -79,12 +112,22 @@ int main(int argc, char* argv[]) {
     if (cfg.replay_storage.mode != fthr::ReplayStorageMode::Legacy && argc > 6)
         cfg.max_buffer_mb = std::clamp(arg_u32(argv, 6, 2048), 64u, 16384u);
     if (argc > 7 && std::strcmp(argv[7], "0") != 0) {
-        if (std::strcmp(argv[7], "1") != 0 ||
-                (argc > 8 && std::strcmp(argv[8], "0") != 0)) {
+        if (std::strcmp(argv[7], "1") != 0) {
             std::cerr << "FTHR_STARTUP_ERROR: Window capture requires selection in the desktop portal." << std::endl;
             return 1;
         }
-        cfg.portal_window = true;
+        if (argc > 8 && std::strcmp(argv[8], "0") != 0) {
+            const char* end = argv[8] + std::strlen(argv[8]);
+            const auto xid = std::from_chars(argv[8], end, cfg.target_xid);
+            const char* session = std::getenv("XDG_SESSION_TYPE");
+            if (xid.ec != std::errc{} || xid.ptr != end || !cfg.target_xid ||
+                std::getenv("WAYLAND_DISPLAY") || (session && std::strcmp(session, "wayland") == 0)) {
+                std::cerr << "FTHR_STARTUP_ERROR: Select this window through the desktop portal." << std::endl;
+                return 1;
+            }
+        } else {
+            cfg.portal_window = true;
+        }
     }
     cfg.scaling_mode   = (argc > 9) ? arg_u32(argv, 9, 0)      : 0;
     cfg.target_output  = (argc > 10 && argv[10] && argv[10][0]) ? argv[10] : "";
@@ -96,7 +139,19 @@ int main(int argc, char* argv[]) {
     cfg.multiband_enabled = false;
     cfg.separate_audio_enabled = (argc > 23) && (arg_u32(argv, 23, 0) != 0);
     cfg.audio_enabled = !((argc > 14) && (arg_u32(argv, 14, 1) == 0));
+    cfg.microphone_source = argc > 15 && std::strcmp(argv[15], "0") != 0 ? argv[15] : "";
+    cfg.microphone_gain = argc > 16 ? std::min(200u, arg_u32(argv, 16, 100)) : 100;
+    cfg.microphone_mono = argc > 25 && arg_u32(argv, 25, 0);
     cfg.playback_sink = argc > 24 && argv[24] ? argv[24] : "";
+    if (argc > 26 && cfg.separate_audio_enabled) cfg.device_tracks = fthr::ParseAudioDeviceTracks(argv[26]);
+    cfg.program_audio = argc > 27 && std::strcmp(argv[27], "1") == 0;
+    if ((!cfg.keep_audio_backup || !cfg.excluded_programs.empty()) && !cfg.program_audio) return 1;
+    if (cfg.program_audio) {
+        cfg.separate_audio_enabled = true;
+        cfg.device_tracks.clear();
+    }
+    if (const char* ui_pid = std::getenv("FTHR_AUDIO_UI_PID"))
+        cfg.ui_pid = static_cast<uint32_t>(std::strtoul(ui_pid, nullptr, 10));
     cfg.encoder_pref = static_cast<fthr::EncoderPref>(
         (argc > 17) ? std::min<uint32_t>(arg_u32(argv, 17, 0), 4) : 0);
 

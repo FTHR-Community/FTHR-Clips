@@ -19,3 +19,4 @@ sounddevice>=0.5,<0.6
 # Windows keyboard integration.
 keyboard>=0.13.5,<0.14; sys_platform == "win32"
 jeepney>=0.8,<1.0; sys_platform != "win32"
+python-xlib==0.33; sys_platform == "linux"

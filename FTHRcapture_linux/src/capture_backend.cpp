@@ -52,7 +52,8 @@ std::unique_ptr<ICaptureBackend> CreateBackend(
 #endif
     case BackendType::X11Grab:
 #if FTHR_X11_CAPTURE
-        backend = std::make_unique<X11Backend>(running);
+        if (cfg.target_xid) backend = MakeX11WindowBackend();
+        else backend = std::make_unique<X11Backend>(running);
         break;
 #else
         Fail(failure, "Native X11 capture disabled at build time",
@@ -79,6 +80,11 @@ std::unique_ptr<ICaptureBackend> CreateBestBackend(
     const auto cancelled = [running] { return running && !running->load(); };
     if (cancelled()) return nullptr;
 
+    if (cfg.target_xid) {
+        auto backend = CreateBackend(BackendType::X11Grab, cfg, running, failure, true);
+        if (!backend && failure) failure->retry_pointless = true;
+        return backend;
+    }
     if (cfg.portal_window) {
         BackendFailure detail;
         auto backend = CreateBackend(BackendType::PortalScreenCast, cfg, running, &detail, true);

@@ -314,7 +314,7 @@ class _ControllerBindingButton(QPushButton):
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMinimumWidth(108)
         self.setFixedHeight(30)
-        self.setEnabled(sys.platform == 'win32')
+        self.setEnabled(sys.platform == 'win32' or sys.platform.startswith('linux'))
         self.clicked.connect(self._toggle_recording)
         self.refresh_value()
 
@@ -331,6 +331,10 @@ class _ControllerBindingButton(QPushButton):
     def _toggle_recording(self):
         if self._recording:
             self._finish_recording(commit=False)
+            return
+        if sys.platform.startswith('linux') and not self.hotkey_manager._ensure_controller_polling(force=True):
+            self.setText('SDL2 unavailable')
+            self.setToolTip('Install the SDL2 runtime, then select this binding again.')
             return
         self._recording = True
         self._recorded_order.clear()
@@ -542,8 +546,7 @@ class HotkeyPopup(PopupPanel):
     def _sync_controller_clear(self, action_key: str):
         clear_btn = self._controller_clear_buttons[action_key]
         clear_btn.setEnabled(
-            sys.platform == 'win32'
-            and bool(self.hotkey_manager.get_controller_hotkey(action_key)))
+            bool(self.hotkey_manager.get_controller_hotkey(action_key)))
 
     def refresh_theme(self):
         super().refresh_theme()

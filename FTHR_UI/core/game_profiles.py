@@ -153,18 +153,18 @@ def _validate_text(value: object, name: str, maximum: int,
 
 
 def canonical_exe_path(value: object) -> str:
-    """Return a canonical ordinary absolute Windows executable path.
-
-    This intentionally never consults the host filesystem.  Drive and UNC
-    paths are accepted; device namespaces, ADS syntax, roots, and ambiguous
-    Win32 trailing-dot/space components are rejected.
-    """
+    """Normalize a Windows executable or preserve a case-sensitive absolute Linux path."""
     if not isinstance(value, str):
         raise ProfileValidationError('exe_path must be a string')
     if not value or len(value) > MAX_EXE_PATH_LENGTH:
         raise ProfileValidationError('exe_path length is invalid')
     if _CONTROL_CHARS.search(value):
         raise ProfileValidationError('exe_path contains control characters')
+    if value.startswith('/') and not value.startswith('//'):
+        parts = value[1:].split('/')
+        if any(part in {'', '.', '..'} for part in parts) or '\\' in value:
+            raise ProfileValidationError('exe_path must be an absolute executable path')
+        return value
     path = value.replace('/', '\\')
     if any(char in path for char in '<>"?*|'):
         raise ProfileValidationError('exe_path contains forbidden characters')

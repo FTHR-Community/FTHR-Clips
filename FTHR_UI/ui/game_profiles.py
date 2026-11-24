@@ -13,6 +13,7 @@ from __future__ import annotations
 import copy
 import ntpath
 import sys
+from core.x11_windows import supports_window_identity
 from dataclasses import dataclass
 from html import escape as _html_escape
 from typing import Any, Callable
@@ -658,7 +659,7 @@ class GameProfilesWidget(QWidget):
         path_row = QHBoxLayout()
         self.manual_path_edit = QLineEdit()
         self.manual_path_edit.setAccessibleName('New profile executable path')
-        self.manual_path_edit.setPlaceholderText(r'C:\Games\MyGame\Game.exe')
+        self.manual_path_edit.setPlaceholderText(r'C:\Games\MyGame\Game.exe' if sys.platform == 'win32' else '/opt/games/MyGame')
         self.manual_path_edit.setMinimumHeight(Sizes.INPUT_H)
         self.manual_path_edit.setMinimumWidth(0)
         manual_label.setBuddy(self.manual_path_edit)
@@ -667,7 +668,7 @@ class GameProfilesWidget(QWidget):
         self.browse_button = self._button('Browse…')
         path_row.addWidget(self.browse_button)
         manual_layout.addLayout(path_row)
-        manual_layout.addWidget(self._label('Paste the full path to the app’s .exe file, or browse for it.'))
+        manual_layout.addWidget(self._label('Enter the full path to the executable, or browse for it.'))
         manual_layout.addStretch()
         self._source_pages.addWidget(manual)
         running = QWidget()
@@ -811,7 +812,7 @@ class GameProfilesWidget(QWidget):
         self._source_pages.setCurrentIndex(index)
         self._state_label.hide()
         self._sync_actions()
-        if index == 1 and sys.platform == 'win32':
+        if index == 1 and supports_window_identity():
             self.refresh_windows_requested.emit()
             self.running_windows_combo.setFocus()
         else:
@@ -819,7 +820,7 @@ class GameProfilesWidget(QWidget):
 
     def _browse_new_app(self):
         path, _filter = QFileDialog.getOpenFileName(
-            self, 'Choose game executable', '', 'Windows executable (*.exe)')
+            self, 'Choose game executable', '', 'Windows executable (*.exe)' if sys.platform == 'win32' else 'All files (*)')
         if path:
             self.manual_path_edit.setText(path)
 
@@ -831,7 +832,7 @@ class GameProfilesWidget(QWidget):
         try:
             canonical = canonical_exe_path(path)
         except (ProfileValidationError, ValueError, TypeError):
-            self._show_error('Choose an app with a full path to its .exe file, for example C:\\Games\\Game.exe.')
+            self._show_error('Choose an executable using its full path.')
             return
         existing = next((p for p in self._catalog.profiles if p.exe_path == canonical), None)
         if existing is not None:
@@ -1054,8 +1055,8 @@ class GameProfilesWidget(QWidget):
 
     def set_windows_status(self, message=''):
         self._windows_status_label.setText(str(message or (
-            'Open your app, then refresh if it is not listed.' if sys.platform == 'win32'
-            else 'Running apps are available on Windows. Enter a path instead.')))
+            'Open your app, then refresh if it is not listed.' if supports_window_identity()
+            else 'Running app selection requires Windows or native X11.')))
 
     def _new_running_profile(self):
         path = self.running_windows_combo.currentData()
@@ -1603,12 +1604,12 @@ class GameProfilesWidget(QWidget):
         ready = self._catalog is not None and not self._future_catalog
         editable = self._draft is not None and ready
         self.new_button.setEnabled(ready)
-        windows_available = sys.platform == 'win32'
+        windows_available = supports_window_identity()
         self.running_windows_combo.setEnabled(windows_available and ready)
         self.refresh_windows_button.setEnabled(windows_available)
         self.running_windows_combo.setToolTip(_tooltip_literal(
             self.running_windows_combo.currentData() or
-            ('Refresh to find running apps' if windows_available else 'Available on Windows')))
+            ('Refresh to find running apps' if windows_available else 'Requires Windows or native X11')))
         selected = (bool(self.manual_path_edit.text().strip())
                     if self._source_tabs.currentIndex() == 0 else
                     windows_available and bool(self.running_windows_combo.currentData()))

@@ -12,6 +12,7 @@ import os
 import socket
 import stat
 import sys
+import tempfile
 from pathlib import Path
 
 SOCKET_FILENAME = 'hotkey.sock'
@@ -68,8 +69,13 @@ def runtime_dir(create: bool = True) -> Path:
                 base.mkdir(mode=0o700, parents=True, exist_ok=True)
                 # exist_ok=True does NOT reapply the mode to a directory that
                 # already existed, so assert it.
-                if base.exists():
-                    os.chmod(base, 0o700)
+                fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    if os.fstat(fd).st_uid != os.getuid():
+                        raise RuntimeDirError(f'{base} belongs to another user')
+                    os.fchmod(fd, 0o700)
+                finally:
+                    os.close(fd)
             _validate_dir(base)
             return base
         except (OSError, RuntimeDirError) as exc:
@@ -178,18 +184,59 @@ def _desktop_entry_exists() -> bool:
 
 
 def launch_command() -> str | None:
-    """Shell-quoted command that starts this build, or None for source runs.
-
-    The portal only grants global shortcuts to processes it can tie to a
-    .desktop file, so there is nothing sensible to write for ``python main.py``.
-    """
-    import shlex
+    """Quote the persistent executable path for the desktop entry's Exec key."""
     appimage = os.environ.get('APPIMAGE')
-    if appimage and Path(appimage).is_file():
-        return shlex.quote(appimage)
-    if getattr(sys, 'frozen', False):
-        return shlex.quote(sys.executable)
-    return None
+    path = appimage or (sys.executable if getattr(sys, 'frozen', False) else '')
+    if not Path(path).is_absolute() or not Path(path).is_file() or any(c in path for c in '\r\n='):
+        return None
+    quoted = ''.join(('\\' if c in ('\\', '"', '$', chr(96)) else '') + c for c in path)
+    return '"' + quoted.replace('\\', '\\\\').replace('%', '%%') + '"'
+
+
+def _autostart_entry() -> Path:
+    base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / 'autostart' / 'fthr-clips.desktop'
+
+
+def _write_entry(target: Path, text: str):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=target.parent,
+                                     delete=False) as temp:
+        try:
+            temp.write(text)
+            temp.close()
+            os.replace(temp.name, target)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+
+
+def read_enabled() -> bool:
+    try:
+        lines = _autostart_entry().read_text(encoding='utf-8').splitlines()
+        return ('X-FTHR-Managed=true' in lines and 'Hidden=true' not in lines
+                and f'Exec={launch_command()} --background' in lines)
+    except (OSError, UnicodeError):
+        # A fresh profile has no login entry.
+        return False
+
+
+def set_enabled(enabled: bool) -> bool:
+    target = _autostart_entry()
+    command = launch_command()
+    if not command:
+        return False
+    try:
+        if target.exists() and 'X-FTHR-Managed=true' not in target.read_text().splitlines():
+            return False
+        if enabled:
+            _write_entry(target, '[Desktop Entry]\nType=Application\nName=FTHR Clips\n'
+                         f'Exec={command} --background\nX-FTHR-Managed=true\n')
+        else:
+            target.unlink(missing_ok=True)
+        return read_enabled() == enabled
+    except (OSError, UnicodeError) as error:
+        print(f'[Runtime] Could not change login startup: {error}')
+        return False
 
 
 def ensure_desktop_entry() -> bool:
@@ -202,11 +249,9 @@ def ensure_desktop_entry() -> bool:
     """
     if sys.platform == 'win32':
         return False
-    if _desktop_entry_exists():
-        return True
     command = launch_command()
     if command is None:
-        return False
+        return _desktop_entry_exists()
     data_home = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
     lines = [
         '[Desktop Entry]',
@@ -217,21 +262,40 @@ def ensure_desktop_entry() -> bool:
         'Icon=fthr-clips',
         'Categories=AudioVideo;Video;Game;',
         'Terminal=false',
+        'X-FTHR-Managed=true',
         '',
     ]
     try:
+        target = data_home / 'applications' / f'{DESKTOP_ID}.desktop'
+        login = _autostart_entry()
+        if login.is_file() and not login.is_symlink():
+            current_login = login.read_text(encoding='utf-8').splitlines()
+            if ('X-FTHR-Managed=true' in current_login and 'Hidden=true' not in current_login
+                    and not read_enabled()):
+                updated = [f'Exec={command} --background' if line.startswith('Exec=') else line
+                           for line in current_login]
+                _write_entry(login, '\n'.join(updated) + '\n')
+        if target.is_file():
+            previous = target.read_text(encoding='utf-8').splitlines()
+            if previous == lines[:-1]:
+                return True
+            metadata = [line for line in previous if not line.startswith('Exec=')]
+            legacy = [line for line in lines[:-2] if not line.startswith('Exec=')]
+            if target.is_symlink() or ('X-FTHR-Managed=true' not in previous and metadata != legacy):
+                return True
+            if 'X-FTHR-Managed=true' in previous:
+                _write_entry(target, '\n'.join(
+                    f'Exec={command}' if line.startswith('Exec=') else line for line in previous) + '\n')
+                return True
+        elif _desktop_entry_exists():
+            return True
         appdir = os.environ.get('APPDIR')
         icon = Path(appdir) / 'fthr-clips.png' if appdir else None
         if icon is not None and icon.is_file():
             icon_dir = data_home / 'icons' / 'hicolor' / '256x256' / 'apps'
             icon_dir.mkdir(parents=True, exist_ok=True)
             (icon_dir / 'fthr-clips.png').write_bytes(icon.read_bytes())
-        target_dir = data_home / 'applications'
-        target_dir.mkdir(parents=True, exist_ok=True)
-        target = target_dir / f'{DESKTOP_ID}.desktop'
-        tmp = target.with_suffix('.desktop.tmp')
-        tmp.write_text('\n'.join(lines), encoding='utf-8')
-        os.replace(tmp, target)
+        _write_entry(target, '\n'.join(lines))
         print(f'[Runtime] Installed {target}')
         return True
     except OSError as exc:

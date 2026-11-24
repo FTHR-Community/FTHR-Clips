@@ -32,7 +32,7 @@ def test_keyboard_settings_are_nested_and_safe():
 
     config = third_party_keyboard_settings(_Settings())
 
-    assert config['enabled'] is True
+    assert config['enabled'] is (not keyboard.sys.platform.startswith('linux'))
     assert config['hwnd'] == 17
     assert config['color'] == DEFAULT_KEYBOARD_COLOR
     assert config['intensity'] == 100

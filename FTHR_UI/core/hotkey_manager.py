@@ -512,6 +512,7 @@ class HotkeyManager(QObject):
         self._socket_thread: threading.Thread | None = None
         self._input_capture_depth = 0
         self._xinput_get_state = _load_xinput_get_state()
+        self._linux_gamepads = None
         self._xinput_controller_buttons: set[str] = set()
         self._raw_input_widget = None
         self._raw_input_registered = False
@@ -1331,6 +1332,16 @@ class HotkeyManager(QObject):
         if not force and not self._has_controller_bindings():
             self._stop_controller_polling()
             return False
+        if sys.platform.startswith('linux'):
+            if self._linux_gamepads is None:
+                from core.linux_gamepad import LinuxGamepads
+                try:
+                    self._linux_gamepads = LinuxGamepads()
+                except (OSError, AttributeError) as error:
+                    print(f'[Hotkey] Linux controller shortcuts unavailable: {error}')
+                    return False
+            self._controller_timer.start()
+            return True
         registered = False
         if self._xinput_get_state is not None and not self._controller_timer.isActive():
             self._controller_timer.start()
@@ -1341,6 +1352,9 @@ class HotkeyManager(QObject):
 
     def _stop_controller_polling(self):
         self._controller_timer.stop()
+        if self._linux_gamepads is not None:
+            self._linux_gamepads.close()
+            self._linux_gamepads = None
         self._xinput_controller_buttons.clear()
         self._raw_controller_buttons.clear()
         self._raw_controller_buttons_by_device.clear()
@@ -1545,6 +1559,10 @@ class HotkeyManager(QObject):
             self._publish_controller_buttons()
 
     def _poll_controller_buttons(self):
+        if self._linux_gamepads is not None:
+            self._xinput_controller_buttons = self._linux_gamepads.poll()
+            self._publish_controller_buttons()
+            return
         if self._xinput_get_state is None:
             return
         pressed = set()

@@ -31,6 +31,7 @@ struct EncoderConfig {
     CodecPref codec_pref = CodecPref::Auto;
     EncoderPref encoder_pref = EncoderPref::Auto;
     int       preset     = 4;   // 1=fastest … 7=best quality
+    bool      fit = false;
 };
 
 class Encoder {
@@ -79,6 +80,7 @@ private:
     SwsContext*     sws_ctx_   = nullptr;
     uint32_t        sws_src_width_  = 0;
     uint32_t        sws_src_height_ = 0;
+    int             content_width_ = 0, content_height_ = 0;
     AVFrame*        yuv_frame_ = nullptr;
     AVFrame*        hw_frame_  = nullptr;
     AVPacket*       pkt_       = nullptr;

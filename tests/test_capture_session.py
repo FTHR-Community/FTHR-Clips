@@ -296,3 +296,17 @@ def test_low_fps_policy_is_bound_to_accepted_capture_request(enabled):
         accepted_config_token=11)
     assert session.request.capture_config.allow_low_fps_clips is enabled
     assert session.to_dict()['request']['capture_config']['allow_low_fps_clips'] is enabled
+
+
+def test_keyboard_settings_snapshot_accepts_defaults_and_verifies_window_identity():
+    from core.capture_session import _effects, CaptureSnapshotError
+    from core.third_party_keyboard import third_party_keyboard_settings
+    for settings in ({}, {'third_party_keyboard': {'enabled': False, 'hwnd': 9,
+                     'window_identity': {'hwnd': 9, 'pid': 8, 'exe_path': '/opt/Game',
+                                         'class_name': 'GLFW30', 'process_created': 1000}}}):
+        config = third_party_keyboard_settings(settings)
+        saved = _effects({'third_party_keyboard': config})['third_party_keyboard']
+        assert saved.get('window_identity') == config.get('window_identity')
+    config['hwnd'] = 10
+    with pytest.raises(CaptureSnapshotError):
+        _effects({'third_party_keyboard': config})

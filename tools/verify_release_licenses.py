@@ -551,6 +551,33 @@ def check_qt_artifact(root: Path, rep: Report, platform: str,
             rep.ok('Linux Wayland Qt platform plugin is bundled')
         else:
             rep.fail('Wayland Qt platform plugin missing from Linux artifact')
+        multimedia_files = data.get('linux_multimedia_runtime_files') or {}
+        if not multimedia_files:
+            rep.fail('Linux Qt Multimedia runtime inventory is missing')
+        for rel, expected_hash in sorted(multimedia_files.items()):
+            path = root / '_internal' / 'PySide6' / 'Qt' / rel
+            if not path.is_file():
+                rep.fail(f'Linux Qt Multimedia runtime file is missing: {rel}')
+            elif _file_sha256(path) != expected_hash:
+                rep.fail(f'Linux Qt Multimedia runtime hash mismatch: {rel}')
+            else:
+                rep.ok(f'Linux Qt Multimedia runtime: {rel}')
+            if rel.startswith('lib/'):
+                alias = root / '_internal' / path.name
+                if not alias.is_symlink() or alias.resolve() != path.resolve():
+                    rep.fail(f'Linux Qt Multimedia runtime alias is missing or incorrect: {path.name}')
+        check_files(root, (
+            'licenses/python-xlib-LICENSE.txt',
+            'licenses/six-LICENSE.txt',
+            'licenses/libxcb-COPYRIGHT.txt',
+            'licenses/QtWebEngine-CHROMIUM-NOTICES.txt',
+            'licenses/linux-webengine/MPL-2.0.txt',
+            *(f'licenses/linux-webengine/{package}-COPYRIGHT.txt' for package in (
+                'libnspr4', 'libnss3', 'libxcomposite1', 'libxdamage1', 'libxtst6', 'libxkbfile1')),
+            '_internal/PySide6/Qt/libexec/QtWebEngineProcess',
+            '_internal/PySide6/Qt/resources/qtwebengine_resources.pak',
+            '_internal/plugin-packages/FTHR-Uploader-linux.fthrplugin',
+        ), rep, 'Linux artifact')
 
 
 def check_python_sources(root: Path, rep: Report) -> None:

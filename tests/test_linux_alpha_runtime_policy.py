@@ -34,10 +34,10 @@ def test_audio_open_failure_is_synchronous_and_video_only_diagnostic_exists():
 def test_audio_history_uses_configured_retention_and_shared_replay_storage():
     assert 'new EncodedRingBuffer(ring_ms, cfg.fps, replay_storage_)' in ENGINE_CPP
     assert ('audio_.Start(cfg.playback_sink, replay_storage_, '
-            'effective_buffer_seconds_ + 5, on_audio)' in ENGINE_CPP)
-    assert 'max_chunks_ = static_cast<size_t>(retention_seconds) * 100' in AUDIO_CPP
-    assert 'if (chunks_.size() == max_chunks_) chunks_.pop_front()' in AUDIO_CPP
-    assert 'chunk.payload = storage_->Push(bytes, size, silence)' in AUDIO_CPP
+            'effective_buffer_seconds_ + 5, source_callback(false))' in ENGINE_CPP)
+    assert 'max_chunks_ = static_cast<size_t>(seconds) * 100' in AUDIO_CPP
+    assert 'if (chunks_.size() >= max_chunks_) chunks_.pop_front()' in AUDIO_CPP
+    assert 'auto payload = storage_->Push(bytes, size, silence)' in AUDIO_CPP
 
 
 def test_multiband_request_is_ignored_at_native_boundary():

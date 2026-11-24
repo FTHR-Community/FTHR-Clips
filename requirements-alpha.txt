@@ -9,6 +9,7 @@ numpy==2.4.4
 sounddevice==0.5.5
 keyboard==0.13.5; sys_platform == "win32"
 jeepney==0.9.0; sys_platform != "win32"
+python-xlib==0.33; sys_platform == "linux"
 
 # Transitive dependencies — pinned so a silent upstream release cannot change
 # what an alpha build contains.
@@ -17,3 +18,4 @@ PySide6-Essentials==6.11.1 # via PySide6
 shiboken6==6.11.1         # via PySide6
 cffi==2.0.0               # via sounddevice
 pycparser==3.0            # via cffi
+six==1.17.0; sys_platform == "linux" # via python-xlib

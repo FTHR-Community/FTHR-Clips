@@ -177,6 +177,31 @@ conflict.
 | **Used for** | Windows only: named as a hidden import by `FTHR.spec`. It is installed only on Windows (environment marker) and is not part of the Linux AppImage. |
 | **Licence text** | [`licenses/keyboard-LICENSE.txt`](licenses/keyboard-LICENSE.txt) |
 
+### Python X Library and six
+
+| | |
+|---|---|
+| **Versions** | python-xlib 0.33 and six 1.17.0 |
+| **Used for** | Linux X11 window enumeration and the Python X Library's compatibility dependency |
+| **Licences** | python-xlib: LGPL-2.1-or-later. six: MIT |
+| **Source** | [Python X Library 0.33](https://pypi.org/project/python-xlib/0.33/) and [six 1.17.0](https://pypi.org/project/six/1.17.0/) |
+| **Licence texts** | [`licenses/python-xlib-LICENSE.txt`](licenses/python-xlib-LICENSE.txt), [`licenses/six-LICENSE.txt`](licenses/six-LICENSE.txt) |
+
+### libxcb Composite and Resource bindings
+
+Linux window capture incorporates the MIT-licensed Composite and X-Resource
+protocol bindings from libxcb 1.14 (Ubuntu package version `1.14-3ubuntu3`).
+The upstream and distribution copyright notices are in
+[`licenses/libxcb-COPYRIGHT.txt`](licenses/libxcb-COPYRIGHT.txt).
+
+### Optional Linux upload extension
+
+The dormant upload package contains the separate provider process and
+the licences under [`licenses/optional-uploader/`](licenses/optional-uploader/).
+On Linux, it uses [SecretStorage 3.4.0](https://pypi.org/project/SecretStorage/3.4.0/)
+and [Jeepney 0.9.0](https://pypi.org/project/jeepney/0.9.0/) to access the
+desktop Secret Service.
+
 ### cffi and pycparser
 
 | | |

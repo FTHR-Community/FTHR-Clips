@@ -180,7 +180,8 @@ def _validate_export_output(path: Path, ffmpeg: str,
         raise RuntimeError(checked_stderr.strip() or 'first-frame decode failed')
 
 
-os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
+if sys.platform == 'win32':
+    os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
 
 import cv2
 import numpy as np
@@ -1685,6 +1686,10 @@ class LiveVideoPreview(CropPreviewOverlay):
             self._latest_video_frame = frame
         self._latest_received_at = (
             time.monotonic() if received_at is None else float(received_at))
+        if source_pts_ms is None and isinstance(frame, QVideoFrame):
+            timestamp_us = frame.startTime()
+            if timestamp_us >= 0:
+                source_pts_ms = timestamp_us / 1000
         self._latest_source_pts_ms = source_pts_ms
         self._frame_serial += 1
         self._enqueue_latest_frame()
@@ -2807,7 +2812,7 @@ class ShareModeDialog(QDialog):
         root.addWidget(fq_btn)
         root.addWidget(hint)
 
-        dc_btn = QPushButton('20 MB  ·  Discord' if sys.platform == 'win32' else '10 MB  ·  Discord')
+        dc_btn = QPushButton(f'{DISCORD_PRESET.target_size_mb:g} MB  ·  Discord')
         dc_btn.setFixedHeight(40)
         set_theme_style(dc_btn, lambda: (f'QPushButton {{ background-color: transparent; border: 1px solid '
             f'{Colors.BORDER}; border-radius: {Sizes.RADIUS_MD}px; color: {Colors.TEXT_DIM}; '
@@ -6409,7 +6414,7 @@ class ClipViewer(QDialog):
                         source_generation=getattr(
                             self.video_widget, '_source_generation', None))
                     self.player.setPosition(resume_position)
-                    if (getattr(self, '_native_output_enabled', False)
+                    if (ClipViewer._uses_paused_seek_fallback(self)
                             and self.player.playbackState()
                             != QMediaPlayer.PlaybackState.PlayingState):
                         self._paused_seek_fallback_timer.start()
@@ -8015,7 +8020,7 @@ class ClipViewer(QDialog):
             if (getattr(self, '_audio_cut_boundaries', ())
                     or getattr(self, '_source_cut_boundaries', {})):
                 self._sync_native_audio_cut(target)
-            if (getattr(self, '_native_output_enabled', False)
+            if (ClipViewer._uses_paused_seek_fallback(self)
                     and self.player.playbackState()
                     != QMediaPlayer.PlaybackState.PlayingState):
                 self._paused_seek_fallback_timer.start()
@@ -8024,11 +8029,15 @@ class ClipViewer(QDialog):
             # when the underlying session is in a transitional state.
             print(f'[ClipViewer] setPosition rejected ({target} ms): {e}')
 
+    @staticmethod
+    def _uses_paused_seek_fallback(self) -> bool:
+        return sys.platform.startswith('linux') or getattr(self, '_native_output_enabled', False)
+
     def _on_paused_seek_fallback_timeout(self):
-        """Decode the requested frame only when paused native output missed it."""
+        """Decode the requested frame if the paused player has missed it."""
 
         if (self._closing or not self._media_ready
-                or not self._native_output_enabled
+                or not ClipViewer._uses_paused_seek_fallback(self)
                 or self._latest_paused_seek_ms is None
                 or self._seek_frame_acknowledged):
             return
@@ -8040,6 +8049,12 @@ class ClipViewer(QDialog):
             # Unknown state is treated as possibly playing; never decode a
             # paused fallback while Qt cannot prove playback is stopped.
             return
+        if not self._native_output_enabled:
+            timestamp_ms = getattr(self.video_widget, '_latest_source_pts_ms', None)
+            if (timestamp_ms is not None
+                    and abs(timestamp_ms - self._latest_paused_seek_ms) <= _SEEK_ACK_TOLERANCE_MS):
+                ClipViewer._note_seek_frame_acknowledged(self)
+                return
         request = (
             getattr(self.video_widget, '_source_generation', None),
             self._seek_generation,

@@ -292,12 +292,21 @@ bool Encoder::ConfigureScaler(uint32_t src_width, uint32_t src_height) {
     sws_src_width_ = sws_src_height_ = 0;
     const AVPixelFormat dst_fmt =
         IsVaapi() ? AV_PIX_FMT_NV12 : codec_ctx_->pix_fmt;
+    content_width_ = codec_ctx_->width;
+    content_height_ = codec_ctx_->height;
+    if (cfg_.fit) {
+        const int64_t fitted_width = int64_t(content_height_) * src_width / src_height;
+        if (fitted_width < content_width_)
+            content_width_ = std::max(2, static_cast<int>(fitted_width) & ~1);
+        else
+            content_height_ = std::max(2, int(int64_t(content_width_) * src_height / src_width) & ~1);
+    }
     sws_ctx_ = sws_getContext(
         static_cast<int>(src_width),
         static_cast<int>(src_height),
         AV_PIX_FMT_BGRA,
-        codec_ctx_->width,
-        codec_ctx_->height,
+        content_width_,
+        content_height_,
         dst_fmt,
         SWS_BILINEAR, nullptr, nullptr, nullptr
     );
@@ -364,10 +373,22 @@ bool Encoder::EncodeFrame(const uint8_t* bgra, uint32_t stride,
     // Convert BGRA -> YUV
     const uint8_t* src_planes[4] = { bgra, nullptr, nullptr, nullptr };
     int src_strides[4] = { static_cast<int>(stride), 0, 0, 0 };
+    uint8_t* dest[4] = {yuv_frame_->data[0], yuv_frame_->data[1], yuv_frame_->data[2], nullptr};
+    if (content_width_ != codec_ctx_->width || content_height_ != codec_ctx_->height) {
+        const ptrdiff_t strides[4] = {yuv_frame_->linesize[0], yuv_frame_->linesize[1], yuv_frame_->linesize[2], 0};
+        const auto format = static_cast<AVPixelFormat>(yuv_frame_->format);
+        if (av_image_fill_black(dest, strides, format, AVCOL_RANGE_MPEG,
+                                codec_ctx_->width, codec_ctx_->height) < 0) return false;
+        const int x = ((codec_ctx_->width - content_width_) / 2) & ~1;
+        const int y = ((codec_ctx_->height - content_height_) / 2) & ~1;
+        dest[0] += y * strides[0] + x;
+        dest[1] += (y / 2) * strides[1] + (format == AV_PIX_FMT_NV12 ? x : x / 2);
+        if (dest[2]) dest[2] += (y / 2) * strides[2] + x / 2;
+    }
     sws_scale(sws_ctx_,
               src_planes, src_strides,
               0, static_cast<int>(height),
-              yuv_frame_->data, yuv_frame_->linesize);
+              dest, yuv_frame_->linesize);
 
     // Derive presentation time from CLOCK_MONOTONIC capture time. A frame
     // counter makes a five-second replay shorter whenever capture drops or is

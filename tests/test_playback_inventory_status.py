@@ -465,7 +465,7 @@ def test_system_mode_manual_mix_fallback_and_program_mode_are_unchanged(playback
     assert 'windows default' in page.playback_combo.currentText().lower()
 
 
-def test_linux_capture_keeps_legacy_combined_or_separated_policy(
+def test_linux_capture_passes_named_native_device_tracks(
         playback_page, monkeypatch):
     page = playback_page
     page.sm.set('audio_source_mode', 'devices')
@@ -480,5 +480,5 @@ def test_linux_capture_keeps_legacy_combined_or_separated_policy(
     config = main.MainWindow._requested_capture_config(host)
     assert config.separate_audio_enabled is True
     assert config.application_audio_tracks_enabled is False
-    assert config.audio_device_tracks == ''
-    assert config.playback_endpoint_id == ''
+    assert config.audio_device_tracks == 'Chat;saved-a'
+    assert config.playback_endpoint_id == 'saved-main-id'

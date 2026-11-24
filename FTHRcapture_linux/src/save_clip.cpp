@@ -45,6 +45,80 @@ static void apply_configured_video_metadata(
         0);
 }
 
+// One AAC encoder per emitted track. Both input snapshots are aligned to
+// the same video presentation interval, including gaps padded by TakeSnapshot.
+struct ReplayAacTrack {
+    AVStream* stream = nullptr;
+    AVCodecContext* codec = nullptr;
+    AVFrame* frame = nullptr;
+    AVPacket* packet = nullptr;
+    ReplayAudioSnapshot* primary = nullptr;
+    ReplayAudioSnapshot* mix = nullptr;
+    const std::vector<float>* legacy = nullptr;
+    std::string label;
+    size_t frames = 0;
+    size_t offset = 0;
+    int channels = 0;
+    std::vector<float> samples, second;
+
+    ~ReplayAacTrack() {
+        av_packet_free(&packet);
+        av_frame_free(&frame);
+        avcodec_free_context(&codec);
+    }
+
+    bool Open(AVFormatContext* output, int rate, int channel_count, const char* label) {
+        channels = channel_count;
+        const auto* encoder = avcodec_find_encoder(AV_CODEC_ID_AAC);
+        if (!encoder || !(codec = avcodec_alloc_context3(encoder))) return false;
+        codec->sample_rate = rate;
+        codec->bit_rate = 128000;
+        codec->sample_fmt = AV_SAMPLE_FMT_FLTP;
+        codec->time_base = {1, rate};
+        av_channel_layout_default(&codec->ch_layout, channels);
+        if (output->oformat->flags & AVFMT_GLOBALHEADER) codec->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        if (avcodec_open2(codec, encoder, nullptr) < 0) return false;
+        stream = avformat_new_stream(output, nullptr);
+        if (!stream || avcodec_parameters_from_context(stream->codecpar, codec) < 0) return false;
+        stream->time_base = codec->time_base;
+        av_dict_set(&stream->metadata, "handler_name", label, 0);
+        packet = av_packet_alloc();
+        frame = av_frame_alloc();
+        if (!packet || !frame) return false;
+        frame->nb_samples = codec->frame_size;
+        frame->sample_rate = rate;
+        frame->format = codec->sample_fmt;
+        if (av_channel_layout_copy(&frame->ch_layout, &codec->ch_layout) < 0 ||
+            av_frame_get_buffer(frame, 0) < 0) return false;
+        samples.resize(static_cast<size_t>(codec->frame_size) * channels);
+        if (mix) second.resize(samples.size());
+        return true;
+    }
+
+    bool SendBlock() {
+        const int count = static_cast<int>(std::min(frames - offset, size_t(codec->frame_size)));
+        if (!count) return avcodec_send_frame(codec, nullptr) >= 0;
+        if (av_frame_make_writable(frame) < 0) return false;
+        const float* input;
+        if (primary) {
+            if (!primary->ReadFrames(samples.data(), count)) return false;
+            input = samples.data();
+        } else input = legacy->data() + offset * channels;
+        if (mix && !mix->ReadFrames(second.data(), count)) return false;
+        for (int channel = 0; channel < channels; ++channel) {
+            auto* plane = reinterpret_cast<float*>(frame->extended_data[channel]);
+            for (int i = 0; i < count; ++i) {
+                const size_t index = static_cast<size_t>(i) * channels + channel;
+                plane[i] = mix ? std::clamp(input[index] + second[index], -1.0f, 1.0f) : input[index];
+            }
+        }
+        frame->nb_samples = count;
+        frame->pts = static_cast<int64_t>(offset);
+        offset += count;
+        return avcodec_send_frame(codec, frame) >= 0;
+    }
+};
+
 // save_clip_to_file
 
 static bool write_clip_to_temporary_file(
@@ -65,7 +139,9 @@ static bool write_clip_to_temporary_file(
     uint32_t                         bitrate_kbps,
     const std::vector<HighlightMarker>& highlights,
     ReplayAudioSnapshot*             audio_snapshot,
-    const CaptureTimeline&           capture_timeline
+    const CaptureTimeline&           capture_timeline,
+    ReplayAudioSnapshot*             microphone_snapshot,
+    std::vector<LabeledReplayAudio>* device_snapshots
 ) {
     if (video_packets.empty()) {
         std::cerr << "[SaveClip] No video packets to write" << std::endl;
@@ -77,24 +153,20 @@ static bool write_clip_to_temporary_file(
         return false;
     }
 
+    if (audio_channels <= 0 || audio_sample_rate <= 0) {
+        error_message = "Invalid replay audio format.";
+        return false;
+    }
     bool ok = true;
     AVFormatContext* fmt_ctx = nullptr;
     AVStream* vid_stream = nullptr;
-    AVStream* aud_stream = nullptr;
-    AVCodecContext* aac_ctx = nullptr;
-    SwrContext* swr_ctx = nullptr;
-    AVFrame* aac_frame = nullptr;
-    AVPacket* aac_pkt = nullptr;
-    bool has_audio = audio_snapshot ? audio_snapshot->frames > 0 : !audio_pcm.empty();
-
+    ReplayAacTrack desktop, mic;
+    std::vector<ReplayAacTrack> extra(device_snapshots ? device_snapshots->size() : 0);
+    std::vector<ReplayAacTrack*> tracks;
     // Single owner-release path for every FFmpeg allocation in this function.
     // Keep it idempotent so a future early-return cannot turn cleanup into a
     // double free while error handling is being extended.
     const auto cleanup = [&]() {
-        if (aac_pkt) av_packet_free(&aac_pkt);
-        if (aac_frame) av_frame_free(&aac_frame);
-        if (swr_ctx) swr_free(&swr_ctx);
-        if (aac_ctx) avcodec_free_context(&aac_ctx);
         if (fmt_ctx) {
             if (fmt_ctx->pb && !(fmt_ctx->oformat->flags & AVFMT_NOFILE)) {
                 const int close_ret = avio_closep(&fmt_ctx->pb);
@@ -160,81 +232,45 @@ static bool write_clip_to_temporary_file(
         }
     }
 
-    if (has_audio) {
-        const AVCodec* aac_codec = avcodec_find_encoder(AV_CODEC_ID_AAC);
-        if (!aac_codec) {
-            std::cerr << "[SaveClip] AAC encoder not found — saving video-only" << std::endl;
-            has_audio = false;
-        } else {
-            aud_stream = avformat_new_stream(fmt_ctx, nullptr);
-            if (!aud_stream) {
-                has_audio = false;
-            } else {
-                aud_stream->id = 1;
-
-                aac_ctx = avcodec_alloc_context3(aac_codec);
-                aac_ctx->sample_rate = audio_sample_rate;
-                aac_ctx->bit_rate = 128000;
-                aac_ctx->sample_fmt = AV_SAMPLE_FMT_FLTP;
-
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-                av_channel_layout_default(&aac_ctx->ch_layout, audio_channels);
-#else
-                aac_ctx->channels = audio_channels;
-                aac_ctx->channel_layout = av_get_default_channel_layout(audio_channels);
-#endif
-                aac_ctx->time_base = { 1, audio_sample_rate };
-
-                if (fmt_ctx->oformat->flags & AVFMT_GLOBALHEADER)
-                    aac_ctx->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-
-                if (avcodec_open2(aac_ctx, aac_codec, nullptr) < 0) {
-                    std::cerr << "[SaveClip] AAC avcodec_open2 failed" << std::endl;
-                    avcodec_free_context(&aac_ctx);
-                    aac_ctx = nullptr;
-                    has_audio = false;
-                } else {
-                    avcodec_parameters_from_context(aud_stream->codecpar, aac_ctx);
-                    aud_stream->time_base = { 1, audio_sample_rate };
-
-                    swr_ctx = swr_alloc();
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-                    AVChannelLayout src_layout, dst_layout;
-                    av_channel_layout_default(&src_layout, audio_channels);
-                    av_channel_layout_default(&dst_layout, audio_channels);
-                    swr_alloc_set_opts2(&swr_ctx,
-                        &dst_layout, AV_SAMPLE_FMT_FLTP, audio_sample_rate,
-                        &src_layout, AV_SAMPLE_FMT_FLT, audio_sample_rate,
-                        0, nullptr);
-#else
-                    av_opt_set_int(swr_ctx, "in_channel_layout",
-                                   av_get_default_channel_layout(audio_channels), 0);
-                    av_opt_set_int(swr_ctx, "out_channel_layout",
-                                   av_get_default_channel_layout(audio_channels), 0);
-                    av_opt_set_int(swr_ctx, "in_sample_rate", audio_sample_rate, 0);
-                    av_opt_set_int(swr_ctx, "out_sample_rate", audio_sample_rate, 0);
-                    av_opt_set_sample_fmt(swr_ctx, "in_sample_fmt",
-                                          AV_SAMPLE_FMT_FLT, 0);
-                    av_opt_set_sample_fmt(swr_ctx, "out_sample_fmt",
-                                          AV_SAMPLE_FMT_FLTP, 0);
-#endif
-                    swr_init(swr_ctx);
-
-                    aac_frame = av_frame_alloc();
-                    aac_frame->nb_samples = aac_ctx->frame_size;
-                    aac_frame->format = AV_SAMPLE_FMT_FLTP;
-#if LIBAVUTIL_VERSION_MAJOR >= 57
-                    av_channel_layout_copy(&aac_frame->ch_layout, &aac_ctx->ch_layout);
-#else
-                    aac_frame->channel_layout = aac_ctx->channel_layout;
-                    aac_frame->channels = audio_channels;
-#endif
-                    aac_frame->sample_rate = audio_sample_rate;
-                    av_frame_get_buffer(aac_frame, 0);
-
-                    aac_pkt = av_packet_alloc();
-                }
+    desktop.primary = audio_snapshot;
+    desktop.legacy = &audio_pcm;
+    desktop.frames = audio_snapshot ? audio_snapshot->frames : audio_pcm.size() / audio_channels;
+    mic.primary = microphone_snapshot;
+    mic.frames = microphone_snapshot ? microphone_snapshot->frames : 0;
+    if (desktop.frames) tracks.push_back(&desktop);
+    if (mic.frames) {
+        if (!separate_audio && desktop.frames) {
+            if (desktop.frames != mic.frames) {
+                error_message = "System and microphone snapshots use different intervals.";
+                cleanup();
+                return false;
             }
+            desktop.mix = microphone_snapshot;
+        } else tracks.push_back(&mic);
+    }
+    for (size_t i = 0; i < extra.size(); ++i) {
+        auto& input = (*device_snapshots)[i];
+        auto& track = extra[i];
+        track.label = input.label;
+        track.primary = &input.snapshot;
+        track.frames = input.snapshot.frames;
+        if (track.frames) tracks.push_back(&track);
+    }
+    for (auto* track : tracks) {
+        if (track->frames != tracks.front()->frames) {
+            error_message = "Audio tracks use different video presentation intervals.";
+            cleanup();
+            return false;
+        }
+        const bool has_programs = std::any_of(extra.begin(), extra.end(), [](const auto& item) {
+            return item.label.starts_with("FTHR2|");
+        });
+        const char* label = !separate_audio ? "Combined Audio" : track == &mic ? "Microphone"
+            : has_programs ? "System Audio (backup)" : "System Audio";
+        if (!track->Open(fmt_ctx, audio_sample_rate, audio_channels, track->label.empty() ? label : track->label.c_str())) {
+            error_message = "Could not initialize the replay AAC audio encoder.";
+            cleanup();
+            return false;
         }
     }
 
@@ -338,7 +374,9 @@ static bool write_clip_to_temporary_file(
     // Feed the muxer in DTS order so it never queues an entire track while
     // waiting for the other stream to start. Each callback reads one packet.
     size_t video_index = 0;
-    const auto write_audio = [&]() {
+    const auto write_audio = [&](ReplayAacTrack& track) {
+        auto* aac_pkt = track.packet;
+        auto* aud_stream = track.stream;
         while (video_index < video_packets.size()) {
             int64_t video_dts = 0;
             if (CheckedSignedSubtract(video_packets[video_index].dts, presentation_start_pts, video_dts)
@@ -360,83 +398,28 @@ static bool write_clip_to_temporary_file(
         return false;
     };
 
-    if (has_audio && aac_ctx && swr_ctx && aac_frame && aac_pkt) {
-        const int frame_size = aac_ctx->frame_size;
-        const size_t total_samples = audio_snapshot ? audio_snapshot->frames
-            : audio_pcm.size() / static_cast<size_t>(audio_channels);
-        std::vector<float> scratch;
-        if (audio_snapshot) scratch.resize(static_cast<size_t>(frame_size) * audio_channels);
-        size_t offset = 0;
-        int64_t audio_pts = 0;
-
-        while (offset < total_samples) {
-            const int n = std::min(static_cast<size_t>(frame_size),
-                                   total_samples - offset);
-
-            av_frame_make_writable(aac_frame);
-            aac_frame->nb_samples = n;
-            aac_frame->pts = audio_pts;
-
-            const float* src_ptr = nullptr;
-            if (audio_snapshot) {
-                if (!audio_snapshot->ReadFrames(scratch.data(), n)) {
-                    error_message = "Could not read audio data from replay storage.";
-                    ok = false;
+    if (!tracks.empty()) {
+        // Advance tracks together. av_write_frame writes each AAC packet
+        // directly instead of buffering a complete second stream in memory.
+        bool flushing;
+        do {
+            flushing = tracks.front()->offset == tracks.front()->frames;
+            for (auto* track : tracks) {
+                if (!track->SendBlock()) {
+                    error_message = "Failed to read or encode replay audio.";
                     cleanup();
                     return false;
                 }
-                src_ptr = scratch.data();
-            } else {
-                src_ptr = audio_pcm.data() + offset * static_cast<size_t>(audio_channels);
-            }
-            const uint8_t* src_data[1] = {
-                reinterpret_cast<const uint8_t*>(src_ptr)
-            };
-            swr_convert(swr_ctx,
-                        aac_frame->data, n,
-                        src_data, n);
-
-            if (avcodec_send_frame(aac_ctx, aac_frame) < 0) {
-                std::cerr << "[SaveClip] avcodec_send_frame (audio) failed\n";
-                error_message = "Failed while encoding audio for the temporary clip";
-                ok = false;
-                cleanup();
-                return false;
-            }
-            while (true) {
-                const int receive_ret = avcodec_receive_packet(aac_ctx, aac_pkt);
-                if (receive_ret == AVERROR(EAGAIN) || receive_ret == AVERROR_EOF) break;
-                if (receive_ret < 0) {
-                    error_message = "Failed while receiving encoded audio for the temporary clip";
-                    ok = false;
+                int result;
+                while ((result = avcodec_receive_packet(track->codec, track->packet)) >= 0)
+                    if (!write_audio(*track)) return false;
+                if (result != AVERROR(EAGAIN) && result != AVERROR_EOF) {
+                    error_message = "Failed to drain replay audio.";
                     cleanup();
                     return false;
                 }
-                if (!write_audio()) return false;
             }
-
-            offset += static_cast<size_t>(n);
-            audio_pts += n;
-        }
-
-        int flush_ret = avcodec_send_frame(aac_ctx, nullptr);
-        if (flush_ret < 0 && flush_ret != AVERROR_EOF) {
-            error_message = "Failed while finalizing audio for the temporary clip";
-            ok = false;
-            cleanup();
-            return false;
-        }
-        while (true) {
-            flush_ret = avcodec_receive_packet(aac_ctx, aac_pkt);
-            if (flush_ret == AVERROR(EAGAIN) || flush_ret == AVERROR_EOF) break;
-            if (flush_ret < 0) {
-                error_message = "Failed while draining audio for the temporary clip";
-                ok = false;
-                cleanup();
-                return false;
-            }
-            if (!write_audio()) return false;
-        }
+        } while (!flushing);
     }
 
     while (video_index < video_packets.size()) {
@@ -493,7 +476,9 @@ bool save_clip_to_file(
     uint32_t                         bitrate_kbps,
     const std::vector<HighlightMarker>& highlights,
     ReplayAudioSnapshot*             audio_snapshot,
-    const CaptureTimeline&           capture_timeline
+    const CaptureTimeline&           capture_timeline,
+    ReplayAudioSnapshot*             microphone_snapshot,
+    std::vector<LabeledReplayAudio>* device_snapshots
 ) {
     const auto result = transactional_save::Run(
         path,
@@ -516,7 +501,7 @@ bool save_clip_to_file(
                 bitrate_kbps,
                 highlights,
                 audio_snapshot,
-                capture_timeline);
+                capture_timeline, microphone_snapshot, device_snapshots);
         });
 
     if (result.cleanup_error) {

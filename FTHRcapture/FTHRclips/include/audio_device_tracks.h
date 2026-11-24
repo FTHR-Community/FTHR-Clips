@@ -9,10 +9,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 namespace fthr {
 
@@ -20,7 +22,11 @@ inline constexpr size_t kMaxAudioDeviceTracks = kMaxDeviceAudioTracks;
 inline constexpr size_t kMaxAudioDeviceTrackNameBytes = 48;
 
 struct AudioDeviceTrackConfig {
+#ifdef _WIN32
     std::wstring endpoint_id;
+#else
+    std::string endpoint_id;
+#endif
     std::string name;
 };
 
@@ -49,13 +55,17 @@ inline std::vector<AudioDeviceTrackConfig> ParseAudioDeviceTracks(
         if (id.empty() || id.find('|') != std::string::npos
                 || id.find(';') != std::string::npos
                 || id.find('\0') != std::string::npos) continue;
+        AudioDeviceTrackConfig track;
+#ifdef _WIN32
         const int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
             id.c_str(), static_cast<int>(id.size()), nullptr, 0);
         if (length <= 0) continue;
-        AudioDeviceTrackConfig track;
         track.endpoint_id.assign(static_cast<size_t>(length), L'\0');
         if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, id.c_str(),
                 static_cast<int>(id.size()), track.endpoint_id.data(), length)) continue;
+#else
+        track.endpoint_id = id;
+#endif
         bool duplicate = false;
         for (const auto& existing : tracks)
             duplicate = duplicate || existing.endpoint_id == track.endpoint_id;

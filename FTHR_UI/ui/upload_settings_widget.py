@@ -409,7 +409,7 @@ class UploadSettingsWidget(QWidget):
             'previously verified by FTHR. For a new host, enter the SHA256 fingerprint from '
             'the server operator and test once; FTHR remembers the verified key. '
             'Unknown or changed keys are rejected before sending credentials. '
-            'Passwords are saved in Windows Credential Manager. Files get unique names. '
+            'Passwords are saved in your system credential store. Files get unique names. '
             'For sharing links, enter the HTTPS address that serves this exact remote folder. '
             'Enabling public links makes new files readable by the web server. '
             'Your server must already provide public web access; the URL setting does not set up hosting '

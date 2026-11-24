@@ -2,7 +2,7 @@
 from collections.abc import Mapping
 from functools import lru_cache
 from itertools import islice
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import time
 from unicodedata import category
@@ -138,6 +138,8 @@ def _source_path(source):
     if not isinstance(exe_path, str):
         identity = getattr(source, 'live_identity', None)
         exe_path = identity.get('exe_path') if isinstance(identity, Mapping) else None
+    if isinstance(exe_path, str) and exe_path.startswith('/') and not exe_path.startswith('//'):
+        return PurePosixPath(exe_path)
     return PureWindowsPath(exe_path) if isinstance(exe_path, str) else PureWindowsPath()
 
 
@@ -146,7 +148,7 @@ def steam_app_id(source):
         return None
     path = _source_path(source)
     parts = tuple(part.casefold() for part in path.parts)
-    if path.is_absolute() and len(path.drive) == 2 and '..' not in parts:
+    if path.is_absolute() and (isinstance(path, PurePosixPath) or len(path.drive) == 2) and '..' not in parts:
         for index in range(1, len(parts) - 3):
             if parts[index:index + 2] == ('steamapps', 'common'):
                 record = _steam_record(Path(*path.parts[:index + 1]), parts[index + 2],
@@ -164,7 +166,7 @@ def public_capture_source(source):
         return None, None
     path = _source_path(source)
     parts = tuple(part.casefold() for part in path.parts)
-    if path.is_absolute() and len(path.drive) == 2 and '..' not in parts:
+    if path.is_absolute() and (isinstance(path, PurePosixPath) or len(path.drive) == 2) and '..' not in parts:
         for index in range(1, len(parts) - 3):
             if parts[index:index + 2] == ('steamapps', 'common'):
                 game = _steam_game(

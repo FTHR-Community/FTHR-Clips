@@ -1,362 +1,65 @@
-# FTHR Clips on Linux
-
-This page documents the Linux path in the upstream `linux` branch. It describes
-what is supported, how to install the AppImage, how capture/audio/encoding work,
-and how to diagnose the common setup problems.
-
-## Supported path
-
-The currently qualified path is:
-
-- x86_64 Linux AppImage
-- native Wayland desktop
-- Hyprland, tested with `wlr-screencopy`
-- KDE Plasma/KWin, tested through the ScreenCast portal and PipeWire
-- PipeWire with PulseAudio compatibility, or PulseAudio
-- AMD Radeon hardware using VA-API when the Mesa driver exposes the encoder
-
-This is a narrow qualification, not a promise of universal Linux support:
-
-- GNOME, X11 sessions, NVIDIA and Intel hardware encoding, ARM, and other
-  distributions remain unqualified unless separately tested.
-- KDE/KWin video capture requires an available ScreenCast portal backend,
-  PipeWire, and D-Bus; the portal chooses the desktop output.
-- A headless, WSL, or ARM build does not qualify graphical capture on native
-  x86_64 hardware.
-
-## Install the AppImage
-
-Download the current Linux pre-release from the [GitHub release page](https://github.com/FTHR-Community/FTHR-Clips/releases/tag/v1.1.3-alpha):
-
-- [FTHRClips-1.1.3-alpha-x86_64.AppImage](https://github.com/FTHR-Community/FTHR-Clips/releases/download/v1.1.3-alpha/FTHRClips-1.1.3-alpha-x86_64.AppImage)
-- [SHA-256 checksum](https://github.com/FTHR-Community/FTHR-Clips/releases/download/v1.1.3-alpha/FTHRClips-1.1.3-alpha-x86_64.AppImage.sha256)
-
-Then verify and run:
-
-```bash
-sha256sum -c FTHRClips-1.1.3-alpha-x86_64.AppImage.sha256
-chmod +x FTHRClips-1.1.3-alpha-x86_64.AppImage
-./FTHRClips-1.1.3-alpha-x86_64.AppImage
-```
-
-If FUSE is unavailable:
-
-```bash
-APPIMAGE_EXTRACT_AND_RUN=1 ./FTHRClips-<version>-x86_64.AppImage
-```
-
-The Linux package is x86_64-only. Keep the AppImage and its published SHA-256
-file together when verifying a download.
-
-## Runtime requirements
-
-The AppImage carries the application and its pinned LGPL FFmpeg runtime,
-including the `ffmpeg` and `ffprobe` command-line tools used for export and
-watermarking, so it does not depend on the distribution's FFmpeg. A source
-checkout has no bundled tools unless you run
-`python tools/fetch_third_party.py --ffmpeg-linux`; otherwise exports and
-watermarking need a system `ffmpeg` on `PATH`. The desktop session still needs
-these system services and helpers:
-
-- Wayland compositor exposing `wlr-screencopy` or `ext-image-copy-capture`,
-  or an `org.freedesktop.portal.ScreenCast` backend (KDE Plasma/KWin:
-  `xdg-desktop-portal-kde`) with PipeWire and D-Bus
-- PipeWire with PulseAudio compatibility, or PulseAudio
-- A system `libstdc++` from GCC 11 or newer (any distribution current as of
-  Ubuntu 22.04, Debian 12 or Fedora 36). The AppImage deliberately does not
-  bundle the compiler runtime, so the host's graphics and VA-API drivers can
-  load inside the capture engine
-- `grim` for direct, selected-output screenshots on supported compositors,
-  or an `org.freedesktop.portal.Screenshot` backend for compositor-selected
-  screenshots (see below)
-- `nc`/netcat for compositor hotkey commands
-- Mesa VA-API drivers and access to `/dev/dri/renderD*` for AMD hardware encoding
-
-For Arch Linux, a useful starting point is:
-
-```bash
-sudo pacman -S wayland wayland-protocols pipewire pipewire-pulse \
-  grim openbsd-netcat libva-mesa-driver mesa-utils
-```
-
-Package names differ on Debian, Ubuntu, Fedora, and other distributions. Install
-the equivalent Wayland, PipeWire/PulseAudio, screenshot, netcat, and VA-API
-packages from that distribution.
-
-## Capture
-
-On Wayland, FTHR tries `wlr-screencopy` first and
-`ext-image-copy-capture` second. Compositors that advertise neither (KWin) are
-captured through the `org.freedesktop.portal.ScreenCast` portal: the desktop
-shows its screen picker once, FTHR keeps the returned restore token in
-`~/.fthr/portal_screencast_token` (owner-only) so later starts need no dialog,
-and the frames arrive over PipeWire as memfd buffers. On KDE Plasma, pressing
-`SOURCE` removes that token and restarts the engine so the KDE monitor picker
-opens again; the selected monitor becomes the capture source. The picker, not
-the app's monitor setting, decides the source. Declining it stops the engine
-and the app shows that reason. Linux portal capture is desktop-output only.
-
-The portal path needs, at runtime, `xdg-desktop-portal` with a ScreenCast
-backend for the desktop (`xdg-desktop-portal-kde` on Plasma), PipeWire
-(`libpipewire-0.3.so.0`) and D-Bus (`libdbus-1.so.3`). None of them is
-bundled: the engine loads the two libraries only when it takes that path and
-otherwise reports why it could not. Its limits: the picker appears once per
-app identity (a source build started from a terminal is not the packaged
-app), the app's monitor selection is advisory because the portal picks the
-screen. Screenshots are a separate operation, not a frame read from this
-ScreenCast session.
-
-On `wlr-screencopy` and `ext-image-copy-capture` compositors the selected
-output and scaling settings are controlled from the application. The KDE
-portal path uses the desktop's source chooser instead.
-For a compositor or output that is not detected correctly, run the diagnostic
-commands below and include their redacted output in a support report.
-
-### Screenshots
-
-On supported Wayland compositors, FTHR runs `grim -o <selected-output>` to capture
-only the configured replay monitor. If `grim` is missing, fails, or times out,
-FTHR does **not** fall back to a Qt screen grab that can be empty on Wayland.
-Instead the error bar offers **CHOOSE SCREENSHOT**. This opens the desktop's
-Screenshot portal dialog; its source selection is independent of the replay
-monitor. Check the selected screen/area in that dialog before approving it.
-
-KDE and GNOME need a Screenshot portal backend for this path. FTHR imports only
-the returned local PNG and publishes it through the normal screenshot save
-path; it does not delete the portal's original image. Canceling or an
-unavailable/timed-out portal reports a failure, not a successful black image.
-The offer expires after 60 seconds, the portal method has a 5-second deadline,
-and the desktop dialog has a 60-second deadline. X11 and Windows retain their
-existing selected-screen capture paths.
-
-These changes need native compositor testing before claiming KDE/GNOME
-screenshot qualification. An isolated D-Bus test checks protocol handling, not
-screen capture on a real desktop.
-
-## Audio
-
-FTHR records desktop audio from the default PulseAudio sink's monitor source.
-This works with PipeWire's PulseAudio compatibility layer. The default
-microphone/source is not used as desktop audio.
+# Set up FTHR Clips 2.1.4 on Linux
 
-If the audio service cannot be opened, video capture may continue without audio.
-Check the service and default sink with:
+## Install and launch
 
-```bash
-pactl info
-pactl list short sinks
-pactl list short sources
-```
+Use the x86-64 AppImage on a graphical Linux desktop with glibc 2.35 or newer. Ubuntu 22.04 is the build baseline. Python, Qt, the recorder, the playback engine, FFmpeg and ffprobe are included.
 
-Microphone recording uses a separate input stream. When changing **Settings →
-Audio → Microphone**, FTHR stops the old level meter and monitoring stream,
-opens the recorder on the selected input, and then lets the meter share that
-recorder. This avoids opening a second input before the recorder on exclusive
-ALSA devices. The selected input name is saved, rather than a transient device
-index; after enumeration changes FTHR resolves a unique input with that name.
-A missing or ambiguous saved name falls back to System Default with a log
-message. This does not change desktop-audio selection, gain, or timing.
-
-### Camera refresh
+1. Put `FTHRClips-2.1.4-x86_64.AppImage` and its matching `.sha256` file in the same folder. Open a terminal there.
+2. Verify the download, install it in a stable location and launch it as your desktop user.
 
-A running Linux camera is retained in the device list without opening it again
-for a probe. Refreshing the list does not emit intermediate selection changes
-that could restart the recorder. Failed readers release their capture and
-cannot start using a later recorder generation. Other camera indices still
-require synchronous OpenCV probes; a slow or stuck driver can still delay the
-refresh. These fixes do not establish camera/audio synchronization.
+   ```bash
+   sha256sum -c FTHRClips-2.1.4-x86_64.AppImage.sha256 &&
+     install -Dm755 FTHRClips-2.1.4-x86_64.AppImage "$HOME/Applications/FTHRClips.AppImage" &&
+     "$HOME/Applications/FTHRClips.AppImage"
+   ```
 
-## AMD VA-API encoding
-
-Linux `auto` mode prefers these VA-API encoders when they are available:
-
-- `h264_vaapi`
-- `hevc_vaapi`
-- `av1_vaapi`
-
-The default render node is `/dev/dri/renderD128`. On systems with another node:
-
-```bash
-FTHR_VAAPI_DEVICE=/dev/dri/renderD129 ./FTHRClips-<version>-x86_64.AppImage
-```
-
-Use `vainfo` to inspect the driver and encode profiles:
-
-```bash
-vainfo
-ls -l /dev/dri/renderD*
-```
-
-If VA-API initialization fails, the application falls back to software encoding.
-That fallback keeps recording available but does not qualify hardware encoding.
-The current Linux qualification does not claim NVIDIA NVENC or Intel hardware
-encoding.
-
-## Hotkeys
-
-The defaults are:
-
-- **F9**: save clip
-- **F12**: save screenshot
-
-On desktops with a GlobalShortcuts portal backend (KDE Plasma 6, GNOME 48 and
-later), the application registers its actions with the desktop through
-`org.freedesktop.portal.GlobalShortcuts`. The desktop owns the key grab and
-lists the actions in its own shortcut settings; no root access or `input` group
-membership is involved. On Hyprland the application instead generates Hyprland
-bindings that reach it over a private owner-only Unix socket in the user's
-runtime directory, because the Hyprland portal binds no keys on its own.
-Desktops with neither path keep the socket and show the command to bind.
-
-### Traditional Hyprland configuration
-
-For a normal `hyprland.conf` setup, FTHR writes its generated
-`fthr-hotkeys.conf` and adds a source entry when needed. Change the keys in
-**Settings → Hotkeys**, then reload Hyprland if the new bindings are not active.
-
-If a source entry is not already present, the relevant line is:
-
-```ini
-source = ~/.config/hypr/fthr-hotkeys.conf
-```
-
-Use the absolute path printed by FTHR when your home directory differs.
-
-### Lua-based Hyprland configuration
-
-Lua-based setups use the FTHR-managed block in the loaded Lua keybind file.
-Updates replace only the explicit FTHR begin/end block and preserve all other
-user configuration. An incomplete managed block is left untouched rather than
-truncating the file.
-
-Confirm the compositor has loaded the bindings:
-
-```bash
-hyprctl binds | grep -i fthr
-```
-
-### Other compositors
-
-KDE, GNOME, and other compositors do not automatically import Hyprland binds.
-Use the exact command displayed in **Settings → Hotkeys** with that compositor's
-global shortcut facility. Root access and the `input` group are not required.
-
-## Clip locations
-
-The default library is:
-
-```text
-~/FTHR_Clips/
-├── <game-or-window-name>/   # saved replay clips
-├── Desktop/                 # desktop captures
-└── Recordings/              # manual recordings
-```
-
-The library and recording directories can be changed in Settings. Application
-settings and runtime state are stored under `~/.fthr/`, separate from the
-AppImage, so updating the application does not remove the user's clips or
-settings.
-
-## Uploading
-
-The Linux AppImage now contains the optional Linux uploader bundle. Uploading is
-not automatic: enable it in Settings and complete the required consent and
-provider terms first. The uploader remains a separate subprocess from the main
-application and only receives approved clip paths through the existing boundary.
-
-Catbox and custom-server providers do not require the separate hardware-identity
-component. Lustful hardware-bound account and upload flows remain unavailable on
-Linux until a Linux hardware-identity component is implemented and qualified.
-Never put credentials in bug reports, Discord, logs, or documentation.
+   The checksum command should print `OK`. Stop if it reports a mismatch. If FUSE mounting is unavailable, launch the installed copy with `APPIMAGE_EXTRACT_AND_RUN=1 "$HOME/Applications/FTHRClips.AppImage"`.
+
+3. To replace an older build, finish any recordings or exports, then quit FTHR from its power button or tray menu. Repeat the commands above with the new image and matching checksum. Settings live in `~/.fthr/`. New installations use the desktop Videos folder under `FTHR Clips`. Existing libraries keep their configured paths. Check **Settings → Storage** for the actual locations.
+
+## Set up your desktop
+
+| Session or feature | What to have running |
+| --- | --- |
+| KDE Plasma or GNOME on Wayland | PipeWire, the session D-Bus, `xdg-desktop-portal` and your desktop’s ScreenCast portal backend. Approve the screen or window in the desktop picker. |
+| Hyprland or another supported Wayland compositor | Direct output capture uses wlr-screencopy or ext-image-copy-capture. Window capture requires a window-capable ScreenCast portal. Direct output screenshots use `grim`. |
+| Native X11 | `xrandr` for display capture. Local window capture uses the X server’s Composite and X-Resource extensions. A verified window can be used for **Game Profiles** and **Allowed games**. |
+| Desktop sound and microphone | A running PulseAudio server or PipeWire with its PulseAudio compatibility service, plus permission to use the microphone in the desktop sound settings. |
+| Optional features | A mapped controller and the SDL2 runtime for controller shortcuts. Netcat (`nc` with Unix socket support) for command-based shortcuts. A working desktop tray for **Keep running when closed**. |
+
+## Make a recording with microphone audio
+
+1. Open **Source**. For a display choose **Desktop** and your monitor. For a window choose **Window / Game**, then select the running window on X11 or approve it in your desktop’s picker. Select the window again after restarting its application. A native X11 window replay reads only the selected window’s backing image, even when another window covers it.
+2. Open **Settings → Audio**, enable audio capture, and select the **Playback device** where you hear the game. In the microphone selector, choose the microphone you speak into. Set microphone gain and check your desktop’s input meter while speaking. A headset may expose different playback and microphone devices.
+3. Under **Record audio**, choose **All in one track** for a single mixed track. Choose **System Audio plus Microphone** to adjust those sources separately in the editor. **Several devices as separate tracks** can keep up to four playback devices separate. The **Each program as its own track** option and backup policy are described below.
+4. Return to the library. Play some game audio, click **Record**, speak for several seconds, and wait for some replay history to accumulate. Use **Save clip** while the recording timer is running. Continue speaking, then stop the recording. The replay and the longer manual recording should both appear in the library.
+5. Open the recording in the clip editor. Press **Play**, seek to a later point on the timeline, and play again. With separate audio tracks, use the editor’s audio controls to listen to each track. A player that selects only the first MP4 audio stream may initially play only the desktop sound.
+
+### Program audio
+
+Choose **Each program as its own track** to separate supported local PulseAudio playback streams. Play sound in an application while identifying it. With **Keep System Audio Backup** enabled, the file includes a full system mix alongside the individual tracks. Turn it off to omit the mix. Adding an exclusion also suppresses the full-system backup so the excluded program cannot reappear in that track. Use device mode for sources that your sound server cannot attribute to a local program.
+
+## Shortcuts and desktop integration
+
+The default replay shortcut is **F9**, and the screenshot shortcut is **F12**. Open the **Hotkeys** menu to check or change them. On a desktop with a GlobalShortcuts portal, approve the shortcut registration in the desktop dialog. Hyprland supports generated bindings; reload the compositor configuration after changing them. Other desktops can bind the exact command displayed in the Hotkeys menu to a system shortcut. These actions run under your regular user account.
+
+For controller shortcuts, connect the controller, select the controller binding and press the desired button combination. Under app settings, **Start at login** creates a per-user autostart entry. **Keep running when closed** keeps replay capture active on desktops with a tray. Use the power button or tray menu to quit completely.
+
+## Optional overlays and uploads
+
+The keyboard overlay accepts a browser source URL. Enter the visualizer’s HTTPS URL or its supported local HTTP address, apply it, and check the preview. The embedded browser uses the desktop’s Chromium sandbox. A native X11 session also supports selecting a visualizer window.
+
+Use **Settings → Plugins** to install the optional Discord Rich Presence or Send to Phone package from the delivery folder. Discord uses a running desktop client with activity sharing enabled. For USB transfers, unlock the Android phone, enable File transfer, and open its storage in a file manager using GVfs MTP. For Bluetooth, pair the phone in your desktop settings, install the BlueZ tools (`bluetoothctl` and `sdptool`), then enable receiving in the mobile app.
+
+Open the upload settings to install and enable the optional uploader and choose a provider. Catbox and SFTP are available. For SFTP, obtain the host’s SHA256 fingerprint from the server administrator, configure the remote directory and public HTTPS folder, and unlock your desktop Secret Service keyring to store the password. Uploads and sharing are optional.
 
 ## Troubleshooting
 
-### AppImage does not launch
+- **Blank or unavailable capture** — Launch from your graphical session. Check `echo "$XDG_SESSION_TYPE"`. On Wayland, use **Source** to choose and approve the target again. A compositor may offer displays only. On X11 check `xrandr --current` and refresh the window list. A changed or closed window needs a new selection. Executable profiles and allowed-game checks require a local X11 window with verifiable ownership.
+- **Silent microphone or desktop track** — Run `pactl info`, `pactl list short sinks` and `pactl list short sources`. A sink is a playback output, and a source ending in `.monitor` is a copy of playback. Choose a microphone input for your voice, unmute it in the desktop sound panel, refresh devices in FTHR, then make a short new recording. Check the selected track and audio device in the editor.
+- **Hardware encoding fails** — Select software H.264 to check capture independently. For VA-API, check `vainfo` and read/write access to the render node. To use another render node, launch with `FTHR_VAAPI_DEVICE=/dev/dri/renderD129 "$HOME/Applications/FTHRClips.AppImage"`. Hardware support depends on the host GPU and driver. Linux capture currently outputs 8-bit SDR.
+- **Hotkeys do nothing** — Test the action from the app first. Confirm the desktop registered the binding or run the command shown in the Hotkeys menu. On Hyprland, inspect `hyprctl binds`.
+- **Editor has no picture** — Start the AppImage from a terminal and check the Qt multimedia diagnostic. Remove a previously configured `QT_MEDIA_BACKEND=windows` override from the launch environment. Try the same clip with software H.264.
+- **More diagnostics** — Application logs live under `~/.fthr/logs/`; capture diagnostics include `~/.fthr/diagnostics/<session>/engine.log`. In a source checkout, `bash tools/linux_system_report.sh` and `bash tools/linux_appimage_report.sh /path/to/FTHRClips.AppImage` produce support reports. Review paths and device names before sharing them.
 
-Start it from a terminal; a launch from a file manager hides every error, and a
-file without the executable bit does nothing at all:
-
-```bash
-chmod +x ./FTHRClips-<version>-x86_64.AppImage
-./FTHRClips-<version>-x86_64.AppImage
-```
-
-Then look at the main log, `~/.fthr/logs/fthr.log` (a hidden folder). Each
-launch adds a `===== FTHR Clips <version> started` line.
-
-- **No new start line:** the AppImage failed before the app ran. Check FUSE
-  with `command -v fusermount3 fusermount; ls -l /dev/fuse`, or bypass it with
-  `APPIMAGE_EXTRACT_AND_RUN=1 ./FTHRClips-<version>-x86_64.AppImage`.
-- **A start line followed by `[Qt fatal]`, or a traceback in
-  `~/.fthr/logs/fthr-crash.log`:** the graphics stack failed. Qt messages are
-  written to `fthr.log`; native crash tracebacks go to `fthr-crash.log`. On Wayland the app falls back to XWayland when the Wayland
-  plugin cannot load; to force XWayland, run
-  `QT_QPA_PLATFORM=xcb ./FTHRClips-<version>-x86_64.AppImage`.
-
-Attach `fthr.log`, `fthr-crash.log` if it exists and, if capture started, the newest
-`~/.fthr/diagnostics/<session>/engine.log` to a bug report.
-
-### No video
-
-Check that the process is running inside the graphical user's session, not a
-headless SSH shell. Confirm `WAYLAND_DISPLAY`, the compositor, and the selected
-output. WSL and remote shells do not provide the same capture environment as the
-desktop session.
-
-### No audio
-
-Check PipeWire/PulseAudio and the default sink monitor with `pactl info` and
-`pactl list short sources`. FTHR needs the output monitor source for desktop
-audio; a working microphone does not prove desktop audio is configured.
-
-### Hotkeys do nothing
-
-Check `hyprctl binds`, reload/restart Hyprland, and confirm the generated file is
-part of the active configuration. Do not assume that a generated file is loaded
-just because it exists on disk.
-
-### Upload extension unavailable
-
-Use a current Linux AppImage containing `FTHR-Uploader-linux.fthrplugin`. Then
-enable uploading and complete consent in Settings. If Catbox or custom-server
-uploading still fails, check the uploader status and provider connection without
-sharing credentials. Lustful hardware-bound uploading is intentionally not
-available on Linux.
-
-## Diagnostics
-
-`FTHR_CAPTURE_BACKEND` forces one capture backend and disables the usual
-fallback order, so a problem can be reproduced on a specific path:
-
-```bash
-FTHR_CAPTURE_BACKEND=ext ./FTHRClips-<version>-x86_64.AppImage
-```
-
-Accepted values are `wlr` (wlr-screencopy), `ext` (ext-image-copy-capture),
-`portal` (ScreenCast portal over PipeWire) and `x11` (native x11grab). A forced
-backend that cannot start fails capture with that backend's reason instead of
-trying another; an unknown value is logged and ignored.
-
-When capture is interrupted, the engine retries the backend that last
-delivered frames rather than running the first-time selection again, so a
-compositor stall never reaches the portal's screen picker. A compositor that
-stops answering, or a selected output that disappears, is waited for every two
-seconds for as long as the app runs, and the replay history is kept whenever
-only the capture backend had to restart. The engine log in
-`~/.fthr/diagnostics/<session>/engine.log` records what is being waited for.
-
-## Redacted support reports
-
-Run these commands as the desktop user and do not use `sudo`:
-
-```bash
-bash tools/linux_system_report.sh > linux-system-report.txt
-bash tools/linux_appimage_report.sh ./FTHRClips-<version>-x86_64.AppImage \
-  > appimage-report.txt
-```
-
-These reports are designed to omit private configuration values. Review them
-before posting and remove any paths or metadata you do not want to share.
-
-For source builds, pinned FFmpeg setup, native tests, and AppImage packaging,
-see [`../BUILDING.md`](../BUILDING.md).
+This build was exercised on controlled Linux display and audio devices. Physical Wayland desktops, microphones, controllers, phones, Discord clients and individual GPU/driver combinations need their own tests.

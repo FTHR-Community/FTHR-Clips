@@ -34,4 +34,17 @@ std::string FormatEndpointListError(const std::string& error);
 bool EnumeratePlaybackSinks(std::vector<AudioEndpoint>* endpoints,
                             std::string* error);
 
+bool EnumerateMicrophones(std::vector<AudioEndpoint>* endpoints, std::string* error);
+
+struct PulsePlaybackStream {
+    uint32_t index;
+    uint32_t pid;
+    std::string sink;
+};
+
+// Short-lived Settings preview subprocess. Its only stdout is the RMS meter.
+int PreviewMicrophone(const std::string& source, bool listen, unsigned gain_percent);
+
+bool ListPlaybackStreams(std::vector<PulsePlaybackStream>& streams);
+
 } // namespace fthr

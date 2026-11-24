@@ -66,7 +66,9 @@ bool CaptureEngine::Initialize(const CaptureConfig& cfg) {
     else if (replay.mode == ReplayStorageMode::Legacy)
         memory_ceiling_bytes = static_cast<uint64_t>(cfg.max_buffer_mb) * kReplayMiB;
     std::string error;
-    const uint32_t audio_tracks = cfg.audio_enabled ? 1 : 0;
+    const uint32_t audio_tracks = cfg.audio_enabled
+        ? 1 + (cfg.program_audio ? kMaxRetainedAudioSources + int(cfg.capture_system_mix())
+                                 : std::max<size_t>(1, cfg.device_tracks.size())) : 0;
     effective_buffer_seconds_ = EffectiveAutomaticReplaySeconds(replay, memory_ceiling_bytes,
         cfg.buffer_seconds, cfg.fps, cfg.bitrate_kbps, audio_tracks);
     if (replay.automatic_budget && memory_ceiling_bytes == 0) {
@@ -102,21 +104,57 @@ bool CaptureEngine::Initialize(const CaptureConfig& cfg) {
         if (cfg.multiband_enabled && !cfg.audio_categories.empty()) {
             multi_audio_.Start(cfg.audio_categories);
         } else {
-            auto on_audio = [this](const float* samples, uint32_t frames, int64_t pts) {
-                if (auto writer = std::atomic_load(&manual_writer_))
-                    writer->PushAudio(reinterpret_cast<const uint8_t*>(samples),
-                        frames * AudioCapture::kChannels * sizeof(float), pts, frames);
+            auto source_callback = [this](bool mic, const std::string& device_label = "") {
+                AudioSourceMetadata source;
+                std::ifstream uuid("/proc/sys/kernel/random/uuid");
+                uuid >> source.identity.id.value;
+                source.identity.type = mic ? AudioSourceType::Microphone : AudioSourceType::System;
+                source.identity.persistent_identity = mic ? "microphone" : device_label.empty() ? "default-mix" : "device";
+                source.identity.display_name = mic ? "Microphone" : device_label.empty() ? "Default Mix" : device_label;
+                source.format = {48000, 2, "flt", "pcm_f32le"};
+                return [this, source](const float* samples, uint32_t frames, int64_t start_ns) {
+                    if (auto writer = std::atomic_load(&manual_writer_))
+                        writer->PushSourceAudio(source, reinterpret_cast<const uint8_t*>(samples),
+                            frames * AudioCapture::kChannels * sizeof(float), start_ns / 100, frames);
+                };
             };
-            if (!audio_.Start(cfg.playback_sink, replay_storage_, effective_buffer_seconds_ + 5, on_audio)) {
-                if (!cfg.playback_sink.empty()) {
-                    std::cerr << "FTHR_STARTUP_ERROR: Selected playback device is unavailable. Choose an available output or System default." << std::endl;
-                    return false;
-                }
+            if (!microphone_.Start(cfg.microphone_source, replay_storage_, effective_buffer_seconds_ + 5,
+                                   source_callback(true), true, cfg.microphone_gain, cfg.microphone_mono)
+                    || !microphone_.HasStream()) {
+                std::cerr << "FTHR_STARTUP_WARNING: MICROPHONE_UNAVAILABLE: "
+                             "Microphone could not be opened. Other capture sources remain available."
+                          << std::endl;
             }
-            if (cfg.playback_sink.empty() && !audio_.HasStream()) {
-                std::cerr << "FTHR_STARTUP_WARNING: DESKTOP_AUDIO_UNAVAILABLE: "
-                          << "Default output monitor could not be opened; "
-                          << "capture continues video-only until the output becomes available." << std::endl;
+            if (cfg.program_audio) {
+                programs_.Start(replay_storage_, effective_buffer_seconds_ + 5, cfg.excluded_programs,
+                    [this](const AudioSourceMetadata& source, const uint8_t* data, uint32_t bytes,
+                           int64_t start_100ns, int64_t frames) {
+                        if (auto writer = std::atomic_load(&manual_writer_))
+                            writer->PushSourceAudio(source, data, bytes, start_100ns, frames);
+                    }, cfg.ui_pid);
+            }
+            if (!cfg.device_tracks.empty()) {
+                for (const auto& device : cfg.device_tracks) {
+                    auto capture = std::make_unique<AudioCapture>();
+                    if (!capture->Start(device.endpoint_id, replay_storage_, effective_buffer_seconds_ + 5,
+                                        source_callback(false, device.name))) {
+                        std::cerr << "FTHR_STARTUP_WARNING: AUDIO_DEVICE_UNAVAILABLE: "
+                                  << device.name << " could not be opened." << std::endl;
+                        continue;
+                    }
+                    devices_.push_back({device.name, std::move(capture)});
+                }
+            } else if (cfg.capture_system_mix()) {
+                if (!audio_.Start(cfg.playback_sink, replay_storage_, effective_buffer_seconds_ + 5, source_callback(false))) {
+                    if (!cfg.playback_sink.empty() && !cfg.program_audio) {
+                        std::cerr << "FTHR_STARTUP_ERROR: Selected playback device is unavailable. Choose an available output or System default." << std::endl;
+                        return false;
+                    }
+                }
+                if (!audio_.HasStream()) {
+                    std::cerr << "FTHR_STARTUP_WARNING: DESKTOP_AUDIO_UNAVAILABLE: "
+                              << "Playback monitor could not be opened. Other capture sources remain available." << std::endl;
+                }
             }
         }
     }
@@ -134,6 +172,9 @@ void CaptureEngine::Shutdown() {
     if (cap_thread_.joinable())
         cap_thread_.join();
     if (cfg_.audio_enabled) {
+        programs_.Stop();
+        devices_.clear();
+        microphone_.Stop();
         audio_.Stop();
         multi_audio_.Stop();
     }
@@ -269,19 +310,11 @@ CaptureEngine::GenerationEnd CaptureEngine::RunCaptureGeneration(
     uint32_t enc_w = (cfg_.target_width  == 0) ? native_w : cfg_.target_width;
     uint32_t enc_h = (cfg_.target_height == 0) ? native_h : cfg_.target_height;
 
-    if (cfg_.scaling_mode == 1 && (enc_w != native_w || enc_h != native_h)) {
-        double ar = static_cast<double>(native_w) / native_h;
-        uint32_t fit_h = static_cast<uint32_t>(enc_w / ar);
-        if (fit_h <= enc_h) {
-            enc_h = fit_h & ~1u;
-        } else {
-            enc_w = static_cast<uint32_t>(enc_h * ar) & ~1u;
-        }
-    }
     enc_w &= ~1u;
     enc_h &= ~1u;
 
     EncoderConfig enc_cfg;
+    enc_cfg.fit = cfg_.scaling_mode == 1;
     enc_cfg.src_width    = native_w;
     enc_cfg.src_height   = native_h;
     enc_cfg.enc_width    = enc_w;
@@ -357,7 +390,7 @@ CaptureEngine::GenerationEnd CaptureEngine::RunCaptureGeneration(
               << " @ " << cfg_.fps << "fps  codec=" << codec_used << std::endl;
 
     while (running_.load()) {
-        if (cfg_.audio_enabled && !cfg_.playback_sink.empty() && !audio_.IsRunning()) {
+        if (cfg_.audio_enabled && !cfg_.program_audio && cfg_.capture_system_mix() && !cfg_.playback_sink.empty() && !audio_.IsRunning()) {
             const std::string reason = "The selected playback device disconnected. Choose an available output or System default.";
             std::cerr << "[Capture] " << reason << std::endl;
             SetCaptureFailureReason(reason);
@@ -416,13 +449,13 @@ CaptureEngine::GenerationEnd CaptureEngine::RunCaptureGeneration(
 
     backend_->Shutdown();
     backend_.reset();
-    if (encoder_failed || !running_.load() || cfg_.portal_window) {
+    if (encoder_failed || !running_.load() || cfg_.portal_window || cfg_.target_xid) {
         std::lock_guard<std::mutex> lock(codec_mutex_);
         stream_generation_ = 0;
         encoder_.Close();
         nvenc_active_.store(false);
     }
-    if (running_.load() && cfg_.portal_window) return GenerationEnd::FailedForGood;
+    if (running_.load() && (cfg_.portal_window || cfg_.target_xid)) return GenerationEnd::FailedForGood;
     std::cout << "[Capture] Loop exited. Frames: " << frame_count_.load() << std::endl;
     return running_.load() ? GenerationEnd::Failed : GenerationEnd::Stopped;
 }
@@ -457,7 +490,7 @@ bool CaptureEngine::StartManualRecording(const std::string& path, std::string& e
     if (audio_.HasStream())
         audio = {AudioCapture::kSampleRate, AudioCapture::kChannels, {}, "pcm_f32le"};
     auto writer = std::make_shared<ContinuousRecordingWriter>();
-    if (!writer->Start(path, stream_config_, audio, stream_generation_)) {
+    if (!writer->Start(path, stream_config_, audio, stream_generation_, cfg_.audio_enabled)) {
         error = writer->LastError();
         unlink(path.c_str()); // Start failed before accepting media.
         return false;
@@ -469,6 +502,9 @@ bool CaptureEngine::StartManualRecording(const std::string& path, std::string& e
 }
 
 bool CaptureEngine::StopManualRecording(std::string& error) {
+    if (cfg_.program_audio)
+        programs_.Flush(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
     auto writer = std::atomic_exchange(&manual_writer_, std::shared_ptr<ContinuousRecordingWriter>{});
     if (!writer) {
         error = "No recording is running.";
@@ -703,12 +739,20 @@ bool CaptureEngine::SaveClip(const std::string& path, uint32_t duration_sec,
     const uint32_t audio_duration_ms = static_cast<uint32_t>(audio_duration_ms_u);
     auto audio_snapshot = audio_.TakeSnapshot(
         video_snapshot.presentation_end_ns, audio_duration_ms);
+    auto mic_snapshot = microphone_.TakeSnapshot(video_snapshot.presentation_end_ns, audio_duration_ms);
+    std::vector<LabeledReplayAudio> device_snapshots;
+    for (const auto& device : devices_) {
+        auto snapshot = device.capture->TakeSnapshot(video_snapshot.presentation_end_ns, audio_duration_ms);
+        if (snapshot.frames) device_snapshots.push_back({device.label, std::move(snapshot)});
+    }
+    if (cfg_.program_audio)
+        programs_.AppendSnapshots(video_snapshot.presentation_end_ns, audio_duration_ms, device_snapshots);
     size_t largest_packet = 0;
     for (const auto& packet : video_packets)
         largest_packet = std::max(largest_packet, packet.byte_size());
     ReplayMemoryReservation mux_memory(replay_storage_->memory_budget(), ReplayMemoryUse::Save);
     // One video payload and possible format conversion, plus AAC workspace.
-    if (!mux_memory.Grow(2 * largest_packet + kReplayMiB)) throw std::bad_alloc();
+    if (!mux_memory.Grow(2 * largest_packet + kReplayMiB * (1 + device_snapshots.size()))) throw std::bad_alloc();
 
     // Write per-category WAVs when multiband is active.
     // Python reads these, mixes with preset volumes, and deletes them.
@@ -751,7 +795,8 @@ bool CaptureEngine::SaveClip(const std::string& path, uint32_t duration_sec,
         cfg_.bitrate_kbps,
         video_snapshot.highlights,
         &audio_snapshot,
-        video_snapshot.capture_timeline
+        video_snapshot.capture_timeline,
+        &mic_snapshot, &device_snapshots
     );
 } catch (const std::bad_alloc&) {
     if (error_message) *error_message = "The replay RAM budget cannot accommodate this save.";

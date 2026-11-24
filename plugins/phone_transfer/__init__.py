@@ -9,7 +9,11 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QFileDialog, QHBoxLayout
 from ui.dialogs import FthrMessageDialog
 from ui.style import checkbox_qss, set_theme_style
 
-from . import bluetooth, usb
+from . import bluetooth
+if sys.platform.startswith('linux'):
+    from . import linux_usb as usb
+else:
+    from . import usb
 from .dialog import SendDialog, button, open_bluetooth_settings
 
 
@@ -21,8 +25,8 @@ class Plugin:
         self.compatibility_menu = None
 
     def start(self):
-        if sys.platform != 'win32':
-            raise RuntimeError('Send to Phone requires Windows.')
+        if sys.platform != 'win32' and not sys.platform.startswith('linux'):
+            raise RuntimeError('Send to Phone requires Windows or Linux.')
         if (self.compatibility_menu is None
                 and not callable(getattr(self.context.window, '_clip_plugin_actions', None))):
             from ui.clip_grid import ClipThumbnail

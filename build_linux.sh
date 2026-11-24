@@ -54,13 +54,14 @@ command -v "$PYTHON_BIN" >/dev/null 2>&1 || {
 }
 
 pkg-config --exists libavcodec libpulse-simple wayland-client \
-        libpipewire-0.3 dbus-1 || {
-    echo "ERROR: Missing C++ build deps (ffmpeg / pulseaudio / wayland / pipewire / dbus)."
-    echo "  Arch:          sudo pacman -S ffmpeg libpulse wayland pipewire dbus patchelf"
+        libpipewire-0.3 dbus-1 xcb-composite xcb-res || {
+    echo "ERROR: Missing C++ build deps (ffmpeg / pulseaudio / wayland / pipewire / dbus / libxcb)."
+    echo "  Arch:          sudo pacman -S ffmpeg libpulse wayland pipewire dbus libxcb patchelf"
     echo "  Debian/Ubuntu: sudo apt install libavcodec-dev libavformat-dev \\"
     echo "                   libavutil-dev libavdevice-dev libswscale-dev \\"
     echo "                   libswresample-dev libpulse-dev libwayland-dev \\"
-    echo "                   wayland-protocols libpipewire-0.3-dev libdbus-1-dev patchelf"
+    echo "                   wayland-protocols libpipewire-0.3-dev libdbus-1-dev \\"
+    echo "                   libxcb-composite0-dev libxcb-res0-dev patchelf"
     exit 1
 }
 
@@ -70,7 +71,7 @@ pkg-config --exists libavcodec libpulse-simple wayland-client \
 # which no amount of pip installing will fix. Verified on Ubuntu 24.04.
 _missing_py=()
 _missing_sys=()
-for _m in PySide6 cv2 numpy sounddevice jeepney; do
+for _m in PySide6 PySide6.QtWebEngineWidgets cv2 numpy sounddevice jeepney Xlib; do
     _err="$("$PYTHON_BIN" -c "import $_m" 2>&1)" && continue
     case "$_err" in
         *PortAudio*)          _missing_sys+=("$_m: PortAudio runtime library") ;;
@@ -153,6 +154,16 @@ fi
 echo "    Engine links only the pinned LGPL FFmpeg."
 cd "$SCRIPT_DIR"
 
+# Freeze and seal the consent-gated uploader before Core so its hash is
+# embedded in the AppImage's activation code.
+echo ""
+echo ">>> Building the optional Linux upload extension..."
+if ! "$PYTHON_BIN" -c 'import paramiko; import keyring.backends.SecretService'; then
+    echo "ERROR: install the pinned upload dependencies from requirements-uploader.txt." >&2
+    exit 1
+fi
+"$PYTHON_BIN" "$SCRIPT_DIR/tools/build_linux_uploader.py"
+
 # 3. Bundle with PyInstaller
 echo ""
 echo ">>> Bundling Python app with PyInstaller..."
@@ -197,7 +208,12 @@ done
 _rm "libQt6Quick3D*.so*"
 _rm "libQt6ShaderTools*.so*"
 _rm "libQt6Pdf*.so*"
-_rm "libQt6WebEngine*.so*"
+
+# The display stack loads the host Mesa/EGL drivers into Qt's process.
+# The Jammy GCC runtime would shadow newer hosts' C++ symbols and prevent
+# GLX from creating a context for WebEngine. Supported hosts supply both.
+_rm "libstdc++.so*"
+_rm "libgcc_s.so*"
 
 # PyInstaller's Qt hook can re-add the optional TIFF image plugin after the
 # spec-level TOC filter.  The pinned PySide6 wheel builds it against
@@ -205,7 +221,6 @@ _rm "libQt6WebEngine*.so*"
 # TIFF assets, so omit the unusable plugin deterministically from every build.
 _rm "libqtiff.so"
 _rm "libQt6Location*.so*"
-_rm "libQt6Positioning*.so*"
 _rm "libQt6VirtualKeyboard*.so*"
 _rm "*virtualkeyboard*"
 _rm "libQt6Charts*.so*"
@@ -265,12 +280,22 @@ done
 # 5. Verify the app still launches after stripping
 echo ""
 echo ">>> Smoke-testing stripped bundle..."
+for _qt_runtime in \
+    "$INT/PySide6/Qt/plugins/multimedia/libffmpegmediaplugin.so" \
+    "$INT/PySide6/Qt/libexec/QtWebEngineProcess"; do
+    if ! _qt_links="$(LD_LIBRARY_PATH="$INT" ldd -r "$_qt_runtime" 2>&1)" \
+        || grep -qE 'not found|undefined symbol' <<< "$_qt_links"; then
+        printf '%s\n' "$_qt_links" >&2
+        echo "ERROR: $(basename "$_qt_runtime") has unresolved dependencies." >&2
+        exit 1
+    fi
+done
 _smoke_dir="$(mktemp -d)"
 mkdir -m 700 "$_smoke_dir/home" "$_smoke_dir/runtime"
 _smoke_status=0
 # The healthy Qt event loop stays open until timeout. Frozen startup redirects
 # application messages to its private log as soon as the logging hooks load.
-timeout --kill-after=3 12 env -u WAYLAND_DISPLAY -u DISPLAY \
+timeout --kill-after=3 12 env -u WAYLAND_DISPLAY -u DISPLAY -u QT_MEDIA_BACKEND \
     HOME="$_smoke_dir/home" XDG_CONFIG_HOME="$_smoke_dir/config" \
     XDG_CACHE_HOME="$_smoke_dir/cache" XDG_DATA_HOME="$_smoke_dir/data" \
     XDG_RUNTIME_DIR="$_smoke_dir/runtime" QT_QPA_PLATFORM=offscreen \
@@ -278,7 +303,7 @@ timeout --kill-after=3 12 env -u WAYLAND_DISPLAY -u DISPLAY \
     || _smoke_status=$?
 _smoke_log="$_smoke_dir/home/.fthr/logs/fthr.log"
 if [ "$_smoke_status" -ne 124 ] || ! grep -qs '^Engine found:' "$_smoke_log" \
-    || grep -qE '^\[Prewarm\] (cv2|ffmpeg) unavailable:' "$_smoke_log"; then
+    || grep -qE '^\[Prewarm\] (cv2|ffmpeg) unavailable:|No QtMultimedia backends found' "$_smoke_log"; then
     cat "$_smoke_dir/launch.log" >&2
     if [ -f "$_smoke_log" ]; then tail -40 "$_smoke_log" >&2; fi
     rm -rf "$_smoke_dir"

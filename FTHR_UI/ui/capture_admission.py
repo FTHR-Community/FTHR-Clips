@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import ntpath
 import sys
+from core.x11_windows import supports_window_identity
 from collections.abc import Mapping
 from html import escape as _html_escape
 from typing import Any
@@ -108,7 +109,7 @@ class CaptureAdmissionWidget(QWidget):
         self._embedded = embedded
         self._app_icons = {}
         self._windows_available = (
-            sys.platform == 'win32'
+            supports_window_identity()
             if windows_available is None else bool(windows_available)
         )
         self._policy = None
@@ -435,14 +436,14 @@ class CaptureAdmissionWidget(QWidget):
         if not self._windows_available:
             self._set_label(self.platform_label, '')
             self._platform_label.setText(
-                'Windows window admission is unavailable on this platform.')
+                'Window admission is unavailable in this session. Use native X11 or Windows.')
             if self._capture_status_message:
                 self._set_label(self.status_label, self._capture_status_message)
                 self.status_label.setToolTip(
                     _tooltip_literal(self._capture_status_message))
             else:
                 self._set_label(self.status_label,
-                                'Policy loaded; Windows controls are unavailable.')
+                                'Policy loaded. Window identity is unavailable in this session.')
                 self.status_label.setToolTip('')
             return
         self._set_label(self._platform_label, '')
@@ -499,7 +500,7 @@ class CaptureAdmissionWidget(QWidget):
     def _choose_executable(self) -> None:
         path, _filter = QFileDialog.getOpenFileName(
             self, 'Choose executable', '',
-            'Executable files (*.exe);;All files (*)')
+            'Executable files (*.exe);;All files (*)' if sys.platform == 'win32' else 'All files (*)')
         if path:
             self._add_path(path)
 

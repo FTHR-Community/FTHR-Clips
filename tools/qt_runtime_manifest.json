@@ -80,6 +80,7 @@
       "OpenGL",
       "OpenGLWidgets",
       "Pdf",
+      "Positioning",
       "Qml",
       "QmlCore",
       "QmlMeta",
@@ -91,6 +92,9 @@
       "Svg",
       "WaylandClient",
       "WaylandEglClientHwIntegration",
+      "WebChannel",
+      "WebEngineCore",
+      "WebEngineWidgets",
       "Widgets",
       "WlShellIntegration",
       "XcbQpa"
@@ -112,6 +116,14 @@
     "VirtualKeyboard",
     "WaylandCompositor"
   ],
+  "linux_multimedia_runtime_files": {
+    "lib/libQt6FFmpegStub-crypto.so.3": "bfad05612a07fbd8ca4b0b6cb7c0003df619147c5b147f8505e1c401d0dc93d4",
+    "lib/libQt6FFmpegStub-ssl.so.3": "d5d4682a2bfd23bdc8e9af4688f2d2d34ee19b14082a3b73ecc68768d6ba15cd",
+    "lib/libQt6FFmpegStub-va-drm.so.2": "f97c3d5f181c1dfedd6d284ffd1aee39ac0e852523f11086c172cd545e90a5af",
+    "lib/libQt6FFmpegStub-va-x11.so.2": "fc5ff3674d246942c0feda7844b448e61012ef8a7b87183115082467562a4bd9",
+    "lib/libQt6FFmpegStub-va.so.2": "93fee7b8b30c10aa22608cac9646f16f15834481af108b29800b51182b0ff61c",
+    "plugins/multimedia/libffmpegmediaplugin.so": "f492c7eeec10f11f4c1aac68453083d6d776f2427252f0ab5d7e799b3d4b5e15"
+  },
   "required_license_files": [
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",

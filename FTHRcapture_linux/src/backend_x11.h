@@ -10,6 +10,8 @@ extern "C" {
 
 namespace fthr {
 
+std::unique_ptr<ICaptureBackend> MakeX11WindowBackend();
+
 class X11Backend final : public ICaptureBackend {
 public:
     explicit X11Backend(const std::atomic<bool>* running) : running_(running) {}

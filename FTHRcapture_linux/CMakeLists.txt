@@ -378,6 +378,7 @@ set(FTHR_ENGINE_SOURCES
     src/capture_backend.cpp
     src/audio_capture.cpp
     src/audio_multi_capture.cpp
+    src/program_audio_capture.cpp
     src/audio_devices.cpp
     src/audio_timing.cpp
     src/encoder.cpp
@@ -392,6 +393,7 @@ set(FTHR_ENGINE_SOURCES
 
 if(FTHR_X11_CAPTURE)
     list(APPEND FTHR_ENGINE_SOURCES
+        src/x11_window_backend.cpp
         src/backend_x11.cpp
         src/x11_capture_target.cpp
         src/x11_frame_converter.cpp)
@@ -428,6 +430,14 @@ target_link_libraries(FTHRclips PRIVATE
     PkgConfig::PULSE
     pthread rt
 )
+
+if(FTHR_X11_CAPTURE)
+    pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb)
+    find_library(FTHR_COMPOSITE_BINDING NAMES libxcb-composite.a REQUIRED)
+    find_library(FTHR_RES_BINDING NAMES libxcb-res.a REQUIRED)
+    target_link_libraries(FTHRclips PRIVATE
+        ${FTHR_COMPOSITE_BINDING} ${FTHR_RES_BINDING} PkgConfig::XCB)
+endif()
 
 target_compile_options(FTHRclips PRIVATE -Wall -Wextra)
 target_compile_definitions(FTHRclips PRIVATE

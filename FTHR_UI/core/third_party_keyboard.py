@@ -1,6 +1,6 @@
 """Capture keyboard visualizers into a timestamped frame ring.
 
-Win32/GDI capture runs outside the GUI thread; the latest raw frame serves
+Window capture runs outside the GUI thread. The latest raw frame serves
 the settings preview. This source is independent of native screen capture.
 """
 
@@ -114,6 +114,9 @@ def normalize_keyboard_browser_url(value: object) -> str:
 def keyboard_source_available(config: dict) -> bool:
     if config.get('source_type') == 'browser':
         return bool(normalize_keyboard_browser_url(config.get('browser_url')))
+    if sys.platform.startswith('linux'):
+        from core.x11_windows import native_x11
+        return native_x11() and bool(config.get('window_identity') and config.get('hwnd'))
     return bool(config.get('hwnd'))
 
 
@@ -141,6 +144,7 @@ def third_party_keyboard_settings(settings) -> dict:
         'browser_height': keyboard_browser_size(raw.get('browser_height'), KEYBOARD_BROWSER_HEIGHT),
         'hwnd': hwnd,
         'window_name': str(raw.get('window_name', '') or ''),
+        'window_identity': raw.get('window_identity') if isinstance(raw.get('window_identity'), dict) else None,
         'color': normalize_keyboard_color(raw.get(
             'color', DEFAULT_KEYBOARD_COLOR)),
         'intensity': normalize_keyboard_intensity(raw.get(
@@ -226,6 +230,16 @@ def enumerate_keyboard_windows() -> list[dict]:
     users rename their window.  Known keyboard visualizers are sorted first
     and marked with ``is_keyboard_candidate`` for the UI.
     """
+    from core.x11_windows import native_x11, query_windows
+    if native_x11():
+        from core.source_authority import window_identity
+        results = []
+        for window in query_windows():
+            label = f'{window.title} {window.exe_path}'.casefold()
+            results.append(dict(window.as_capture_window(), window_identity=window_identity(window),
+                                is_keyboard_candidate=any(hint in label for hint in _KEYBOARD_HINTS)))
+        return sorted(results, key=lambda item: (
+            not item['is_keyboard_candidate'], item['display_name'].casefold()))
     if sys.platform != 'win32':
         return []
 
@@ -445,7 +459,7 @@ def _encode_jpeg(frame, quality: int = KEYBOARD_JPEG_QUALITY) -> bytes | None:
 
 
 class ThirdPartyKeyboardCapture:
-    """Threaded Windows window sampler with a bounded timestamped frame ring."""
+    """Threaded visualizer sampler with a bounded timestamped frame ring."""
 
     def __init__(self, capture_fps: int = KEYBOARD_CAPTURE_FPS,
                  buffer_seconds: int = KEYBOARD_RING_SECONDS):
@@ -457,6 +471,7 @@ class ThirdPartyKeyboardCapture:
         self._stop_event: threading.Event | None = None
         self._thread: threading.Thread | None = None
         self._hwnd = 0
+        self._window_identity = None
         self._browser = None
         self._browser_identity = None
         self._frame_bytes = 0
@@ -496,15 +511,19 @@ class ThirdPartyKeyboardCapture:
                     keyboard_browser_size(config.get('browser_height'), KEYBOARD_BROWSER_HEIGHT),
                 )
             hwnd = 0
-        if sys.platform != 'win32' or not enabled or not (hwnd or browser_identity):
+        linux = sys.platform.startswith('linux')
+        window_identity = config.get('window_identity') if linux and hwnd else None
+        if (not enabled or not (hwnd or browser_identity) or (sys.platform != 'win32'
+                and not (linux and (browser_identity or keyboard_source_available(config))))):
             self.stop()
             return
         if (self.hwnd == hwnd and self._browser_identity == browser_identity
-                and self.is_running()):
+                and self._window_identity == window_identity and self.is_running()):
             return
         self.stop()
         with self._lock:
             self._hwnd = hwnd
+            self._window_identity = window_identity
             self._browser_identity = browser_identity
             self._frames.clear()
             self._frame_bytes = 0
@@ -604,10 +623,24 @@ class ThirdPartyKeyboardCapture:
             return self._latest_frame.copy(), self._latest_timestamp
 
     def _capture_loop(self, hwnd: int, stop_event: threading.Event) -> None:
+        if sys.platform.startswith('linux'):
+            from contextlib import closing
+            from core.x11_windows import open_visualizer
+            try:
+                from Xlib import display
+                with closing(display.Display()) as dpy:
+                    self._sample_window(open_visualizer(dpy, hwnd, self._window_identity), stop_event)
+            except Exception:
+                with self._lock:
+                    self._last_error = 'The selected X11 window is unavailable.'
+            return
+        self._sample_window(lambda: capture_window(hwnd), stop_event)
+
+    def _sample_window(self, capture, stop_event):
         period = 1.0 / self.capture_fps
         next_tick = time.monotonic()
         while not stop_event.is_set():
-            frame = capture_window(hwnd)
+            frame = capture()
             stamp = time.monotonic()
             if frame is None:
                 with self._lock:

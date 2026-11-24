@@ -2,6 +2,8 @@
 #include "encoder.h"
 #include "ring_buffer.h"
 #include "audio_capture.h"
+#include "audio_device_tracks.h"
+#include "program_audio_capture.h"
 #include "audio_multi_capture.h"
 #include "shared_memory.h"
 #include "continuous_recording_writer.h"
@@ -34,9 +36,21 @@ struct CaptureConfig {
     // system/microphone tracks when the post-processing path has both inputs.
     bool      separate_audio_enabled = false;
     std::string playback_sink;
+    bool program_audio = false;
+    bool keep_audio_backup = true;
+    uint32_t ui_pid = 0;
+    std::set<std::string> excluded_programs;
+    bool capture_system_mix() const {
+        return device_tracks.empty() && (!program_audio || (keep_audio_backup && excluded_programs.empty()));
+    }
+    std::vector<AudioDeviceTrackConfig> device_tracks;
+    std::string microphone_source;
+    uint32_t microphone_gain = 100;
+    bool microphone_mono = false;
     bool      audio_enabled    = true;
     bool      capture_cursor   = true;
     bool      portal_window = false;
+    uint32_t  target_xid = 0;
     std::vector<AudioCategoryConfig> audio_categories;
     CodecPref codec_pref = CodecPref::Auto;
     EncoderPref encoder_pref = EncoderPref::Auto;
@@ -109,6 +123,13 @@ private:
     EncodedRingBuffer*      ring_     = nullptr;
     std::shared_ptr<ReplayStorage> replay_storage_;
     AudioCapture            audio_;
+    AudioCapture microphone_;
+    ProgramAudioCapture programs_;
+    struct DeviceCapture {
+        std::string label;
+        std::unique_ptr<AudioCapture> capture;
+    };
+    std::vector<DeviceCapture> devices_;
     std::thread             cap_thread_;
     std::atomic<bool>       running_{false};
     std::atomic<bool>       paused_{false};

@@ -171,17 +171,18 @@ class AppUpdateController(QObject):
             self.changed.emit()
 
     def open_installer(self, parent=None):
-        if self.busy or not self.supported or self.linux or self.installer is None:
+        if self.busy or not self.supported or self.installer is None:
             return False
         if self.launcher is None:
             self.status = 'Open updates from the main app to close capture safely before installing.'
             self.changed.emit()
             return False
-        if not UpdateDialog.confirm(parent, 'Install update and close FTHRClips',
+        if not UpdateDialog.confirm(parent, 'Open update and close FTHRClips',
                 'Finish recording and exports before continuing.\n\n'
                 'FTHRClips will shut down completely, including background capture and the engine. '
-                'The installer will open after the app has exited.',
-                action='Close app and install'):
+                + ('The downloaded AppImage will open after the app exits.' if self.linux else
+                   'The installer will open after the app exits.'),
+                action='Close app and open update' if self.linux else 'Close app and install'):
             return False
         path, expected = self.installer, self.release.sha256
         cancelled = self.api.UpdateCancelled
@@ -225,12 +226,12 @@ class AppUpdateController(QObject):
                     self.update_available.emit(value)
             elif operation == 'download':
                 self.installer = Path(value)
-                self.status = ('AppImage verified. Close FTHRClips before opening the new version.'
+                self.status = ('AppImage verified. Finish recording and exports before opening the update.'
                                if self.linux else 'Installer ready. Finish recording and exports before opening it.')
             elif operation == 'verify':
                 try:
                     self.launcher(value)
-                    self.status = 'Closing FTHRClips and background capture before opening the installer.'
+                    self.status = 'Closing FTHRClips and background capture before opening the update.'
                 except Exception as exc:
                     self.status = f'Could not start installation: {exc}. Resolve this before trying again.'
         self.changed.emit()
@@ -280,7 +281,7 @@ class AppUpdatesWidget(QWidget):
         row.addStretch()
         layout.addLayout(row)
         ready_row = QHBoxLayout()
-        self.open = QPushButton('Open installer')
+        self.open = QPushButton('Open updated AppImage' if controller.linux else 'Open installer')
         self.folder = QPushButton('Show in folder')
         for button, callback in ((self.open, lambda: controller.open_installer(self)),
                                  (self.folder, controller.show_in_folder)):
@@ -325,5 +326,5 @@ class AppUpdatesWidget(QWidget):
         self.notes.setText(str(c.release.notes) if c.release else '')
         self.notes.setVisible(bool(c.release and c.release.notes))
         for button in (self.open, self.folder):
-            button.setVisible(c.installer is not None and (button is self.folder or not c.linux))
+            button.setVisible(c.installer is not None)
             button.setEnabled(c.supported and not c.busy)

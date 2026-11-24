@@ -44,8 +44,13 @@ public:
     // An empty sink name selects the default playback monitor.
     using MonitorCallback = std::function<void(const float*, uint32_t, int64_t)>;
     bool Start(const std::string& sink_name, std::shared_ptr<ReplayStorage> storage,
-               uint32_t retention_seconds, MonitorCallback on_chunk = {});
+               uint32_t retention_seconds, MonitorCallback on_chunk = {},
+               bool microphone = false, uint32_t gain_percent = 100, bool mono = false, uint32_t sink_input = PA_INVALID_INDEX);
     void Stop();
+    // A mixed program group owns replay history without opening a second device.
+    void ConfigureHistory(std::shared_ptr<ReplayStorage> storage, uint32_t seconds);
+    bool StoreChunk(const float* samples, uint32_t frames, int64_t start_ns);
+    void ExpireBefore(int64_t cutoff_ns);
 
     bool HasStream() const { return stream_open_.load(); }
     bool IsRunning() const { return running_.load(); }
@@ -72,6 +77,9 @@ private:
     size_t selected_bytes_ = 0;
     void CaptureLoop();
     MonitorCallback on_chunk_;
+    bool microphone_ = false;
+    float gain_ = 1.0f;
+    bool mono_ = false;
 
     struct TimedChunk {
         std::shared_ptr<ReplayStoragePayload> payload;

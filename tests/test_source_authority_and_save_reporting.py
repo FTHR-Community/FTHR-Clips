@@ -52,6 +52,7 @@ def test_settings_source_authority_defaults_to_manual():
     assert manager.get('capture_source_authority') == 'manual'
 
 
+@pytest.mark.skipif(os.name != 'nt', reason='Windows executable paths')
 def test_self_exclusion_uses_pid_and_exact_product_executable_identity(monkeypatch):
     import core.game_detector as detector
 
@@ -123,7 +124,7 @@ def test_startup_never_overwrites_explicit_manual_source():
     assert values['target_hwnd'] == 77
 
 
-def test_linux_startup_keeps_legacy_reset_to_desktop(monkeypatch):
+def test_linux_startup_preserves_selected_manual_window(monkeypatch):
     pytest.importorskip('PySide6.QtCore')
     import main
     from main import MainWindow
@@ -143,11 +144,10 @@ def test_linux_startup_keeps_legacy_reset_to_desktop(monkeypatch):
     MainWindow._prepare_startup_capture_source(
         SimpleNamespace(settings_manager=settings))
 
-    assert values['capture_mode'] == 'desktop'
-    assert values['target_hwnd'] == 0
-    assert values['target_window_identity'] is None
-    assert values['target_clip_group'] == ''
-    assert len(saves) == 1
+    assert values['capture_mode'] == 'window'
+    assert values['target_hwnd'] == 77
+    assert values['target_window_identity'] == {'hwnd': 77, 'pid': 8}
+    assert saves == []
 
 
 def test_auto_detection_switches_from_a_manual_desktop_source(monkeypatch):

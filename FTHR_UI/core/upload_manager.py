@@ -43,6 +43,7 @@ from core.export_profiles import (
 )
 from core.uploader_bundle_manifest import (
     EXPECTED_UPLOADER_BUNDLE_SHA256,
+    EXPECTED_UPLOADER_LINUX_BUNDLE_SHA256,
     UPLOADER_PLUGIN_ID,
     UPLOADER_PLUGIN_VERSION,
     UPLOADER_PRIVACY_VERSION,
@@ -53,6 +54,11 @@ from core.uploader_bundle_manifest import (
 _LOCAL_APP_DATA = Path(os.environ.get(
     'LOCALAPPDATA', str(Path.home() / 'AppData' / 'Local')))
 _PLUGIN_DATA_ROOT = _LOCAL_APP_DATA / 'FTHR Clips' / 'plugins'
+if sys.platform.startswith('linux'):
+    _XDG_DATA_HOME = Path(os.environ.get('XDG_DATA_HOME', ''))
+    if not _XDG_DATA_HOME.is_absolute():
+        _XDG_DATA_HOME = Path.home() / '.local' / 'share'
+    _PLUGIN_DATA_ROOT = _XDG_DATA_HOME / 'fthr-clips' / 'plugins'
 _UPLOADER_ROOT = _PLUGIN_DATA_ROOT / 'uploader'
 _UPLOADER_ACTIVATION_FILE = _UPLOADER_ROOT / 'activation.json'
 
@@ -116,13 +122,15 @@ class _BundleSpec:
 
 
 def _uploader_spec() -> _BundleSpec:
+    linux = sys.platform.startswith('linux')
     return _BundleSpec(
         label='FTHR Upload Extension',
-        filename='FTHR-Uploader.fthrplugin',
+        filename='FTHR-Uploader-linux.fthrplugin' if linux else 'FTHR-Uploader.fthrplugin',
         plugin_id=UPLOADER_PLUGIN_ID,
         plugin_version=UPLOADER_PLUGIN_VERSION,
-        expected_sha256=EXPECTED_UPLOADER_BUNDLE_SHA256,
-        entrypoint='FTHR Uploader.exe',
+        expected_sha256=(EXPECTED_UPLOADER_LINUX_BUNDLE_SHA256 if linux
+                         else EXPECTED_UPLOADER_BUNDLE_SHA256),
+        entrypoint='FTHR-Uploader' if linux else 'FTHR Uploader.exe',
         install_root=_UPLOADER_ROOT,
         receipt_path=_UPLOADER_ACTIVATION_FILE,
     )
@@ -247,7 +255,8 @@ class UploadManager(QObject):
 
     # Dormant bundles and activation
 
-    def bundle_path(self, filename: str = 'FTHR-Uploader.fthrplugin') -> Path:
+    def bundle_path(self, filename: str | None = None) -> Path:
+        filename = filename or _uploader_spec().filename
         candidates: list[Path] = []
         meipass = getattr(sys, '_MEIPASS', '')
         if meipass:
@@ -349,6 +358,8 @@ class UploadManager(QObject):
                 raise ValueError(f'{spec.label} has no verified payload list.')
             bundle = self.bundle_path(spec.filename)
             bundle_digest = _sha256(bundle).lower()
+            if bundle_digest != spec.expected_sha256.lower():
+                raise PermissionError(f'The {spec.label} bundle changed during activation.')
             spec.install_root.mkdir(parents=True, exist_ok=True)
             temporary = Path(tempfile.mkdtemp(prefix='.install-', dir=str(spec.install_root)))
             try:
@@ -400,6 +411,11 @@ class UploadManager(QObject):
                 payload_dir = temporary / 'payload'
                 if not payload_dir.is_dir():
                     raise ValueError(f'{spec.label} payload directory is missing.')
+                entrypoint = payload_dir / spec.entrypoint
+                if not entrypoint.is_file():
+                    raise FileNotFoundError(f'{spec.label} executable is missing.')
+                if sys.platform.startswith('linux'):
+                    entrypoint.chmod(0o700)
                 os.replace(str(payload_dir), str(version_dir))
             finally:
                 if temporary.exists():
@@ -545,6 +561,15 @@ class UploadManager(QObject):
         }
         creation_flags = (
             getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0)
+        env = None
+        if sys.platform.startswith('linux') and getattr(sys, 'frozen', False):
+            env = os.environ.copy()
+            original = env.pop('LD_LIBRARY_PATH_ORIG', '')
+            if original:
+                env['LD_LIBRARY_PATH'] = original
+            else:
+                env.pop('LD_LIBRARY_PATH', None)
+            env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
         completed = subprocess.run(
             [str(receipt['executable']), '--activation-receipt',
              str(_UPLOADER_ACTIVATION_FILE)],
@@ -554,6 +579,7 @@ class UploadManager(QObject):
             timeout=timeout,
             check=False,
             creationflags=creation_flags,
+            env=env,
         )
         lines = [line for line in completed.stdout.splitlines() if line.strip()]
         if not lines:
@@ -644,7 +670,7 @@ class UploadManager(QObject):
                                        info.st_size, info.st_mtime_ns, info.st_ctime_ns))
                 except OSError:
                     identities.append((str(path), None))
-            return (UPLOADER_PLUGIN_VERSION, EXPECTED_UPLOADER_BUNDLE_SHA256,
+            return (UPLOADER_PLUGIN_VERSION, _uploader_spec().expected_sha256,
                     UPLOADER_TERMS_VERSION, UPLOADER_PRIVACY_VERSION, tuple(identities))
 
         before = signature(self._display_executable)

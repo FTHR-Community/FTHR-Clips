@@ -62,7 +62,7 @@ _EFFECT_FIT_KEYS = {'image_overlay_fit'}
 _IMAGE_LAYER_KEYS = {'path', 'enabled', 'opacity', 'fit', 'rect'}
 _KEYBOARD_KEYS = {
     'enabled', 'hwnd', 'window_name', 'color', 'intensity', 'rect',
-    'source_type', 'browser_url', 'browser_width', 'browser_height',
+    'source_type', 'browser_url', 'browser_width', 'browser_height', 'window_identity',
 }
 _COLOR_RE = re.compile(r'^#[0-9a-fA-F]{6}$')
 _TRACK_NAME_RE = re.compile(r"^[A-Za-z0-9 ._+()'\-]{1,40}$")
@@ -537,6 +537,11 @@ def _effects(value: object) -> MappingProxyType:
                 'browser_width': width,
                 'browser_height': height,
             }
+            if item.get('window_identity') is not None:
+                identity = _identity(item['window_identity'])
+                if identity.get('hwnd') != hwnd:
+                    raise CaptureSnapshotError('keyboard overlay window identity does not match its window')
+                normalized[key]['window_identity'] = identity
     return _freeze(normalized)
 
 

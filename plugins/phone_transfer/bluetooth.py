@@ -1,4 +1,4 @@
-"""Windows paired-device discovery and secure Android RFCOMM transfers."""
+"""Paired-device discovery and secure Android RFCOMM transfers."""
 import ctypes as c
 from ctypes import wintypes as wt
 from contextlib import ExitStack
@@ -49,8 +49,11 @@ class _BluetoothAddress(c.Structure):
 
 def devices():
     """List already paired Classic Bluetooth phones and unclassified devices."""
+    if sys.platform.startswith('linux'):
+        from .linux_bluetooth import paired_devices
+        return paired_devices()
     if sys.platform != 'win32':
-        raise OSError('Bluetooth transfer requires Windows.')
+        raise OSError('Bluetooth transfer requires Windows or Linux.')
     api = c.WinDLL('bthprops.cpl', use_last_error=True)
     api.BluetoothFindFirstDevice.argtypes = (c.POINTER(_DeviceSearch), c.POINTER(_DeviceInfo))
     api.BluetoothFindFirstDevice.restype = wt.HANDLE
@@ -94,7 +97,10 @@ def _check_cancel(cancel):
 
 
 def _connect(connection, address, cancel):
-    """Connect by service UUID; Windows resolves the RFCOMM channel via SDP."""
+    """Connect to the receiver's advertised RFCOMM service."""
+    if sys.platform.startswith('linux'):
+        from .linux_bluetooth import connect_receiver
+        return connect_receiver(connection, address, SERVICE_ID, cancel)
     winsock = c.WinDLL('ws2_32')
     winsock.connect.argtypes = (c.c_size_t, c.POINTER(_BluetoothAddress), c.c_int)
     winsock.connect.restype = c.c_int
@@ -240,7 +246,7 @@ def send(device_id, path, progress, cancel, *, status=None, wifi=True):
     """Send one video and return only after the Android app confirms that it saved it."""
     _check_cancel(cancel)
     if device_id not in dict(devices()):
-        raise OSError('Pair the phone in Windows Bluetooth settings first.')
+        raise OSError('Pair the phone in your desktop Bluetooth settings first.')
     path = Path(path)
     if path.suffix.lower() not in VIDEO_EXTENSIONS:
         raise ValueError('Choose an MP4, MOV, MKV or WebM clip.')
@@ -268,9 +274,15 @@ def send(device_id, path, progress, cancel, *, status=None, wifi=True):
         header = json.dumps(metadata, ensure_ascii=False).encode('utf-8')
         if status is not None:
             status('Connecting to phone…')
-        with socket.socket(AF_BTH, socket.SOCK_STREAM, RFCOMM) as connection:
-            connection.setsockopt(RFCOMM, SO_BTH_AUTHENTICATE, 1)
-            connection.setsockopt(RFCOMM, SO_BTH_ENCRYPT, 1)
+        linux = sys.platform.startswith('linux')
+        family = getattr(socket, 'AF_BLUETOOTH', 31) if linux else AF_BTH
+        with socket.socket(family, socket.SOCK_STREAM, RFCOMM) as connection:
+            if linux:
+                # Linux bt_security level HIGH requires authenticated, encrypted pairing.
+                connection.setsockopt(274, 4, bytes((3, 0)))
+            else:
+                connection.setsockopt(RFCOMM, SO_BTH_AUTHENTICATE, 1)
+                connection.setsockopt(RFCOMM, SO_BTH_ENCRYPT, 1)
             connection.setblocking(False)
             try:
                 _connect(connection, device_id, cancel)

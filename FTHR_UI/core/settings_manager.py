@@ -20,7 +20,7 @@ _CLIPS_SUBDIRECTORIES = (
 
 
 def _windows_videos_directory() -> str:
-    """Return Qt's Windows Videos known-folder path without a home fallback."""
+    """Return the desktop's configured Videos directory."""
     from PySide6.QtCore import QStandardPaths
 
     return QStandardPaths.writableLocation(
@@ -48,9 +48,9 @@ def default_clips_directory() -> Path:
         return videos.resolve(strict=False) / 'FTHR Clips'
     except (OSError, TypeError, ValueError) as exc:
         raise StoragePathError(
-            'FTHR could not locate the Windows Videos folder. Check that the '
-            'Videos known folder is available, or choose a storage folder in '
-            'Settings. No files were moved.') from exc
+            ('FTHR could not locate the Windows Videos folder. ' if os.name == 'nt' else
+             'FTHR could not locate the Videos folder. ') +
+            'Check the desktop Videos folder or choose a storage folder in Settings. No files were moved.') from exc
 
 
 def _resolve_storage_path(value, label: str) -> Path:
@@ -234,7 +234,7 @@ class SettingsManager:
             'mic_device_name': None, # str display name, or None for system default
             'mic_volume': 100,       # 0–200 (scaled in callbacks)
             'mic_loopback': False,   # real-time monitor: hear your own mic
-            # Windows only: X hides the main window to the notification area.
+            # Closing can hide the main window when the desktop provides a tray.
             # The dedicated title-bar power control remains the full-exit path.
             'close_to_tray': True,
             # Packaged Windows builds check the website; downloads are opt-in.

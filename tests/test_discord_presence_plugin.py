@@ -7,6 +7,8 @@ import sys
 import time
 import uuid
 
+import pytest
+
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication
 
@@ -45,16 +47,21 @@ def test_package_install(tmp_path):
     manager = PluginManager(tmp_path / 'installed')
     manifest = manager.inspect_archive(archive)
     assert manifest['id'] == 'fthr.discord-presence'
-    assert manifest['version'] == '1.5.4'
+    assert manifest['version'] == '1.5.5'
     manager.install(archive)
     assert manager.list_plugins()[0]['enabled']
     assert len(manager.feature_packages()) == 1
 
 
-def test_ipc_lifecycle(monkeypatch):
+@pytest.mark.parametrize('linux', [False, pytest.param(True, marks=pytest.mark.skipif(
+    not sys.platform.startswith('linux'), reason='Unix domain socket'))])
+def test_ipc_lifecycle(monkeypatch, tmp_path, linux):
     app = QApplication.instance() or QApplication([])
     module = load_plugin()
     name = 'fthr-discord-test-' + uuid.uuid4().hex
+    if linux:
+        monkeypatch.setenv('XDG_RUNTIME_DIR', str(tmp_path))
+        name = str(tmp_path / 'discord-ipc-0')
     server = QLocalServer()
     assert server.listen(name)
 
@@ -62,8 +69,9 @@ def test_ipc_lifecycle(monkeypatch):
         def connectToServer(self, _name):
             super().connectToServer(name)
 
-    monkeypatch.setattr(module, 'QLocalSocket', TestSocket)
-    monkeypatch.setattr(module.sys, 'platform', 'win32')
+    if not linux:
+        monkeypatch.setattr(module, 'QLocalSocket', TestSocket)
+        monkeypatch.setattr(module.sys, 'platform', 'win32')
     plugin = module.Plugin(None)
     peer = None
     try:
@@ -103,6 +111,8 @@ def test_ipc_lifecycle(monkeypatch):
         spin(app, lambda: plugin.retry.isActive())
         assert plugin.socket is None
         plugin.retry.stop()
+        if linux:
+            plugin.pipe_index = 0
         plugin._connect()
         spin(app, server.hasPendingConnections)
         peer = server.nextPendingConnection()

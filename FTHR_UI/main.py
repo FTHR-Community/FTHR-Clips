@@ -221,6 +221,7 @@ from core.capture_admission import (
     policy_from_raw,
 )
 from core.hotkey_manager import HotkeyManager
+from core.x11_windows import native_x11, supports_window_identity
 from core.game_detector import (
     ForegroundGameDetector,
     GameWindow,
@@ -264,6 +265,7 @@ from core.screenshot_save import (
 )
 from core.library_ownership import add_import_root, remove_import_root
 from core.mic_recorder import MicRecorder, write_wav
+from core.linux_microphone_preview import LinuxMicrophone, LinuxMicrophonePreview
 from core.camera_overlay import (
     DEFAULT_IMAGE_OVERLAY_RECT, DEFAULT_OVERLAY_RECT,
     clamp_overlay_rect, image_overlay_layers, legacy_overlay_rect,
@@ -572,9 +574,17 @@ class _MicLevelMeter(QWidget):
 
     def set_gain(self, g: float):
         self._gain = max(0.0, g)
+        if isinstance(self._stream, LinuxMicrophonePreview):
+            self._stream.set_gain(round(self._gain * 100))
 
     def start(self, device_index):
         self.stop()
+        if isinstance(device_index, LinuxMicrophone):
+            self._stream = LinuxMicrophonePreview(self, device_index, round(self._gain * 100),
+                meter=lambda rms: self._level_changed.emit(min(rms * 4, 1.0)))
+            self._stream.start()
+            self._peak_decay.start()
+            return True
         if not _SD_AVAILABLE:
             return False
 
@@ -1600,15 +1610,15 @@ class SourcePopup(_PopupPanel):
         layout.addWidget(self._save_error)
 
         self._update_window_visibility()
-        if self.cur_mode == 'window' and sys.platform == 'win32':
+        if self.cur_mode == 'window' and supports_window_identity():
             self._refresh_windows()
 
     def _update_window_visibility(self):
         show = (self.cur_mode == 'window')
-        portal_screen = sys.platform.startswith('linux') and detect_compositor() in ('kwin', 'gnome')
+        portal_screen = sys.platform.startswith('linux') and not native_x11() and detect_compositor() in ('kwin', 'gnome')
         portal_window = sys.platform.startswith('linux') and show
-        self.window_combo.setVisible(show and sys.platform == 'win32')
-        self.refresh_btn.setVisible(show and sys.platform == 'win32')
+        self.window_combo.setVisible(show and supports_window_identity())
+        self.refresh_btn.setVisible(show and supports_window_identity())
         self.monitor_combo.setVisible(not show and not portal_screen)
         self.portal_picker_button.setText('Choose window…' if show else 'Choose screen…')
         self.portal_picker_button.setVisible(portal_window or portal_screen)
@@ -1673,7 +1683,7 @@ class SourcePopup(_PopupPanel):
     def _on_mode_changed(self, idx):
         if idx == 1:
             source = {'capture_source_authority': 'manual'}
-            if sys.platform.startswith('linux'):
+            if sys.platform.startswith('linux') and not native_x11():
                 source.update(capture_mode='window', target_hwnd=0, target_window_identity=None,
                               target_window_name='Window selected in desktop dialog',
                               target_clip_group='Window')
@@ -1685,7 +1695,7 @@ class SourcePopup(_PopupPanel):
             self.source_authority_changed.emit('manual')
             self.cur_mode = 'window'
             self._update_window_visibility()
-            if sys.platform.startswith('linux'):
+            if sys.platform.startswith('linux') and not native_x11():
                 self.cur_hwnd = 0
                 self._emit_summary()
                 self.restart_needed.emit()
@@ -1714,7 +1724,7 @@ class SourcePopup(_PopupPanel):
                 Qt.ItemDataRole.ToolTipRole)
             if int(w.get('hwnd', 0) or 0) != int(self.cur_hwnd or 0):
                 continue
-            if sys.platform == 'win32':
+            if supports_window_identity():
                 live = get_window_info(int(self.cur_hwnd), own_pid=os.getpid())
                 if not identity_matches(saved_identity, live):
                     continue
@@ -1744,7 +1754,7 @@ class SourcePopup(_PopupPanel):
             hwnd = 0
         if not hwnd:
             return False
-        if sys.platform == 'win32':
+        if supports_window_identity():
             live = get_window_info(hwnd, own_pid=os.getpid())
             if live is None:
                 return False
@@ -1974,7 +1984,7 @@ class GameDetectionPopup(_PopupPanel):
             button.clicked.connect(callback)
             buttons.addWidget(button)
         layout.addLayout(buttons)
-        QTimer.singleShot(0, self._refresh_running_windows)
+        QTimer.singleShot(0, self, self._refresh_running_windows)
 
         self.browser_status = QLabel('')
         self.browser_status.setWordWrap(True)
@@ -2257,7 +2267,7 @@ class GameDetectionPopup(_PopupPanel):
                 f'Added {Path(selected).name}.' + (' An exact crop override can be set below.'
                                                   if sys.platform != 'win32' else ''))
 
-        QTimer.singleShot(0, _open)
+        QTimer.singleShot(0, self, _open)
 
     @staticmethod
     def _validate_game_selection(path: str, *, folder: bool) -> str:
@@ -2284,9 +2294,10 @@ class GameDetectionPopup(_PopupPanel):
             return 'No executable was found in the selected game folder.'
         if not target.is_file():
             return 'The selected executable no longer exists.'
-        if target.suffix.lower() != '.exe':
+        if sys.platform == 'win32' and target.suffix.lower() != '.exe':
             return 'Select a Windows .exe file.'
-        pass
+        if sys.platform.startswith('linux') and not os.access(target, os.X_OK):
+            return 'Choose a file with executable permission.'
         return ''
 
     def _add_rule(self):
@@ -2621,9 +2632,13 @@ class MainWindow(QMainWindow):
     # this signal instead is guaranteed to queue fn onto the main thread.
     _ui_call = Signal(object)
 
+    @Slot(object)
+    def _run_ui_call(self, callback):
+        callback()
+
     def __init__(self, *, background_start: bool = False):
         super().__init__()
-        self._ui_call.connect(lambda fn: fn())
+        self._ui_call.connect(self._run_ui_call)
         self._background_start = background_start
         self._ui_ready = False
         self._background_services_started = False
@@ -3170,11 +3185,10 @@ class MainWindow(QMainWindow):
         self._background_services_started = True
 
     def _create_system_tray(self) -> bool:
-        """Create one native Windows tray icon for the process lifetime."""
+        """Create the tray menu when the desktop exposes a notification area."""
         if self._tray_icon is not None:
             return True
-        if (sys.platform != 'win32'
-                or not QSystemTrayIcon.isSystemTrayAvailable()):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
             print('[Lifecycle] System tray unavailable; normal close remains enabled')
             return False
 
@@ -3235,7 +3249,7 @@ class MainWindow(QMainWindow):
         print('[Lifecycle] WindowRestored')
 
     def _on_close_to_tray_changed(self, enabled: bool) -> None:
-        """Keep the Windows title-bar affordance aligned with close behavior."""
+        """Keep the explicit quit action aligned with close behavior."""
         if hasattr(self, 'power_btn'):
             self.power_btn.setVisible(bool(enabled))
 
@@ -3624,8 +3638,8 @@ class MainWindow(QMainWindow):
             'Shut down FTHRClips and stop background capture')
         self.power_btn.clicked.connect(self.request_full_exit)
         self.power_btn.setVisible(
-            sys.platform == 'win32'
-            and bool(self.settings_manager.get('close_to_tray', True)))
+            bool(self.settings_manager.get('close_to_tray', True))
+            and QSystemTrayIcon.isSystemTrayAvailable())
         tb.addWidget(self.power_btn)
 
         self.min_btn = QPushButton()
@@ -4278,6 +4292,15 @@ class MainWindow(QMainWindow):
             self.push_error('CAPTURE BUSY', 'Choose a source after the current recording or save finishes.',
                             level='warning')
             return
+        if self.source_popup.cur_mode == 'window':
+            if not self.source_popup._save_source(
+                    capture_mode='window', target_hwnd=0, target_window_identity=None,
+                    capture_source_authority='manual', target_clip_group='Window',
+                    target_window_name='Window selected in desktop dialog'):
+                return
+            self.source_popup.cur_hwnd = 0
+            self.source_popup.source_authority_changed.emit('manual')
+            self.source_popup._emit_summary()
         if self.source_popup.cur_mode == 'desktop':
             try:
                 (Path.home() / '.fthr' / 'portal_screencast_token').unlink(missing_ok=True)
@@ -5986,7 +6009,7 @@ class MainWindow(QMainWindow):
         requested_exe = str(getattr(source, 'exe_path', '') or '').strip()
         if not saved_exe or not saved_class or not requested_exe:
             return False, None
-        if sys.platform != 'win32':
+        if not supports_window_identity():
             return False, None
         try:
             saved_canonical = canonical_exe_path(saved_exe)
@@ -8037,7 +8060,7 @@ class MainWindow(QMainWindow):
                 self.settings_manager.update({'target_clip_group': ''})
                 self.settings_manager.save_settings()
             return
-        if sys.platform == 'win32' and authority != 'automatic':
+        if authority != 'automatic':
             # The picker owns manual intent. A missing/recycled HWND remains
             # visible as unavailable; startup never substitutes another source.
             return
@@ -8183,7 +8206,7 @@ class MainWindow(QMainWindow):
 
     def _game_candidate_is_live(self, window) -> bool:
         hwnd = MainWindow._game_window_hwnd(self, window)
-        if sys.platform != 'win32':
+        if not supports_window_identity():
             return bool(hwnd)
         if not hwnd or not is_capture_window_valid(hwnd):
             return False
@@ -8234,7 +8257,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             # A corrupt saved handle invalidates the queued restart safely.
             return False
-        if sys.platform != 'win32':
+        if not supports_window_identity():
             return (
                 revision == int(getattr(self, '_source_authority_revision', 0))
                 and self._game_candidate_authorized()
@@ -8258,7 +8281,7 @@ class MainWindow(QMainWindow):
 
     def _notify_accepted_automatic_game_capture(self, request) -> None:
         source = request.source
-        if (sys.platform == 'win32'
+        if (supports_window_identity()
                 and source.source_mode == 'window'
                 and source.authority == 'automatic'
                 and source.live_identity
@@ -8306,7 +8329,7 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             current_hwnd = 0
         same_selected_identity = (
-            sys.platform != 'win32'
+            not supports_window_identity()
             or identity_matches(
                 self.settings_manager.get('target_window_identity', None), window))
         if (self.settings_manager.get('capture_mode', 'desktop') == 'window'
@@ -8347,7 +8370,7 @@ class MainWindow(QMainWindow):
             # Submit through the normal coordinator so admission, save gates,
             # window readiness and source supersession remain authoritative.
             auto_switch_selected = (
-                sys.platform == 'win32'
+                supports_window_identity()
                 and MainWindow._game_candidate_authorized(self)
                 and self.settings_manager.get('capture_source_authority') == 'automatic'
                 and self.settings_manager.get('game_detection_mode', 'auto') == 'auto')
@@ -8449,7 +8472,7 @@ class MainWindow(QMainWindow):
         if decision is None or not decision.allowed:
             _admission_call(self, '_admission_deny', decision)
             return False
-        if sys.platform == 'win32':
+        if supports_window_identity():
             if (not MainWindow._game_candidate_authorized(self)
                     or not MainWindow._game_candidate_is_live(self, window)):
                 print(f'Detected game window closed before capture handoff: '
@@ -8479,7 +8502,7 @@ class MainWindow(QMainWindow):
             self._focus_monitor.start()
         print(f'Game detection switching capture to: {game_name} ({hwnd})')
         revision = int(getattr(self, '_source_authority_revision', 0))
-        if sys.platform == 'win32':
+        if supports_window_identity():
             MainWindow._restart_automatic_capture_if_current(
                 self, hwnd, self._auto_capture_identity, revision)
         else:
@@ -8541,7 +8564,7 @@ class MainWindow(QMainWindow):
             current_hwnd = 0
         if (self.settings_manager.get('capture_mode', 'desktop') != 'window'
                 or current_hwnd != self._auto_capture_hwnd
-                or (sys.platform == 'win32' and not identity_matches(
+                or (supports_window_identity() and not identity_matches(
                     self.settings_manager.get('target_window_identity', None),
                     getattr(self, '_auto_capture_identity', None)))):
             self._auto_capture_hwnd = 0
@@ -8605,7 +8628,8 @@ class MainWindow(QMainWindow):
         if policy is None:
             return 'Capture admission unavailable.'
         if policy.enabled:
-            return 'Approved Windows executables only.'
+            return ('Approved Windows executables only.' if sys.platform == 'win32'
+                    else 'Approved executables only.')
         return 'Capture admission disabled.'
 
     def _publish_capture_admission_policy_summary(self, policy) -> None:
@@ -9070,8 +9094,8 @@ class MainWindow(QMainWindow):
                                   display_name='Window selected in desktop dialog',
                                   clip_group='Window')
         live_window = (get_window_info(hwnd, own_pid=os.getpid())
-                       if hwnd and sys.platform == 'win32' else None)
-        if sys.platform == 'win32' and (
+                       if hwnd and supports_window_identity() else None)
+        if supports_window_identity() and (
                 not hwnd or not identity_matches(saved_identity, live_window)):
             raise ValueError(
                 'The selected window is missing or no longer matches its saved identity')
@@ -9087,13 +9111,10 @@ class MainWindow(QMainWindow):
         exe_path = str(source_map.get('exe_path', '') or '')
         if not exe_path and isinstance(saved_identity, dict):
             exe_path = str(saved_identity.get('exe_path', '') or '')
-        if sys.platform != 'win32':
-            # Windows profile matching is intentionally not fed POSIX paths.
+        if not supports_window_identity():
             exe_path = ''
         live_identity = saved_identity if isinstance(saved_identity, dict) else None
-        if sys.platform != 'win32':
-            # Keep the established POSIX native window/XID in the detached
-            # request even though executable matching is Windows-only.
+        if not supports_window_identity():
             linux_hwnd = source_map.get('hwnd', hwnd) if source_map else hwnd
             try:
                 linux_hwnd = int(linux_hwnd or 0)
@@ -9336,10 +9357,8 @@ class MainWindow(QMainWindow):
             # Invalid persisted window identity is an intentional admission veto.
             return False
         hwnd = raw_hwnd
-        if sys.platform != 'win32':
-            # POSIX capture keeps the legacy native window/XID route. It has no
-            # Windows executable identity matcher or process catalog contract.
-            return True
+        if not supports_window_identity():
+            return False
         try:
             live_window = get_window_info(hwnd, own_pid=os.getpid())
         except (OSError, RuntimeError, TypeError, ValueError):
@@ -9575,7 +9594,7 @@ class MainWindow(QMainWindow):
         source = self._capture_source_snapshot(values, source_snapshot=source_snapshot)
         catalog_revision = 0
         profile = None
-        if sys.platform == 'win32':
+        if supports_window_identity() and (sys.platform == 'win32' or source.exe_path):
             catalog = self.settings_manager.read_game_capture_profiles()
             catalog_revision = int(getattr(catalog, 'revision', 0) or 0)
             profile, effective = resolve_profile_values(
@@ -9583,8 +9602,6 @@ class MainWindow(QMainWindow):
                 values)
             effective_values = effective.to_dict()
         else:
-            # Preserve established Linux settings/audio behavior and do not
-            # pass POSIX executable identities into the Windows matcher.
             effective_values = {
                 key: copy.deepcopy(values[key]) for key in (
                     'clip_length', 'framerate', 'resolution', 'bitrate_level',
@@ -11186,18 +11203,8 @@ class MainWindow(QMainWindow):
                 self.settings_manager.get('game_detection_custom_games', []),
             )
         crop_enabled = bool(crop and crop.get('enabled', True))
-        if sys.platform == 'win32':
-            separate_audio, application_audio, audio_device_tracks = (
-                audio_plan_from_settings(self.settings_manager))
-        else:
-            # Keep Linux on its established combined/separated route.  The
-            # Windows endpoint and per-program ABI is not available there.
-            separate_audio = (normalize_audio_capture_mode(
-                self.settings_manager.get('audio_capture_mode',
-                                          AUDIO_CAPTURE_MODE_COMBINED))
-                              == AUDIO_CAPTURE_MODE_SEPARATED)
-            application_audio = False
-            audio_device_tracks = []
+        separate_audio, application_audio, audio_device_tracks = audio_plan_from_settings(
+            self.settings_manager, linux=sys.platform.startswith('linux'))
         post_roll_seconds = configured_post_roll_seconds(self.settings_manager)
         return CaptureConfig(
             fps=fps,
@@ -11221,17 +11228,13 @@ class MainWindow(QMainWindow):
             application_audio_tracks_enabled=application_audio,
             keep_system_audio_backup=(self.settings_manager.get(
                 'keep_system_audio_backup', True) is not False),
-            application_audio_exclusions=(
-                encode_application_audio_exclusions(self.settings_manager.get(
-                    'application_audio_exclusions', []))
-                if sys.platform == 'win32' else ''),
-            audio_device_tracks=(
-                encode_audio_device_tracks(audio_device_tracks)
-                if sys.platform == 'win32' else ''),
+            application_audio_exclusions=encode_application_audio_exclusions(
+                self.settings_manager.get('application_audio_exclusions', [])),
+            audio_device_tracks=encode_audio_device_tracks(audio_device_tracks),
             microphone_endpoint_id=str(
                 self.settings_manager.get('mic_device_id') or ''),
             playback_endpoint_id=str(self.settings_manager.get('playback_device_id') or ''),
-            microphone_mono=bool(self.settings_manager.get('mic_downmix_mono', False)) if sys.platform == 'win32' else False,
+            microphone_mono=bool(self.settings_manager.get('mic_downmix_mono', False)),
             normal_clip_seconds=self.clip_duration,
             post_roll_seconds=post_roll_seconds,
             crop_enabled=crop_enabled,
@@ -11250,16 +11253,10 @@ class MainWindow(QMainWindow):
         )
 
     def _apply_active_audio_state(self, config: CaptureConfig) -> None:
-        # Windows captures microphones natively; Python recording is for Linux.
-        if sys.platform == 'win32':
+        # The engines own recording audio. Stop any legacy Python stream if
+        # the session disables audio or hands it to native Windows capture.
+        if sys.platform == 'win32' or not config.audio_enabled:
             MicRecorder().stop()
-            return
-        recorder = MicRecorder()
-        if config.audio_enabled:
-            if not recorder.is_running():
-                self._start_mic_recorder()
-        else:
-            recorder.stop()
 
     # Engine lifecycle
 
@@ -11636,12 +11633,8 @@ class MainWindow(QMainWindow):
             self._set_status('CAPTURE REQUEST FAILED', status_warning_qss())
             self.push_error('CAPTURE REQUEST FAILED', str(error), level='warning')
             return False
-        # A detached Windows window request must retain its saved source
-        # identity through the resolver boundary.  Reject it before camera
-        # admission, config tracking, or any native process work; desktop is
-        # never an implicit fallback for a missing/recycled manual window.
-        if (sys.platform == 'win32'
-                and request.source.source_mode == 'window'
+        # Revalidate the window before configuring devices or launching the recorder.
+        if (supports_window_identity() and request.source.source_mode == 'window'
                 and not self._prepared_source_is_live(request)):
             raw_target_hwnd = (request.source.live_identity or {}).get(
                 'hwnd')
@@ -11825,7 +11818,7 @@ class MainWindow(QMainWindow):
                     return False
                 return False
 
-            if (sys.platform == 'win32' and launch_config.audio_enabled
+            if (launch_config.audio_enabled
                     and launch_config.application_audio_tracks_enabled
                     and ((launch_config.application_audio_exclusions
                           and not native_audio_exclusions_supported(self.engine_path))
@@ -12017,8 +12010,12 @@ class MainWindow(QMainWindow):
             self._capture_health.reset(preserve_recovery_budget=True)
             popen_options = dict(_NO_WINDOW)
             engine_environment = os.environ.copy()
-            if sys.platform == 'win32':
-                engine_environment['FTHR_AUDIO_UI_PID'] = str(os.getpid())
+            if native_x11() and target_hwnd:
+                identity = request.source.live_identity or {}
+                engine_environment['FTHR_X11_PID'] = str(identity.get('pid', 0))
+                engine_environment['FTHR_X11_START_TIME'] = str(identity.get('process_created', 0))
+                engine_environment['FTHR_X11_EXE'] = str(identity.get('exe_path', ''))
+            engine_environment['FTHR_AUDIO_UI_PID'] = str(os.getpid())
             engine_environment['FTHR_ALLOW_REPLAY_GAPS'] = (
                 '1' if launch_config.allow_replay_gaps else '0')
             engine_environment['FTHR_ALLOW_LOW_FPS_CLIPS'] = (
@@ -12053,22 +12050,18 @@ class MainWindow(QMainWindow):
                 audio_mode_arg, launch_config.playback_endpoint_id,
                 '1' if launch_config.microphone_mono else '0',
             ]
-            if sys.platform == 'win32':
-                engine_args.extend((
-                    launch_config.audio_device_tracks,
-                    '1' if launch_config.application_audio_tracks_enabled
-                    else '0'))
+            engine_args.append(launch_config.audio_device_tracks)
+            engine_args.append('1' if launch_config.application_audio_tracks_enabled else '0')
             engine_args.extend(replay_storage.launch_args())
             engine_args.extend((
                 '--capture-cursor', '1' if launch_config.capture_cursor else '0'))
             if sys.platform == 'win32':
                 engine_args.extend(('--capture-backend', launch_config.capture_backend))
-            if sys.platform == 'win32':
-                engine_args.extend(native_audio_policy_arguments(
-                    audio_enabled=launch_config.audio_enabled,
-                    programs_enabled=launch_config.application_audio_tracks_enabled,
-                    exclusions=launch_config.application_audio_exclusions,
-                    keep_backup=launch_config.keep_system_audio_backup))
+            engine_args.extend(native_audio_policy_arguments(
+                audio_enabled=launch_config.audio_enabled,
+                programs_enabled=launch_config.application_audio_tracks_enabled,
+                exclusions=launch_config.application_audio_exclusions,
+                keep_backup=launch_config.keep_system_audio_backup))
             try:
                 if not capture_policy_is_current(self, request):
                     return abort_launch_authority_loss(
@@ -14351,7 +14344,7 @@ class MainWindow(QMainWindow):
                     level='warning')
                 return
             max_duration = min(config.buffer_seconds,
-                               MAX_CLIP_SECONDS if sys.platform == 'win32' else 300,
+                               MAX_CLIP_SECONDS,
                                duration_seconds + 2 * extra_seconds)
             if duration_seconds + extra_seconds > max_duration:
                 self.push_error(
@@ -14988,8 +14981,9 @@ class MainWindow(QMainWindow):
         route, has_async_mux = select_post_route(
             audio_on=audio_enabled,
             multiband_enabled=False,
-            mic_running=(sys.platform != 'win32' and MicRecorder.is_available()
-                         and MicRecorder().is_running()),
+            # Both engines own mic capture. Linux writes the requested replay
+            # mix during save; Windows emits source tracks for this finalizer.
+            mic_running=False,
             watermark=bool(retained_effects.get('watermark_enabled', False)),
             manual_crop=bool(crop_profile),
             camera=(not op.context.get('skip_clip_effects', False)
@@ -15737,9 +15731,8 @@ class MainWindow(QMainWindow):
                            capture_job: dict | None = None):
         """Finalize audio, then run the remaining source-clip post-processing.
 
-        Windows supplies native system/microphone tracks; Linux supplies Python
-        microphone samples for mixing or a separate track. clip_ready gates upload
-        until all finalization has finished.
+        The Windows replay muxer emits independent sources for the combined
+        audio worker. Linux has already emitted the requested mix natively.
         """
         if not self._allow_completed_clip_pipeline(clip_path, clip_ready):
             return
@@ -18963,19 +18956,15 @@ class MainWindow(QMainWindow):
         if self._shutdown_requested:
             event.accept()
             return
-        close_to_tray = (
-            sys.platform == 'win32'
-            and bool(self.settings_manager.get('close_to_tray', True))
-        )
+        close_to_tray = bool(self.settings_manager.get('close_to_tray', True))
         if (close_to_tray
                 and self._tray_icon is not None
-                and self._tray_icon.isVisible()):
+                and self._tray_icon.isVisible() and QSystemTrayIcon.isSystemTrayAvailable()):
             self._persist_window_geometry()
             event.ignore()
             self._hide_main_window_to_tray()
             return
-        # With close-to-tray disabled, or when Windows cannot expose a tray,
-        # X deliberately uses the same bounded full-exit path as the power icon.
+        # Closing without a visible tray uses the full exit path.
         self._persist_window_geometry()
         event.ignore()
         self.request_full_exit()
@@ -19530,7 +19519,7 @@ class _SettingsPage(QWidget):
     def _make_capture_admission_page(self):
         from ui.capture_admission import CaptureAdmissionWidget
         self.capture_admission_widget = CaptureAdmissionWidget(
-            self.sm, parent=self, windows_available=sys.platform == 'win32', embedded=True)
+            self.sm, parent=self, windows_available=supports_window_identity(), embedded=True)
         self.capture_admission_widget.policy_changed.connect(
             self.capture_admission_policy_changed.emit)
         self.capture_admission_widget.refresh_windows_requested.connect(
@@ -19629,6 +19618,10 @@ class _SettingsPage(QWidget):
             widget.set_camera_devices(self._profile_camera_devices)
 
     def _init_autostart_checkbox(self):
+        if sys.platform.startswith('linux'):
+            self.autostart_check.setEnabled(bool(linux_runtime.launch_command()))
+            self.autostart_check.setChecked(linux_runtime.read_enabled())
+            return
         from core.windows_autostart import is_packaged_launch, read_enabled
         packaged = is_packaged_launch()
         self.autostart_check.setEnabled(packaged)
@@ -19638,6 +19631,12 @@ class _SettingsPage(QWidget):
         self.autostart_check.setChecked(read_enabled())
 
     def _on_autostart_changed(self, state):
+        if sys.platform.startswith('linux'):
+            if not linux_runtime.set_enabled(state == Qt.CheckState.Checked.value):
+                with QSignalBlocker(self.autostart_check):
+                    self.autostart_check.setChecked(linux_runtime.read_enabled())
+                self.autostart_check.setToolTip('Could not update the login entry in your autostart folder.')
+            return
         from core.windows_autostart import read_enabled, set_enabled
         requested = state == Qt.CheckState.Checked.value
         if set_enabled(requested):
@@ -19656,7 +19655,7 @@ class _SettingsPage(QWidget):
         self.kofi_widget_changed.emit(bool(enabled))
 
     def _on_close_to_tray_toggled(self, enabled: bool) -> None:
-        if self.sm is None or sys.platform != 'win32':
+        if self.sm is None:
             return
         self.sm.set('close_to_tray', bool(enabled))
         self.sm.save_settings()
@@ -20118,7 +20117,7 @@ class _SettingsPage(QWidget):
 
         # System --
         layout.addSpacing(8)
-        self.autostart_check = QCheckBox('Start with Windows')
+        self.autostart_check = QCheckBox('Start at login' if sys.platform.startswith('linux') else 'Start with Windows')
         layout.addWidget(self.autostart_check)
         self._init_autostart_checkbox()
         self.autostart_check.stateChanged.connect(self._on_autostart_changed)
@@ -20129,7 +20128,7 @@ class _SettingsPage(QWidget):
         set_theme_style(self.close_to_tray_check, checkbox_qss)
         self.close_to_tray_check.setChecked(
             bool(self.sm.get('close_to_tray', True)))
-        self.close_to_tray_check.setVisible(sys.platform == 'win32')
+        self.close_to_tray_check.setVisible(sys.platform == 'win32' or QSystemTrayIcon.isSystemTrayAvailable())
         self.close_to_tray_check.setToolTip(
             'X hides FTHR in the system tray. The power button fully shuts '
             'down capture; Minimize stays on the taskbar.')
@@ -21230,7 +21229,7 @@ class _SettingsPage(QWidget):
         self.get_plugin_surfaces().attach_audio(
             left_layout, meter_row, self.mic_level_meter)
 
-        if not _SD_AVAILABLE:
+        if not _SD_AVAILABLE and not sys.platform.startswith('linux'):
             warn = QLabel(
                 'Mic features need the "sounddevice" Python package.\n'
                 '   Install it from your venv:  pip install sounddevice numpy')
@@ -21329,45 +21328,42 @@ class _SettingsPage(QWidget):
         outer.addWidget(self.audio_capture_check)
         outer.addSpacing(12)
 
-        # These source selectors map to the Windows native endpoint ABI.  Do
-        # not expose or persist this route on Linux, whose PortAudio path keeps
-        # the established combined/separated setting semantics.
+        # Both native engines accept selected playback endpoint IDs.
         self._playback_endpoints = []
         self._playback_inventory_state = 'not_checked'
-        if sys.platform == 'win32':
-            source_row = QHBoxLayout()
-            source_row.setContentsMargins(0, 0, 0, 0)
-            source_row.setSpacing(Sizes.ROW_GAP)
-            source_label = QLabel('Record')
-            source_label.setObjectName('audioSourceModeLabel')
-            source_row.addWidget(source_label)
-            self.audio_source_combo = QComboBox()
-            self.audio_source_combo.setObjectName('audioSourceModeCombo')
-            self.audio_source_combo.setMinimumWidth(0)
-            self.audio_source_combo.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            set_theme_style(self.audio_source_combo, combo_qss)
-            source_label.setBuddy(self.audio_source_combo)
-            self.audio_source_combo.setAccessibleName('Record audio')
-            self.audio_source_combo.addItem(
-                'All in one track', AUDIO_SOURCE_COMBINED)
-            self.audio_source_combo.addItem(
-                'System Audio plus Microphone', AUDIO_SOURCE_DEVICE)
-            self.audio_source_combo.addItem(
-                'Each program as its own track', AUDIO_SOURCE_PROGRAMS)
-            self.audio_source_combo.addItem(
-                'Several devices as separate tracks', AUDIO_SOURCE_DEVICES)
-            self.audio_source_combo.currentIndexChanged.connect(
-                self._on_audio_source_mode_changed)
-            source_row.addWidget(self.audio_source_combo, 1)
-            outer.addLayout(source_row)
-            outer.addSpacing(Sizes.SPACE_3)
-            self.audio_source_hint = QLabel()
-            self.audio_source_hint.setWordWrap(True)
-            set_theme_style(self.audio_source_hint, lambda: (
-                label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
-            outer.addWidget(self.audio_source_hint)
-            outer.addSpacing(12)
+        source_row = QHBoxLayout()
+        source_row.setContentsMargins(0, 0, 0, 0)
+        source_row.setSpacing(Sizes.ROW_GAP)
+        source_label = QLabel('Record')
+        source_label.setObjectName('audioSourceModeLabel')
+        source_row.addWidget(source_label)
+        self.audio_source_combo = QComboBox()
+        self.audio_source_combo.setObjectName('audioSourceModeCombo')
+        self.audio_source_combo.setMinimumWidth(0)
+        self.audio_source_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        set_theme_style(self.audio_source_combo, combo_qss)
+        source_label.setBuddy(self.audio_source_combo)
+        self.audio_source_combo.setAccessibleName('Record audio')
+        self.audio_source_combo.addItem(
+            'All in one track', AUDIO_SOURCE_COMBINED)
+        self.audio_source_combo.addItem(
+            'System Audio plus Microphone', AUDIO_SOURCE_DEVICE)
+        self.audio_source_combo.addItem(
+            'Each program as its own track', AUDIO_SOURCE_PROGRAMS)
+        self.audio_source_combo.addItem(
+            'Several devices as separate tracks', AUDIO_SOURCE_DEVICES)
+        self.audio_source_combo.currentIndexChanged.connect(
+            self._on_audio_source_mode_changed)
+        source_row.addWidget(self.audio_source_combo, 1)
+        outer.addLayout(source_row)
+        outer.addSpacing(Sizes.SPACE_3)
+        self.audio_source_hint = QLabel()
+        self.audio_source_hint.setWordWrap(True)
+        set_theme_style(self.audio_source_hint, lambda: (
+            label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
+        outer.addWidget(self.audio_source_hint)
+        outer.addSpacing(12)
 
         playback_row = QHBoxLayout()
         playback_row.setContentsMargins(0, 0, 0, 0)
@@ -21402,107 +21398,106 @@ class _SettingsPage(QWidget):
         outer.addSpacing(12)
         QTimer.singleShot(0, self._populate_playback_devices)
 
-        if sys.platform == 'win32':
-            self.extra_audio_group = QWidget()
-            extra_layout = QVBoxLayout(self.extra_audio_group)
-            extra_layout.setContentsMargins(0, 0, 0, 0)
-            extra_layout.setSpacing(12)
-            extra_hint = QLabel(
-                'Pick each device, name its track and add it. A named track '
-                'appears only when audio from that device was successfully captured.')
-            extra_hint.setWordWrap(True)
-            set_theme_style(extra_hint, lambda: (
-                label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
-            self.extra_audio_group.setToolTip(extra_hint.text())
-            extra_hint.deleteLater()
-            self.extra_audio_inventory_hint = QLabel()
-            self.extra_audio_inventory_hint.setObjectName('extraAudioInventoryHint')
-            self.extra_audio_inventory_hint.setWordWrap(True)
-            set_theme_style(self.extra_audio_inventory_hint, lambda: (
-                label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
-            inventory_row = QHBoxLayout()
-            inventory_row.addWidget(self.extra_audio_inventory_hint, 1)
-            self.extra_audio_refresh = QPushButton('Refresh')
-            self.extra_audio_refresh.setObjectName('extraAudioDeviceRefresh')
-            self.extra_audio_refresh.setAccessibleName('Refresh separate playback devices')
-            self.extra_audio_refresh.setToolTip('Refresh playback device availability')
-            set_theme_style(self.extra_audio_refresh, button_outline_qss)
-            self.extra_audio_refresh.clicked.connect(self._populate_playback_devices)
-            inventory_row.addWidget(self.extra_audio_refresh)
-            extra_layout.addLayout(inventory_row)
-            self.extra_audio_devices_box = QVBoxLayout()
-            self.extra_audio_devices_box.setContentsMargins(0, 0, 0, 0)
-            self.extra_audio_devices_box.setSpacing(10)
-            extra_layout.addLayout(self.extra_audio_devices_box)
-            extra_row = QHBoxLayout()
-            extra_row.setContentsMargins(0, 0, 0, 0)
-            extra_row.setSpacing(Sizes.ROW_GAP)
-            self.extra_device_combo = QComboBox()
-            self.extra_device_combo.setObjectName('extraAudioDeviceCombo')
-            self.extra_device_combo.setMinimumWidth(0)
-            self.extra_device_combo.setSizePolicy(
-                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            set_theme_style(self.extra_device_combo, combo_qss)
-            extra_row.addWidget(self.extra_device_combo, 2)
-            self.extra_device_name = QLineEdit()
-            self.extra_device_name.setObjectName('extraAudioDeviceName')
-            self.extra_device_name.setPlaceholderText('Track name, e.g. Chat')
-            self.extra_device_name.setMaxLength(MAX_AUDIO_DEVICE_TRACK_NAME)
-            set_theme_style(self.extra_device_name, lambda: (
-                f'QLineEdit {{ background:{Colors.SURFACE_1}; '
-                f'color:{Colors.TEXT}; border:{Sizes.BORDER_W}px solid '
-                f'{Colors.BORDER}; border-radius:{Sizes.RADIUS_SM}px; '
-                f'padding:7px 9px; }}'))
-            extra_row.addWidget(self.extra_device_name, 1)
-            self.extra_device_add = QPushButton('Add track')
-            self.extra_device_add.setObjectName('extraAudioDeviceAdd')
-            set_theme_style(self.extra_device_add, button_outline_qss)
-            self.extra_device_add.clicked.connect(
-                self._on_add_extra_audio_device)
-            extra_row.addWidget(self.extra_device_add)
-            extra_layout.addLayout(extra_row)
-            outer.addWidget(self.extra_audio_group)
-            outer.addSpacing(16)
-            self._refresh_extra_audio_devices()
-            self._refresh_playback_selection()
-            self._sync_audio_source_mode()
+        self.extra_audio_group = QWidget()
+        extra_layout = QVBoxLayout(self.extra_audio_group)
+        extra_layout.setContentsMargins(0, 0, 0, 0)
+        extra_layout.setSpacing(12)
+        extra_hint = QLabel(
+            'Pick each device, name its track and add it. A named track '
+            'appears only when audio from that device was successfully captured.')
+        extra_hint.setWordWrap(True)
+        set_theme_style(extra_hint, lambda: (
+            label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
+        self.extra_audio_group.setToolTip(extra_hint.text())
+        extra_hint.deleteLater()
+        self.extra_audio_inventory_hint = QLabel()
+        self.extra_audio_inventory_hint.setObjectName('extraAudioInventoryHint')
+        self.extra_audio_inventory_hint.setWordWrap(True)
+        set_theme_style(self.extra_audio_inventory_hint, lambda: (
+            label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
+        inventory_row = QHBoxLayout()
+        inventory_row.addWidget(self.extra_audio_inventory_hint, 1)
+        self.extra_audio_refresh = QPushButton('Refresh')
+        self.extra_audio_refresh.setObjectName('extraAudioDeviceRefresh')
+        self.extra_audio_refresh.setAccessibleName('Refresh separate playback devices')
+        self.extra_audio_refresh.setToolTip('Refresh playback device availability')
+        set_theme_style(self.extra_audio_refresh, button_outline_qss)
+        self.extra_audio_refresh.clicked.connect(self._populate_playback_devices)
+        inventory_row.addWidget(self.extra_audio_refresh)
+        extra_layout.addLayout(inventory_row)
+        self.extra_audio_devices_box = QVBoxLayout()
+        self.extra_audio_devices_box.setContentsMargins(0, 0, 0, 0)
+        self.extra_audio_devices_box.setSpacing(10)
+        extra_layout.addLayout(self.extra_audio_devices_box)
+        extra_row = QHBoxLayout()
+        extra_row.setContentsMargins(0, 0, 0, 0)
+        extra_row.setSpacing(Sizes.ROW_GAP)
+        self.extra_device_combo = QComboBox()
+        self.extra_device_combo.setObjectName('extraAudioDeviceCombo')
+        self.extra_device_combo.setMinimumWidth(0)
+        self.extra_device_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        set_theme_style(self.extra_device_combo, combo_qss)
+        extra_row.addWidget(self.extra_device_combo, 2)
+        self.extra_device_name = QLineEdit()
+        self.extra_device_name.setObjectName('extraAudioDeviceName')
+        self.extra_device_name.setPlaceholderText('Track name, e.g. Chat')
+        self.extra_device_name.setMaxLength(MAX_AUDIO_DEVICE_TRACK_NAME)
+        set_theme_style(self.extra_device_name, lambda: (
+            f'QLineEdit {{ background:{Colors.SURFACE_1}; '
+            f'color:{Colors.TEXT}; border:{Sizes.BORDER_W}px solid '
+            f'{Colors.BORDER}; border-radius:{Sizes.RADIUS_SM}px; '
+            f'padding:7px 9px; }}'))
+        extra_row.addWidget(self.extra_device_name, 1)
+        self.extra_device_add = QPushButton('Add track')
+        self.extra_device_add.setObjectName('extraAudioDeviceAdd')
+        set_theme_style(self.extra_device_add, button_outline_qss)
+        self.extra_device_add.clicked.connect(
+            self._on_add_extra_audio_device)
+        extra_row.addWidget(self.extra_device_add)
+        extra_layout.addLayout(extra_row)
+        outer.addWidget(self.extra_audio_group)
+        outer.addSpacing(16)
+        self._refresh_extra_audio_devices()
+        self._refresh_playback_selection()
+        self._sync_audio_source_mode()
 
-            from ui.audio_exclusions import AudioExclusionsWidget
-            self.audio_exclusions_group = QWidget()
-            exclusions_layout = QVBoxLayout(self.audio_exclusions_group)
-            exclusions_layout.setContentsMargins(0, 0, 0, 0)
-            exclusions_title = QLabel('Excluded application audio')
-            set_theme_style(exclusions_title, lambda: label_body(Colors.TEXT, Fonts.SIZE_BODY))
-            exclusions_layout.addWidget(exclusions_title)
-            self.audio_exclusions_widget = AudioExclusionsWidget(self.sm)
-            self.audio_exclusions_widget.changed.connect(self._on_audio_exclusions_changed)
-            exclusions_layout.addWidget(self.audio_exclusions_widget)
-            outer.addWidget(self.audio_exclusions_group)
-            self.audio_exclusions_group.setVisible(self._audio_source_mode() == AUDIO_SOURCE_PROGRAMS)
+        from ui.audio_exclusions import AudioExclusionsWidget
+        self.audio_exclusions_group = QWidget()
+        exclusions_layout = QVBoxLayout(self.audio_exclusions_group)
+        exclusions_layout.setContentsMargins(0, 0, 0, 0)
+        exclusions_title = QLabel('Excluded application audio')
+        set_theme_style(exclusions_title, lambda: label_body(Colors.TEXT, Fonts.SIZE_BODY))
+        exclusions_layout.addWidget(exclusions_title)
+        self.audio_exclusions_widget = AudioExclusionsWidget(self.sm)
+        self.audio_exclusions_widget.changed.connect(self._on_audio_exclusions_changed)
+        exclusions_layout.addWidget(self.audio_exclusions_widget)
+        outer.addWidget(self.audio_exclusions_group)
+        self.audio_exclusions_group.setVisible(self._audio_source_mode() == AUDIO_SOURCE_PROGRAMS)
 
-            self.keep_system_audio_backup_check = QCheckBox('Keep System Audio Backup')
-            self.keep_system_audio_backup_check.setObjectName('keepSystemAudioBackupCheck')
-            set_theme_style(self.keep_system_audio_backup_check, checkbox_qss)
-            self.keep_system_audio_backup_check.setChecked(
-                self.sm.get('keep_system_audio_backup', True) is not False)
-            self.keep_system_audio_backup_check.setToolTip(
-                'Keep a separate full-device backup in future Programs captures. '
-                'App exclusions always disable this backup.')
-            self.keep_system_audio_backup_check.toggled.connect(
-                self._on_keep_system_audio_backup_toggled)
-            outer.addWidget(self.keep_system_audio_backup_check)
-            self.system_audio_backup_hint = QLabel()
-            self.system_audio_backup_hint.setWordWrap(True)
-            set_theme_style(self.system_audio_backup_hint,
-                            lambda: label_body(Colors.TEXT_DIM, Fonts.SIZE_MICRO))
-            outer.addWidget(self.system_audio_backup_hint)
-            self.system_audio_backup_save_error = QLabel('Could not save the audio backup setting. Try again.')
-            self.system_audio_backup_save_error.setWordWrap(True)
-            set_theme_style(self.system_audio_backup_save_error,
-                            lambda: label_body(Colors.ERROR, Fonts.SIZE_MICRO))
-            self.system_audio_backup_save_error.hide()
-            outer.addWidget(self.system_audio_backup_save_error)
-            self._sync_audio_source_mode()
+        self.keep_system_audio_backup_check = QCheckBox('Keep System Audio Backup')
+        self.keep_system_audio_backup_check.setObjectName('keepSystemAudioBackupCheck')
+        set_theme_style(self.keep_system_audio_backup_check, checkbox_qss)
+        self.keep_system_audio_backup_check.setChecked(
+            self.sm.get('keep_system_audio_backup', True) is not False)
+        self.keep_system_audio_backup_check.setToolTip(
+            'Keep a separate full-device backup in future Programs captures. '
+            'App exclusions always disable this backup.')
+        self.keep_system_audio_backup_check.toggled.connect(
+            self._on_keep_system_audio_backup_toggled)
+        outer.addWidget(self.keep_system_audio_backup_check)
+        self.system_audio_backup_hint = QLabel()
+        self.system_audio_backup_hint.setWordWrap(True)
+        set_theme_style(self.system_audio_backup_hint,
+                        lambda: label_body(Colors.TEXT_DIM, Fonts.SIZE_MICRO))
+        outer.addWidget(self.system_audio_backup_hint)
+        self.system_audio_backup_save_error = QLabel('Could not save the audio backup setting. Try again.')
+        self.system_audio_backup_save_error.setWordWrap(True)
+        set_theme_style(self.system_audio_backup_save_error,
+                        lambda: label_body(Colors.ERROR, Fonts.SIZE_MICRO))
+        self.system_audio_backup_save_error.hide()
+        outer.addWidget(self.system_audio_backup_save_error)
+        self._sync_audio_source_mode()
 
         self.separate_audio_check = QCheckBox(
             'Separate audio tracks')
@@ -21528,8 +21523,8 @@ class _SettingsPage(QWidget):
             'you need independent system and microphone mixing in the editor.')
         mode_hint.setWordWrap(True)
         set_theme_style(mode_hint, lambda: (label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY)))
+        self.separate_audio_check.setVisible(False)
         if sys.platform == 'win32':
-            self.separate_audio_check.setVisible(False)
             mode_hint.setText(
                 'Original audio tracks are kept separately. Adjust them in the clip viewer; '
                 'sharing creates a standard mixed track. Lossless audio uses more disk space.')
@@ -21565,6 +21560,12 @@ class _SettingsPage(QWidget):
         self.audio_capture_mode_changed.emit(mode)
 
     def _audio_source_mode(self) -> str:
+        if sys.platform.startswith('linux'):
+            saved = self.sm.get('audio_source_mode')
+            if saved in (AUDIO_SOURCE_DEVICES, AUDIO_SOURCE_PROGRAMS):
+                return saved
+            separated, _, _ = audio_plan_from_settings(self.sm, linux=True)
+            return AUDIO_SOURCE_DEVICE if separated else AUDIO_SOURCE_COMBINED
         return effective_audio_source_mode(
             self.sm.get('audio_source_mode', None),
             self.sm.get('audio_capture_mode', AUDIO_CAPTURE_MODE_COMBINED),
@@ -21690,8 +21691,6 @@ class _SettingsPage(QWidget):
             'audio_capture_mode', AUDIO_CAPTURE_MODE_COMBINED)))
 
     def _on_audio_source_mode_changed(self, _index: int) -> None:
-        if sys.platform != 'win32':
-            return
         mode = self.audio_source_combo.currentData()
         if mode not in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE, AUDIO_SOURCE_PROGRAMS,
                         AUDIO_SOURCE_DEVICES):
@@ -21717,7 +21716,7 @@ class _SettingsPage(QWidget):
 
     def _refresh_extra_audio_devices(self) -> None:
         """Rebuild selected-device rows and the available endpoint picker."""
-        if sys.platform != 'win32' or 'extra_device_combo' not in self.__dict__:
+        if 'extra_device_combo' not in self.__dict__:
             return
         tracks = normalize_audio_device_tracks(
             self.sm.get('audio_device_tracks', []))
@@ -21789,8 +21788,7 @@ class _SettingsPage(QWidget):
         self._sync_audio_source_mode()
 
     def _on_add_extra_audio_device(self) -> None:
-        if (sys.platform != 'win32'
-                or self._playback_inventory_state != 'ready'):
+        if self._playback_inventory_state != 'ready':
             return
         endpoint_id = self.extra_device_combo.currentData()
         if not endpoint_id:
@@ -21817,8 +21815,6 @@ class _SettingsPage(QWidget):
         self.audio_capture_changed.emit(True)
 
     def _on_remove_extra_audio_device(self, endpoint_id: str) -> None:
-        if sys.platform != 'win32':
-            return
         previous = normalize_audio_device_tracks(
             self.sm.get('audio_device_tracks', []))
         tracks = [track for track in previous if track['id'] != endpoint_id]
@@ -22511,6 +22507,10 @@ class _SettingsPage(QWidget):
             return
         config = self._keyboard_config_for_write()
         config['hwnd'] = hwnd
+        if native_x11() and 0 <= index < len(self._keyboard_windows):
+            config['window_identity'] = self._keyboard_windows[index].get('window_identity')
+            if not config['window_identity']:
+                return
         config['window_name'] = self.keyboard_window_combo.itemText(index)
         config['enabled'] = True
         self.keyboard_overlay_check.blockSignals(True)
@@ -22577,19 +22577,19 @@ class _SettingsPage(QWidget):
         config = third_party_keyboard_settings(self.sm)
         browser = config['source_type'] == 'browser'
         has_source = keyboard_source_available(config)
-        windows = sys.platform == 'win32'
+        available = supports_window_identity() or (browser and sys.platform.startswith('linux'))
         with QSignalBlocker(self.keyboard_overlay_check):
             self.keyboard_overlay_check.setChecked(config['enabled'])
-        self.keyboard_overlay_check.setEnabled(windows and has_source)
-        self.keyboard_source_type.setEnabled(windows)
+        self.keyboard_overlay_check.setEnabled(available and has_source)
+        self.keyboard_source_type.setEnabled(supports_window_identity() or sys.platform.startswith('linux'))
         self.keyboard_window_controls.setVisible(not browser)
         self.keyboard_browser_controls.setVisible(browser)
         self.keyboard_color_controls.setVisible(not browser)
         self.keyboard_intensity_controls.setVisible(not browser)
-        self.keyboard_intensity.setEnabled(windows and has_source and not browser)
-        self.keyboard_pick_color.setEnabled(windows and has_source and not browser)
-        self.keyboard_color_swatch.setEnabled(windows and has_source and not browser)
-        self.keyboard_source_preview.setEnabled(windows and has_source)
+        self.keyboard_intensity.setEnabled(available and has_source and not browser)
+        self.keyboard_pick_color.setEnabled(available and has_source and not browser)
+        self.keyboard_color_swatch.setEnabled(available and has_source and not browser)
+        self.keyboard_source_preview.setEnabled(available and has_source)
         if browser:
             self.keyboard_source_preview.set_pick_mode(False)
         self._sync_keyboard_color_swatch(config['color'])
@@ -22751,7 +22751,7 @@ class _SettingsPage(QWidget):
                 if engine:
                     completed = subprocess.run(
                         [str(engine), '--list-playback-devices'], capture_output=True,
-                        text=True, encoding='utf-8', timeout=7,
+                        text=True, encoding='utf-8', timeout=5 if sys.platform == 'win32' else 7,
                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                     if completed.returncode == 0:
                         result = [endpoint for endpoint in parse_microphone_inventory(
@@ -22816,7 +22816,8 @@ class _SettingsPage(QWidget):
                     'is_default': bool(getattr(endpoint, 'is_default', False)),
                     'available': True,
                 })
-            if (not records and _SD_AVAILABLE and result.legacy_indices):
+            if (not records and _SD_AVAILABLE and result.legacy_indices
+                    and not sys.platform.startswith('linux')):
                 records.extend({
                     'endpoint_id': str(name), 'display_name': str(name),
                     'is_default': False, 'available': True,
@@ -22887,12 +22888,9 @@ class _SettingsPage(QWidget):
         self._profile_mic_inventory_generation += 1
         generation = self._profile_mic_inventory_generation
         engine_path = getattr(self.window(), 'engine_path', None)
-        legacy_query = (
-            _sd.query_devices
-            if _SD_AVAILABLE and sys.platform != 'win32' else None)
         job = MicrophoneDiscoveryJob(
             engine_path if engine_path and Path(engine_path).is_file() else None,
-            legacy_query=legacy_query, timeout=5, generation=generation)
+            legacy_query=None, timeout=5, generation=generation)
 
         def completed(result, error=None):
             try:
@@ -22935,12 +22933,7 @@ class _SettingsPage(QWidget):
         if candidate and Path(candidate).is_file():
             engine_path = candidate
 
-        # Use native WASAPI inventory on Windows so IDs match the capture engine.
-        # PortAudio queries can block in uncancellable host APIs; reserve them for
-        # Linux, where Python owns microphone capture.
-        legacy_query = (
-            _sd.query_devices
-            if _SD_AVAILABLE and sys.platform != 'win32' else None)
+        # Native endpoint IDs select both the recorder and Linux settings preview.
         self._mic_discovery_context = {
             'generation': generation,
             'provider_generation': provider_generation,
@@ -22955,7 +22948,7 @@ class _SettingsPage(QWidget):
 
         job = MicrophoneDiscoveryJob(
             engine_path,
-            legacy_query=legacy_query,
+            legacy_query=None,
             timeout=5,
             generation=provider_generation,
         )
@@ -23054,8 +23047,8 @@ class _SettingsPage(QWidget):
                     'legacy_index': legacy_index,
                     'display_name': endpoint.display_name,
                 })
-        elif _SD_AVAILABLE:
-            # Linux remains on the legacy PortAudio path for this phase.
+        elif _SD_AVAILABLE and not sys.platform.startswith('linux'):
+            # A native endpoint ID is required for Linux capture.
             for name, indices in legacy_indices.items():
                 if len(indices) == 1:
                     self.mic_combo.addItem(name, userData={
@@ -23199,6 +23192,10 @@ class _SettingsPage(QWidget):
 
     def _selected_mic_index(self):
         data = self.mic_combo.currentData() if self.mic_combo.count() else None
+        if sys.platform.startswith('linux') and isinstance(data, dict):
+            engine = getattr(self.window(), 'engine_path', None)
+            if engine:
+                return LinuxMicrophone(str(engine), data.get('endpoint_id') or '')
         return data.get('legacy_index') if isinstance(data, dict) else data
 
     def _selected_mic_endpoint_id(self):
@@ -23209,7 +23206,9 @@ class _SettingsPage(QWidget):
         self.mic_vol_value.setText(f'{v}%')
         self.mic_level_meter.set_gain(v / 100.0)
         self._update_mic_gain_warning(v)
-        if self._save_audio_settings() and sys.platform == 'win32':
+        if isinstance(self._loopback_stream, LinuxMicrophonePreview):
+            self._loopback_stream.set_gain(v)
+        if self._save_audio_settings():
             self.audio_capture_changed.emit(True)
 
     def _update_mic_gain_warning(self, value: int) -> None:
@@ -23253,9 +23252,23 @@ class _SettingsPage(QWidget):
 
     def _start_loopback(self, device_index):
         self._stop_loopback()
-        if (not _SD_AVAILABLE or not self.isVisible()
-                or self.stack.currentIndex() != 2
+        if (not self.isVisible() or self.stack.currentIndex() != 2
                 or self._background_ui_paused):
+            return
+        if isinstance(device_index, LinuxMicrophone):
+            stream = LinuxMicrophonePreview(self, device_index, self.mic_vol_slider.value())
+            self._loopback_stream = stream
+            def on_preview_exit(*_):
+                if self._loopback_stream is stream:
+                    self._loopback_stream = None
+                    with QSignalBlocker(self.mic_loopback_check):
+                        self.mic_loopback_check.setChecked(False)
+                    stream.close()
+            stream.process.finished.connect(on_preview_exit)
+            stream.process.errorOccurred.connect(on_preview_exit)
+            stream.start()
+            return
+        if not _SD_AVAILABLE:
             return
         try:
             out_dev = None
@@ -23287,14 +23300,15 @@ class _SettingsPage(QWidget):
             self.mic_loopback_check.blockSignals(False)
 
     def _stop_loopback(self):
-        if self._loopback_stream is not None:
+        stream = self._loopback_stream
+        self._loopback_stream = None
+        if stream is not None:
             try:
-                self._loopback_stream.stop()
-                self._loopback_stream.close()
+                stream.stop()
+                stream.close()
             except Exception:
                 # Loopback teardown is idempotent across device-loss callbacks.
                 pass
-            self._loopback_stream = None
 
     def _on_loopback_toggled(self, checked: bool):
         if checked:
@@ -23551,7 +23565,8 @@ class _SettingsPage(QWidget):
 
         self.keyboard_source_type = _DropdownCombo()
         self.keyboard_source_type.setAccessibleName('Keyboard overlay source')
-        self.keyboard_source_type.addItem('Window', 'window')
+        self.keyboard_source_type.addItem('Window' if supports_window_identity() else 'Window (requires X11)', 'window')
+        self.keyboard_source_type.model().item(0).setEnabled(supports_window_identity())
         self.keyboard_source_type.addItem('Browser Source', 'browser')
         self.keyboard_source_type.setCurrentIndex(
             self.keyboard_source_type.findData(keyboard_config['source_type']))
@@ -23571,7 +23586,7 @@ class _SettingsPage(QWidget):
         keyboard_window_row.addWidget(keyboard_window_label)
         self.keyboard_window_combo = _DropdownCombo()
         set_theme_style(self.keyboard_window_combo, combo_qss)
-        self.keyboard_window_combo.currentIndexChanged.connect(
+        self.keyboard_window_combo.activated.connect(
             self._on_keyboard_window_changed)
         keyboard_window_row.addWidget(self.keyboard_window_combo, 1)
         keyboard_refresh = IconButton('refresh.png', label='Refresh')
@@ -24517,7 +24532,7 @@ def main():
         )
         return 1
 
-    if HotkeyManager.uses_portal_shortcuts():
+    if sys.platform.startswith('linux'):
         linux_runtime.ensure_desktop_entry()
     diagnostic_session = start_diagnostic_session(APP_VERSION)
     diagnostic_session.collect_hardware_async()

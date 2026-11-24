@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import sys
 import time
 from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer
 
@@ -499,6 +501,50 @@ def test_24_second_filmstrip_finishes_while_playback_stays_active(
         heartbeat.stop()
         viewer._teardown_player()
     qtbot.waitUntil(lambda: media_process_snapshot()[0] == 0, timeout=4000)
+
+
+@pytest.mark.skipif(not sys.platform.startswith('linux'), reason='Linux Qt Multimedia backend')
+def test_linux_clip_viewer_decodes_video_audio_and_seeks(monkeypatch, qtbot, tmp_path):
+    import subprocess
+
+    from PySide6.QtMultimedia import QAudioBufferOutput
+    from core.ffmpeg_tools import get_ffmpeg_exe
+
+    clip = tmp_path / 'playback.mp4'
+    subprocess.run([
+        get_ffmpeg_exe(), '-v', 'error',
+        '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24',
+        '-f', 'lavfi', '-i', 'sine=frequency=613:sample_rate=48000',
+        '-t', '6', '-c:v', 'libopenh264', '-c:a', 'aac', str(clip),
+    ], check=True, timeout=20)
+
+    viewer = _viewer(monkeypatch, qtbot, str(clip))
+    video_timestamps = []
+    audio_frames = []
+    audio = QAudioBufferOutput(viewer)
+    audio.audioBufferReceived.connect(
+        lambda buffer: audio_frames.append(buffer.frameCount()) if buffer.isValid() else None)
+    viewer.player.setAudioBufferOutput(audio)
+    viewer.player.videoSink().videoFrameChanged.connect(
+        lambda frame: video_timestamps.append(frame.startTime()) if frame.isValid() else None)
+    try:
+        qtbot.waitUntil(lambda: viewer._playback_ready and viewer.player.isSeekable(), timeout=8000)
+        viewer.start_autoplay()
+        qtbot.waitUntil(lambda: len(video_timestamps) >= 3 and sum(audio_frames) > 0, timeout=5000)
+        assert viewer.player.error() == QMediaPlayer.Error.NoError
+        assert max(video_timestamps) < 2_500_000
+
+        viewer._on_seek_requested(0.65)
+        qtbot.waitUntil(lambda: max(video_timestamps) >= 3_700_000, timeout=5000)
+        assert viewer.player.position() >= 3700
+
+        viewer.player.stop()
+        viewer._on_seek_requested(0.3)
+        qtbot.waitUntil(lambda: viewer._seek_frame_acknowledged, timeout=5000)
+        assert viewer.player.playbackState() == QMediaPlayer.PlaybackState.StoppedState
+        assert abs(viewer.video_widget._latest_source_pts_ms - 1800) <= 160
+    finally:
+        viewer._teardown_player()
 
 
 def test_scrubbing_during_playback_reschedules_cancelled_filmstrip(

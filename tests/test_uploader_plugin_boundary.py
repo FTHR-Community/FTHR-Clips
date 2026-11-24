@@ -65,12 +65,13 @@ def _bundle(
 
 
 def test_uploader_installs_only_after_consent(tmp_path):
+    spec = core_uploader._uploader_spec()
     uploader_bundle = _bundle(
         tmp_path,
-        filename='FTHR-Uploader.fthrplugin',
+        filename=spec.filename,
         plugin_id=core_uploader.UPLOADER_PLUGIN_ID,
         plugin_version=core_uploader.UPLOADER_PLUGIN_VERSION,
-        entrypoint='FTHR Uploader.exe',
+        entrypoint=spec.entrypoint,
         legal_versions={
             'terms_version': core_uploader.UPLOADER_TERMS_VERSION,
             'privacy_version': core_uploader.UPLOADER_PRIVACY_VERSION,
@@ -80,13 +81,16 @@ def test_uploader_installs_only_after_consent(tmp_path):
     settings_file = tmp_path / 'uploader-settings.json'
     manager = core_uploader.UploadManager(_CoreSettings())
 
-    def bundle_path(filename='FTHR-Uploader.fthrplugin'):
+    def bundle_path(filename):
+        assert filename == spec.filename
         return uploader_bundle
 
+    binding = ('EXPECTED_UPLOADER_LINUX_BUNDLE_SHA256' if sys.platform.startswith('linux')
+               else 'EXPECTED_UPLOADER_BUNDLE_SHA256')
     with (
             patch.object(manager, 'bundle_path', side_effect=bundle_path),
             patch.object(
-                core_uploader, 'EXPECTED_UPLOADER_BUNDLE_SHA256',
+                core_uploader, binding,
                 _sha256(uploader_bundle)),
             patch.object(core_uploader, '_UPLOADER_ROOT', uploader_root),
             patch.object(
@@ -213,18 +217,17 @@ def test_consent_ui_is_the_only_activation_callsite():
 
 
 @pytest.fixture
-def built_windows_plugins():
-    if sys.platform != 'win32':
-        pytest.skip('frozen optional packages contain Windows executables')
-    packages = ROOT / 'plugin-packages'
-    if not all((packages / name).is_file() for name in (
-            'FTHR-Uploader.fthrplugin',)):
-        pytest.skip('build optional packages with tools/build_optional_uploaders.py first')
+def built_uploader():
+    spec = core_uploader._uploader_spec()
+    uploader = ROOT / 'plugin-packages' / spec.filename
+    if not uploader.is_file():
+        pytest.skip('build the platform uploader package first')
+    return uploader, spec
 
 
-def test_built_dormant_packages_match_core_release_bindings(built_windows_plugins):
-    uploader = ROOT / 'plugin-packages' / 'FTHR-Uploader.fthrplugin'
-    assert _sha256(uploader) == core_uploader.EXPECTED_UPLOADER_BUNDLE_SHA256
+def test_built_dormant_packages_match_core_release_bindings(built_uploader):
+    uploader, spec = built_uploader
+    assert _sha256(uploader) == spec.expected_sha256
     with zipfile.ZipFile(uploader) as archive:
         manifest = json.loads(archive.read('manifest.json'))
         assert set(archive.namelist()) == {
@@ -233,13 +236,13 @@ def test_built_dormant_packages_match_core_release_bindings(built_windows_plugin
             'PRIVACY_POLICY.txt',
             *(entry['path'] for entry in manifest['files']),
         }
-        assert 'payload/FTHR Uploader.exe' in archive.namelist()
+        assert f'payload/{spec.entrypoint}' in archive.namelist()
         assert 'payload/licenses/optional-uploader/paramiko/LICENSE' in archive.namelist()
         for entry in manifest['files']:
             assert hashlib.sha256(archive.read(entry['path'])).hexdigest() == entry['sha256']
 
 
-def test_built_one_shot_packages_activate_and_run_locally(tmp_path, built_windows_plugins):
+def test_built_one_shot_packages_activate_and_run_locally(tmp_path, built_uploader):
     uploader_root = tmp_path / 'uploader'
     settings_file = tmp_path / 'settings.json'
     with (

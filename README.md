@@ -33,7 +33,7 @@ FTHRClips run silently in the background capturing your game and when you press 
 | **Capture** | Configurable replay history up to 5 minutes and up to 240 FPS; Low, Medium, High, or custom bitrate |
 | **Capture** | H.264, HEVC and AV1 selection; Windows uses backend-defined presets |
 | **Capture** | Monitor selection and scaling modes |
-| **Hotkeys** | Global hotkeys via Hyprland binds (Linux) or system hooks (Windows); Windows supports controller chords |
+| **Hotkeys** | Desktop shortcuts on Linux and Windows, with mapped controller chords |
 | **Hotkeys** | Save clip · Start/stop · Dismiss notification |
 | **Audio** | System-output and microphone tracks; Windows 11 per-app stems are code-ready but still require hardware qualification (aka we fucked up and it didn't work)|
 | **Audio** | Windows replay clips: one playback device, per-program tracks or up to four named playback-device tracks; continuous recordings retain the system mix |
@@ -58,57 +58,15 @@ or compile the code yourself with this repo.
 
 ## Linux Setup
 
+Download the x86-64 AppImage and its matching checksum. Run these commands from the download folder.
+
 ```bash
-cd FTHR-Clips
-bash build_linux.sh
-chmod +x build_output/FTHRClips-2.1.4-x86_64.AppImage
-./build_output/FTHRClips-2.1.4-x86_64.AppImage
+sha256sum -c FTHRClips-2.1.4-x86_64.AppImage.sha256 &&
+  install -Dm755 FTHRClips-2.1.4-x86_64.AppImage "$HOME/Applications/FTHRClips.AppImage" &&
+  "$HOME/Applications/FTHRClips.AppImage"
 ```
 
-The generated AppImage is ignored by Git. A successful WSL2 package build and
-extraction check proves artifact structure only; it does not replace capture,
-audio, hotkey, or multi-monitor qualification on a native Linux desktop.
-
-On Hyprland, the app generates bindings to its private Unix socket. On desktops
-with a GlobalShortcuts portal, the compositor manages the bindings. Other
-desktops can use the commands shown in Settings → Hotkeys.
-
-Use **Record** to start a manual recording. The replay shortcut can still save a
-clip while the recording is in progress. On desktops with a window-capable
-ScreenCast portal, **Source → Window / Game** opens the desktop's window picker.
-
-**Requirements:**
-- A Wayland compositor exposing `wlr-screencopy` or
-  `ext-image-copy-capture`, or an `org.freedesktop.portal.ScreenCast` backend
-  with PipeWire and D-Bus (for KDE/KWin, `xdg-desktop-portal-kde`), or a native
-  X11 session
-- `nc` (netcat) for socket-based hotkeys
-- `grim` for direct Wayland screenshots, or a desktop Screenshot portal
-- PulseAudio or PipeWire's PulseAudio compatibility layer; FTHR records the
-  selected output sink's monitor source, or the system default
-- NVIDIA GPU recommended. AMD/Intel Linux runtime support is not qualified.
-- `xdotool` required on KDE/GNOME for game detection — `sudo pacman -S xdotool`
-- `xrandr` is required for exact selected-monitor geometry on native X11 —
-  install `xorg-xrandr` (Arch) or `x11-xserver-utils` (Debian/Ubuntu)
-
-Native X11 capture is source-integrated but remains experimental until a real
-X11 desktop passes the 30/60-second visual, monitor, performance and shutdown
-qualification. FTHR resolves the chosen connector through RandR and runs
-FFmpeg/XCB only in the already-isolated native engine process; the UI applies a
-fixed terminate/kill/reap deadline if an XCB reply ignores the normal interrupt
-callback. XWayland is deliberately not used as a fallback for unsupported
-Wayland compositors because it can expose a black root window.
-
-On Wayland the engine tries `wlr-screencopy`, then
-`ext-image-copy-capture`, then the ScreenCast portal. The portal-controlled
-screen picker may appear on the first run; its owner-only restore token is kept
-at `~/.fthr/portal_screencast_token` so later launches can reuse the selection.
-Declining the picker produces one actionable capture failure instead of a
-repeated picker loop. This portal path captures video only: screenshots still
-use `grim`, and the picker—not the in-app monitor setting—selects the screen.
-
-
----
+The setup guide covers Wayland and X11 source selection, recording microphone and desktop audio, saving replays during a recording, playback, shortcuts and troubleshooting. [Linux setup guide](docs/linux.md)
 
 ## Windows Setup
 

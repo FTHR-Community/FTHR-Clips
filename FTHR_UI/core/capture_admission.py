@@ -1,7 +1,7 @@
 """Strict, immutable capture admission policy contracts.
 
 The policy is deliberately independent of Qt, process enumeration and the
-capture engine.  It records only lexical Windows executable identities.  The
+capture engine.  It records only absolute executable paths.  The
 caller remains responsible for proving that a live window/process identity is
 complete and current before applying an allowed decision.
 """
@@ -59,7 +59,7 @@ def _canonical(value: object, *, error_type=AdmissionValidationError) -> str:
     try:
         return canonical_exe_path(value)
     except (ProfileDataError, ProfileValidationError, TypeError, ValueError) as exc:
-        raise error_type('exe_path must be a canonical Windows .exe path') from exc
+        raise error_type('exe_path must be an absolute executable path') from exc
 
 
 def _normalize_paths(value: object) -> tuple[str, ...]:

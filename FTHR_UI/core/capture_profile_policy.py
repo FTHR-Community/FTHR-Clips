@@ -1,4 +1,4 @@
-"""Pure policy helpers for resolving a Windows capture profile request.
+"""Pure policy helpers for resolving a capture profile request.
 
 The policy accepts detached values supplied by MainWindow.  It deliberately
 does not know about Qt, SettingsManager, devices, processes, or the camera
@@ -11,13 +11,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from core.capture_settings import (
-    AUDIO_CAPTURE_MODE_COMBINED,
     CaptureConfig,
     audio_plan_from_settings,
     compute_buffer_seconds,
     configured_post_roll_seconds,
     encode_audio_device_tracks,
-    normalize_audio_capture_mode,
     validate_fps,
     validate_normal_clip_length,
 )
@@ -75,16 +73,8 @@ def build_capture_config(*, values: Mapping, global_values: Mapping,
         raise ValueError('capture purpose must be clips or recording')
     fps, width, height, bitrate, normal_seconds = _quality_values(
         values, purpose, bitrate_presets, resolution_to_dims)
-    separate_audio = False
-    application_audio = False
-    tracks = []
-    if global_values.get('platform') == 'win32':
-        separate_audio, application_audio, tracks = audio_plan_from_settings(values)
-    else:
-        separate_audio = (
-            normalize_audio_capture_mode(values.get(
-                'audio_capture_mode', AUDIO_CAPTURE_MODE_COMBINED))
-            == 'separated')
+    separate_audio, application_audio, tracks = audio_plan_from_settings(
+        values, linux=global_values.get('platform') != 'win32')
     crop = crop if isinstance(crop, Mapping) else None
     crop_enabled = bool(crop and crop.get('enabled', True))
     if crop_enabled:
@@ -115,18 +105,12 @@ def build_capture_config(*, values: Mapping, global_values: Mapping,
         separate_audio_enabled=separate_audio,
         microphone_endpoint_id=str(values.get('mic_device_id') or ''),
         playback_endpoint_id=str(values.get('playback_device_id') or ''),
-        microphone_mono=(
-            bool(values.get('mic_downmix_mono', False))
-            if global_values.get('platform') == 'win32' else False),
-        audio_device_tracks=(
-            encode_audio_device_tracks(tracks)
-            if global_values.get('platform') == 'win32' else ''),
+        microphone_mono=bool(values.get('mic_downmix_mono', False)),
+        audio_device_tracks=encode_audio_device_tracks(tracks),
         application_audio_tracks_enabled=application_audio,
         keep_system_audio_backup=global_values.get('keep_system_audio_backup', True) is not False,
-        application_audio_exclusions=(
-            encode_application_audio_exclusions(
-                global_values.get('application_audio_exclusions', []))
-            if global_values.get('platform') == 'win32' else ''),
+        application_audio_exclusions=encode_application_audio_exclusions(
+            global_values.get('application_audio_exclusions', [])),
         normal_clip_seconds=normal_seconds,
         post_roll_seconds=post_roll_seconds,
         crop_enabled=crop_enabled,

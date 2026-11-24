@@ -88,6 +88,19 @@ def list_running_apps() -> list[RunningApp]:
 
 def _process_inventory():
     """Read Win32 process metadata without optional Python dependencies."""
+    if sys.platform.startswith('linux'):
+        import os
+        for proc in Path('/proc').iterdir():
+            if not proc.name.isdecimal():
+                continue
+            try:
+                if proc.stat().st_uid != os.getuid():
+                    continue
+                path = (proc / 'exe').readlink()
+                yield int(proc.name), path.name, str(path)
+            except OSError:
+                continue
+        return
     if sys.platform != 'win32':
         return
     import ctypes

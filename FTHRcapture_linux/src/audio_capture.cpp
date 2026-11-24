@@ -5,6 +5,12 @@
 #include <pulse/error.h>
 #include <pulse/pulseaudio.h>
 #include <chrono>
+#include <map>
+#include <charconv>
+#include <array>
+#include <cmath>
+#include <fcntl.h>
+#include <unistd.h>
 #include <functional>
 #include <iostream>
 #include <cstring>
@@ -26,6 +32,7 @@ static constexpr int kFramesPerChunk = AudioCapture::kSampleRate / 100;
 
 struct MonitorResolver {
     std::string default_sink;
+    std::string default_source;
     std::string monitor_source;
     bool server_done{false};
     bool sink_done{false};
@@ -35,6 +42,7 @@ static void server_info_cb(pa_context*, const pa_server_info* info, void* userda
     auto* state = static_cast<MonitorResolver*>(userdata);
     if (info && info->default_sink_name)
         state->default_sink = info->default_sink_name;
+    if (info && info->default_source_name) state->default_source = info->default_source_name;
     state->server_done = true;
 }
 
@@ -145,8 +153,15 @@ static void sink_list_cb(pa_context*, const pa_sink_info* info, int eol,
     state->sinks.push_back(std::move(endpoint));
 }
 
-bool EnumeratePlaybackSinks(std::vector<AudioEndpoint>* endpoints,
-                            std::string* error) {
+static void source_list_cb(pa_context*, const pa_source_info* info, int eol, void* userdata) {
+    auto* state = static_cast<SinkLister*>(userdata);
+    if (eol) { state->failed = eol < 0; state->done = true; return; }
+    if (!info || !info->name || info->monitor_of_sink != PA_INVALID_INDEX) return;
+    state->sinks.push_back({info->name, info->description ? info->description : info->name});
+}
+
+static bool enumerate_endpoints(bool microphone, std::vector<AudioEndpoint>* endpoints,
+                                std::string* error) {
     bool listed = false;
     SinkLister lister;
     MonitorResolver server;
@@ -157,7 +172,8 @@ bool EnumeratePlaybackSinks(std::vector<AudioEndpoint>* endpoints,
             pa_context_get_server_info(context, server_info_cb, &server),
             [&server] { return server.server_done; });
         listed = run_operation(loop, context,
-            pa_context_get_sink_info_list(context, sink_list_cb, &lister),
+            microphone ? pa_context_get_source_info_list(context, source_list_cb, &lister)
+                       : pa_context_get_sink_info_list(context, sink_list_cb, &lister),
             [&lister] { return lister.done; }) && !lister.failed;
     });
     if (!connected) {
@@ -165,14 +181,118 @@ bool EnumeratePlaybackSinks(std::vector<AudioEndpoint>* endpoints,
         return false;
     }
     if (!listed) {
-        if (error) *error = "PulseAudio did not list its sinks";
+        if (error) *error = "PulseAudio endpoint enumeration failed";
         return false;
     }
     for (auto& sink : lister.sinks)
-        sink.is_default = !server.default_sink.empty() &&
-                          sink.endpoint_id == server.default_sink;
+        sink.is_default = sink.endpoint_id == (microphone ? server.default_source : server.default_sink);
     if (endpoints) *endpoints = std::move(lister.sinks);
     return true;
+}
+
+bool EnumeratePlaybackSinks(std::vector<AudioEndpoint>* endpoints, std::string* error) {
+    return enumerate_endpoints(false, endpoints, error);
+}
+
+bool EnumerateMicrophones(std::vector<AudioEndpoint>* endpoints, std::string* error) {
+    return enumerate_endpoints(true, endpoints, error);
+}
+
+static std::string resolve_default_source(bool microphone) {
+    if (!microphone) return resolve_default_sink_monitor();
+    std::vector<AudioEndpoint> sources;
+    EnumerateMicrophones(&sources, nullptr);
+    for (const auto& source : sources)
+        if (source.is_default) return source.endpoint_id;
+    return {};
+}
+
+// A direct monitor is tied to one sink input and its current sink. Resolve
+// only local clients with a process ID; anonymous streams cannot be excluded
+// or grouped reliably.
+struct PlaybackStreamListing {
+    std::map<uint32_t, std::string> sinks;
+    std::vector<PulsePlaybackStream> streams;
+    bool done = false;
+    bool ok = false;
+};
+
+bool ListPlaybackStreams(std::vector<PulsePlaybackStream>& streams) {
+    PlaybackStreamListing listing;
+    const bool connected = with_pa_context([&](pa_mainloop* loop, pa_context* context) {
+        auto sinks = [](pa_context*, const pa_sink_info* info, int eol, void* data) {
+            auto& list = *static_cast<PlaybackStreamListing*>(data);
+            if (eol) { list.done = true; list.ok = eol > 0; }
+            else if (info && info->name) list.sinks[info->index] = info->name;
+        };
+        if (!run_operation(loop, context, pa_context_get_sink_info_list(context, sinks, &listing),
+                           [&] { return listing.done; }) || !listing.ok) return;
+        listing.done = listing.ok = false;
+        auto inputs = [](pa_context*, const pa_sink_input_info* info, int eol, void* data) {
+            auto& list = *static_cast<PlaybackStreamListing*>(data);
+            if (eol) { list.done = true; list.ok = eol > 0; return; }
+            if (!info || !info->proplist || !list.sinks.count(info->sink)) return;
+            const char* pid = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_ID);
+            const char* host = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_HOST);
+            char local[256] = {};
+            if (!pid || !host || gethostname(local, sizeof(local) - 1) || std::strcmp(host, local)) return;
+            uint32_t process_id = 0;
+            const auto end = pid + std::strlen(pid);
+            const auto parsed = std::from_chars(pid, end, process_id);
+            if (parsed.ec != std::errc() || parsed.ptr != end || !process_id) return;
+            list.streams.push_back({info->index, process_id, list.sinks[info->sink]});
+        };
+        if (!run_operation(loop, context, pa_context_get_sink_input_info_list(context, inputs, &listing),
+                           [&] { return listing.done; })) listing.ok = false;
+    });
+    if (!connected || !listing.ok) return false;
+    streams = std::move(listing.streams);
+    return true;
+}
+
+int PreviewMicrophone(const std::string& requested_source, bool listen, unsigned gain_percent) {
+    const std::string source = requested_source.empty() ? resolve_default_source(true) : requested_source;
+    if (source.empty()) return 1;
+    pa_sample_spec spec{PA_SAMPLE_FLOAT32LE, AudioCapture::kSampleRate, AudioCapture::kChannels};
+    pa_buffer_attr attr{};
+    attr.fragsize = 480 * 2 * sizeof(float);
+    attr.maxlength = attr.tlength = attr.prebuf = attr.minreq = UINT32_MAX;
+    int error = 0;
+    auto* input = pa_simple_new(nullptr, "FTHRClips", PA_STREAM_RECORD, source.c_str(),
+                                "Settings microphone", &spec, nullptr, &attr, &error);
+    if (!input) return 1;
+    pa_simple* output = nullptr;
+    if (listen) {
+        attr.tlength = attr.fragsize * 4;
+        output = pa_simple_new(nullptr, "FTHRClips", PA_STREAM_PLAYBACK, nullptr,
+                               "Settings microphone preview", &spec, nullptr, &attr, &error);
+        if (!output) { pa_simple_free(input); return 1; }
+    }
+    int flags = fcntl(STDIN_FILENO, F_GETFL);
+    if (flags < 0 || fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) != 0) {
+        if (output) pa_simple_free(output);
+        pa_simple_free(input);
+        return 1;
+    }
+    std::array<float, 960> samples{};
+    uint32_t blocks = 0;
+    while (pa_simple_read(input, samples.data(), sizeof(samples), &error) >= 0) {
+        uint8_t gains[64];
+        const auto count = read(STDIN_FILENO, gains, sizeof(gains));
+        if (count == 0) break; // the Settings process closed
+        if (count > 0) gain_percent = std::min<unsigned>(200, gains[count - 1]);
+        const float gain = gain_percent * 0.01f;
+        float squares = 0;
+        for (float& value : samples) {
+            value *= gain;
+            squares += value * value;
+        }
+        if (output && pa_simple_write(output, samples.data(), sizeof(samples), &error) < 0) break;
+        if (!listen && ++blocks % 5 == 0) std::cout << std::sqrt(squares / samples.size()) << std::endl;
+    }
+    if (output) pa_simple_free(output);
+    pa_simple_free(input);
+    return 0;
 }
 
 // Start / Stop
@@ -192,7 +312,7 @@ pa_simple* AudioCapture::OpenStream(const std::string& source_name) const {
     int pa_err = 0;
     pa_simple* stream = pa_simple_new(
         nullptr, "FTHRclips", PA_STREAM_RECORD, source_name.c_str(),
-        "desktop-output-loopback", &ss, nullptr, &buffer_attr, &pa_err);
+        microphone_ ? "microphone" : "desktop-output-loopback", &ss, nullptr, &buffer_attr, &pa_err);
     if (!stream) {
         std::cerr << "[Audio] Could not open output monitor '" << source_name
                   << "': " << pa_strerror(pa_err) << std::endl;
@@ -201,14 +321,17 @@ pa_simple* AudioCapture::OpenStream(const std::string& source_name) const {
 }
 
 bool AudioCapture::Start(const std::string& sink_name, std::shared_ptr<ReplayStorage> storage,
-                         uint32_t retention_seconds, MonitorCallback on_chunk) {
+                         uint32_t retention_seconds, MonitorCallback on_chunk, bool microphone,
+                         uint32_t gain_percent, bool mono, uint32_t sink_input) {
     Stop();
+    microphone_ = microphone;
+    gain_ = std::min(gain_percent, 200u) / 100.0f;
+    mono_ = mono;
     on_chunk_ = std::move(on_chunk);
-    storage_ = std::move(storage);
-    max_chunks_ = static_cast<size_t>(retention_seconds) * 100;
+    ConfigureHistory(std::move(storage), retention_seconds);
 
-    const std::string source_name = sink_name.empty() ? resolve_default_sink_monitor()
-                                                      : resolve_sink_monitor(sink_name);
+    const std::string source_name = sink_name.empty() ? resolve_default_source(microphone_)
+        : microphone_ ? sink_name : resolve_sink_monitor(sink_name);
     if (source_name.empty() && !sink_name.empty()) {
         std::cerr << "[Audio] Playback monitor could not be resolved"
                   << std::endl;
@@ -234,10 +357,12 @@ bool AudioCapture::Start(const std::string& sink_name, std::shared_ptr<ReplaySto
                 || !iterate_until(selected_loop_, selected_context_, [this] {
                     return pa_context_get_state(selected_context_) == PA_CONTEXT_READY;
                 }, std::chrono::seconds(2))) return false;
-        selected_stream_ = pa_stream_new(selected_context_, "selected-output-loopback", &ss, nullptr);
+        selected_stream_ = pa_stream_new(selected_context_, microphone_ ? "selected-microphone" : "selected-output-loopback", &ss, nullptr);
         const auto flags = static_cast<pa_stream_flags_t>(PA_STREAM_DONT_MOVE
             | PA_STREAM_ADJUST_LATENCY | PA_STREAM_AUTO_TIMING_UPDATE | PA_STREAM_INTERPOLATE_TIMING);
-        if (!selected_stream_ || pa_stream_connect_record(selected_stream_, source_name.c_str(), &buffer_attr, flags) < 0
+        if (!selected_stream_ || (sink_input != PA_INVALID_INDEX
+                && pa_stream_set_monitor_stream(selected_stream_, sink_input) < 0)
+                || pa_stream_connect_record(selected_stream_, source_name.c_str(), &buffer_attr, flags) < 0
                 || !iterate_until(selected_loop_, selected_context_, [this] {
                     return pa_stream_get_state(selected_stream_) == PA_STREAM_READY;
                 }, std::chrono::seconds(2))) return false;
@@ -298,7 +423,7 @@ void AudioCapture::WatchDefaultOutput() {
                              [this] { return !running_.load(); });
         if (!running_.load()) break;
         lk.unlock();
-        const std::string resolved = resolve_default_sink_monitor();
+        const std::string resolved = resolve_default_source(microphone_);
         lk.lock();
         if (!resolved.empty() && resolved != source_name_ &&
                 resolved != pending_source_) {
@@ -347,7 +472,6 @@ void AudioCapture::CaptureLoop() {
     const int kSamplesPerChunk = kFramesPerChunk * kChannels;
     std::vector<float> buf(static_cast<size_t>(kSamplesPerChunk));
 
-    int64_t sample_position = 0;
     int64_t previous_chunk_end = 0;
     auto next_reopen = std::chrono::steady_clock::now() + kReopenInterval;
     while (running_.load()) {
@@ -358,7 +482,7 @@ void AudioCapture::CaptureLoop() {
                 source.swap(pending_source_);
             }
             if (!stream_ && source.empty() && std::chrono::steady_clock::now() >= next_reopen) {
-                source = resolve_default_sink_monitor();
+                source = resolve_default_source(microphone_);
                 next_reopen = std::chrono::steady_clock::now() + kReopenInterval;
             }
             if (!source.empty()) {
@@ -404,22 +528,20 @@ void AudioCapture::CaptureLoop() {
         chunk.start_ns  = AudioChunkStartNs(
             delivery_end_ns, static_cast<int64_t>(latency_us),
             buf.size() / kChannels, kSampleRate);
-        if (previous_chunk_end && chunk.start_ns - previous_chunk_end > kAudioGapFillThresholdNs)
-            sample_position += (chunk.start_ns - previous_chunk_end) * kSampleRate / 1'000'000'000;
+        // Callback scheduling jitter must not create overlapping packet DTS.
+        // Preserve real device stalls as gaps on the video clock.
+        if (previous_chunk_end && chunk.start_ns < previous_chunk_end + kAudioGapFillThresholdNs)
+            chunk.start_ns = previous_chunk_end;
         previous_chunk_end = chunk.start_ns + kFramesPerChunk * 1'000'000'000LL / kSampleRate;
-        if (on_chunk_) on_chunk_(buf.data(), kFramesPerChunk, sample_position);
-        sample_position += kFramesPerChunk;
-
-        {
-            std::lock_guard<std::mutex> lk(mutex_);
-            if (chunks_.size() == max_chunks_) chunks_.pop_front();
-            const auto* bytes = reinterpret_cast<const uint8_t*>(buf.data());
-            const size_t size = buf.size() * sizeof(float);
-            const bool silence = std::all_of(bytes, bytes + size, [](uint8_t byte) { return byte == 0; });
-            chunk.payload = storage_->Push(bytes, size, silence);
-            if (!chunk.payload) break;
-            chunks_.push_back(std::move(chunk));
+        if (microphone_) {
+            for (size_t i = 0; i < buf.size(); i += 2) {
+                if (mono_) buf[i] = buf[i + 1] = (buf[i] + buf[i + 1]) * 0.5f;
+                buf[i] *= gain_;
+                buf[i + 1] *= gain_;
+            }
         }
+        if (on_chunk_) on_chunk_(buf.data(), kFramesPerChunk, chunk.start_ns);
+        if (storage_ && !StoreChunk(buf.data(), kFramesPerChunk, chunk.start_ns)) break;
     }
 
     stream_open_.store(false);
@@ -427,6 +549,28 @@ void AudioCapture::CaptureLoop() {
     std::cout << "[Audio] PulseAudio capture stopped" << std::endl;
 }
 
+
+void AudioCapture::ConfigureHistory(std::shared_ptr<ReplayStorage> storage, uint32_t seconds) {
+    storage_ = std::move(storage);
+    max_chunks_ = static_cast<size_t>(seconds) * 100;
+}
+
+bool AudioCapture::StoreChunk(const float* samples, uint32_t frames, int64_t start_ns) {
+    const auto* bytes = reinterpret_cast<const uint8_t*>(samples);
+    const size_t size = frames * kChannels * sizeof(float);
+    const bool silence = std::all_of(bytes, bytes + size, [](uint8_t byte) { return byte == 0; });
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (chunks_.size() >= max_chunks_) chunks_.pop_front();
+    auto payload = storage_->Push(bytes, size, silence);
+    if (!payload) return false;
+    chunks_.push_back({std::move(payload), start_ns});
+    return true;
+}
+
+void AudioCapture::ExpireBefore(int64_t cutoff_ns) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    while (!chunks_.empty() && chunks_.front().start_ns < cutoff_ns) chunks_.pop_front();
+}
 
 ReplayAudioSnapshot AudioCapture::TakeSnapshot(int64_t end_time_ns, uint32_t duration_ms) const {
     std::lock_guard<std::mutex> lk(mutex_);

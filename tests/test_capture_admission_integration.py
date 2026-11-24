@@ -1172,9 +1172,10 @@ def test_popup_policy_label_and_authoritative_reload_update_passively(
     settings.policy = AdmissionPolicy(enabled=True)
     host._reload_admission_policy(
         authoritative=True, trigger_transition=False)
-    assert popup.capture_admission_policy_label.text() == (
-        'Approved Windows executables only.')
-    assert page_updates[-1] == 'Approved Windows executables only.'
+    expected = ('Approved Windows executables only.' if main.sys.platform == 'win32'
+                else 'Approved executables only.')
+    assert popup.capture_admission_policy_label.text() == expected
+    assert page_updates[-1] == expected
 
     settings.settings['capture_admission_policy'] = object()
     settings.failure = AdmissionDataError('future policy version')

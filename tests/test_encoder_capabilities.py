@@ -461,12 +461,8 @@ def test_settings_bind_device_encoder_codec_preset_and_audio(
     assert not page.encoder_preset_row.isHidden()
     assert page.performance_audio_check.text() == 'Enable audio capture'
     assert page.audio_capture_check.text() == 'Enable audio capture'
-    if sys.platform == 'win32':
-        assert page.capture_card_mode_combo.currentData() == 'all'
-        assert not hasattr(page, 'performance_capture_card_check')
-    else:
-        assert page.performance_capture_card_check.text() == 'Enable capture card'
-        assert page.performance_capture_card_check.isChecked()
+    assert page.capture_card_mode_combo.currentData() == 'all'
+    assert not hasattr(page, 'performance_capture_card_check')
     assert page.performance_encoder_preset_combo.currentData() == 6
     assert not page.performance_encoder_preset_row.isHidden()
 
@@ -492,10 +488,7 @@ def test_settings_bind_device_encoder_codec_preset_and_audio(
     assert not page.audio_capture_check.isChecked()
     assert not hasattr(page, 'multiband_check')
     assert not sm.get('audio_capture_enabled')
-    if sys.platform == 'win32':
-        page.capture_card_mode_combo.setCurrentIndex(page.capture_card_mode_combo.findData('off'))
-    else:
-        page.performance_capture_card_check.setChecked(False)
+    page.capture_card_mode_combo.setCurrentIndex(page.capture_card_mode_combo.findData('off'))
     assert not sm.get('capture_card_enabled')
     page.encoder_combo.setCurrentIndex(page.encoder_combo.findData('software'))
     assert page.encoder_combo.currentData() == 'software'

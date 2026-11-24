@@ -120,8 +120,14 @@ def resolve_audio_plan(source_mode: object, capture_mode: object,
     return mode == AUDIO_SOURCE_DEVICE, False, []
 
 
-def audio_plan_from_settings(settings) -> tuple[bool, bool, list[dict[str, str]]]:
+def audio_plan_from_settings(settings, *, linux=False) -> tuple[bool, bool, list[dict[str, str]]]:
     """Resolve all audio source settings through one shared policy."""
+    if linux:
+        if settings.get('audio_source_mode') == AUDIO_SOURCE_PROGRAMS:
+            return True, True, []
+        if settings.get('audio_source_mode') == AUDIO_SOURCE_DEVICES:
+            return True, False, normalize_audio_device_tracks(settings.get('audio_device_tracks', []))
+        return normalize_audio_capture_mode(settings.get('audio_capture_mode')) == AUDIO_CAPTURE_MODE_SEPARATED, False, []
     return resolve_audio_plan(
         settings.get('audio_source_mode', None),
         settings.get('audio_capture_mode', AUDIO_CAPTURE_MODE_COMBINED),

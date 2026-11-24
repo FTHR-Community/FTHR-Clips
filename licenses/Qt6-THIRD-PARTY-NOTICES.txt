@@ -6,13 +6,24 @@ third-party components under their own open-source licences. The actual
 runtime includes Qt Core, GUI/platform plugins, Widgets, Network, Multimedia,
 PDF, SVG, OpenGL, Concurrent, and the Wayland client integration.
 
-On Windows, the optional OBS browser source uses Qt WebEngine 6.11.1.
+On Linux, Qt Multimedia includes the FFmpeg media plugin and its
+libQt6FFmpegStub forwarding shims from the official PySide6 Addons wheel.
+These are Qt Multimedia components covered by the Qt LGPLv3 notice and
+the Qt 6.11.1 source archive below. Qt Multimedia's separate FFmpeg
+libraries are documented in licenses/ffmpeg/ffmpeg_manifest_linux.json.
+
+On Windows and Linux, the optional OBS browser source uses Qt WebEngine 6.11.1.
 Qt WebEngine's Qt code is distributed under LGPLv3. Its integrated Chromium
 runtime also contains BSD, LGPLv2.1 and other separately licensed code.
 See QtWebEngine-CHROMIUM-NOTICES.txt for the component licence texts and
 the module's component and licence inventory at:
 
 https://doc.qt.io/qt-6.11/qtwebengine-licensing.html
+
+The Linux AppImage includes the Ubuntu Jammy NSS, NSPR and X11 shared
+libraries collected for Qt WebEngine. The distribution's exact copyright
+notices, corresponding source locations, and MPL-2.0 text are in
+the linux-webengine directory beside this file.
 
 The Qt Company publishes the authoritative component-by-component inventory
 and licence links for Qt 6.11.1 at:

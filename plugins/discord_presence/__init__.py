@@ -1,7 +1,9 @@
-"""Optional Windows Discord presence over asynchronous local IPC."""
+"""Optional Discord presence over asynchronous local IPC."""
 import json
 import logging
 import os
+import stat
+from pathlib import Path
 import struct
 import sys
 import time
@@ -48,8 +50,8 @@ class Plugin:
     def start(self):
         if self.running:
             return
-        if sys.platform != 'win32':
-            raise RuntimeError('This Discord Rich Presence plugin requires Windows.')
+        if sys.platform != 'win32' and not sys.platform.startswith('linux'):
+            raise RuntimeError('Discord Rich Presence requires a Windows or Linux desktop.')
         self.running = True
         self.started = int(time.time())
         self.retry = QTimer()
@@ -77,6 +79,20 @@ class Plugin:
         self.socket.errorOccurred.connect(self._lost)
         name = 'discord-ipc-' + str(self.pipe_index)
         self.pipe_index = (self.pipe_index + 1) % 10
+        if sys.platform.startswith('linux'):
+            runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+            for directory in (runtime, runtime / 'app/com.discordapp.Discord', runtime / 'snap.discord'):
+                path = directory / name
+                try:
+                    info = path.stat()
+                except OSError:
+                    continue
+                if stat.S_ISSOCK(info.st_mode) and info.st_uid == os.getuid():
+                    name = str(path)
+                    break
+            else:
+                self._lost()
+                return
         self.timeout.start(5000)
         self.socket.connectToServer(name)
 

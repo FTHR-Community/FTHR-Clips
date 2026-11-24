@@ -2,6 +2,8 @@
 # PyInstaller spec for FTHR Clips — Linux AppImage bundle.
 # Run on Linux: pyinstaller FTHR_linux.spec --clean
 from pathlib import Path
+from hashlib import file_digest
+import json
 import sys as _sys
 
 ROOT       = Path(SPECPATH)
@@ -13,10 +15,19 @@ PLAYBACK_MIXER = ROOT / 'FTHRcapture_linux' / 'build' / 'libFTHRPlaybackMixer.so
 # Product version comes from FTHR_UI/version.py — never retype it here.
 _sys.path.insert(0, str(UI_DIR))
 from version import APP_ID  # noqa: E402
+from core.uploader_bundle_manifest import EXPECTED_UPLOADER_LINUX_BUNDLE_SHA256  # noqa: E402
+
+UPLOADER_BUNDLE = ROOT / 'plugin-packages' / 'FTHR-Uploader-linux.fthrplugin'
+if not UPLOADER_BUNDLE.is_file():
+    raise SystemExit('Missing Linux uploader package. Run tools/build_linux_uploader.py first.')
+with UPLOADER_BUNDLE.open('rb') as bundle:
+    if file_digest(bundle, 'sha256').hexdigest() != EXPECTED_UPLOADER_LINUX_BUNDLE_SHA256:
+        raise SystemExit('The Linux uploader package does not match its release binding.')
 
 import sysconfig as _sysconfig  # noqa: E402
 import PySide6 as _pyside6  # noqa: E402
 from PySide6.QtCore import QLibraryInfo  # noqa: E402
+from PyInstaller.utils.hooks import collect_submodules  # noqa: E402
 
 _MULTIARCH = _sysconfig.get_config_var('MULTIARCH') or 'x86_64-linux-gnu'
 
@@ -31,6 +42,17 @@ except ValueError as exc:
         f'FTHR_linux.spec: PySide6 plugin path {_QT6_PLUG} is outside '
         f'the pinned wheel at {_PYSIDE_ROOT}') from exc
 _QT6_PLUGIN_DEST = Path('PySide6') / _QT6_PLUG_REL
+_QT6_ROOT = _QT6_PLUG.parent
+_QT6_DEST = _QT6_PLUGIN_DEST.parent
+_REVIEWED_QT = json.loads((ROOT / 'tools' / 'qt_runtime_manifest.json').read_text())
+_QT_MULTIMEDIA_FILES = _REVIEWED_QT['linux_multimedia_runtime_files']
+_QT_MULTIMEDIA_DESTS = {
+    (_QT6_DEST / rel).as_posix().casefold() for rel in _QT_MULTIMEDIA_FILES
+}
+_QT_MULTIMEDIA_ALIASES = {
+    Path(rel).name.casefold(): (_QT6_DEST / rel).as_posix().casefold()
+    for rel in _QT_MULTIMEDIA_FILES if rel.startswith('lib/')
+}
 
 _SKIPPED_QT_PLUGINS = {
     # The wheel plugin targets libtiff.so.5, which is not shipped by the wheel
@@ -131,11 +153,16 @@ a = Analysis(
         *_so('wayland-shell-integration'),
         *_so('wayland-graphics-integration-client'),
         *_so('imageformats'),
+        # The wheel's FFmpeg libraries link Qt's forwarding shims. They are
+        # reviewed individually because their SONAMEs are not Qt module names.
+        *[(str(_QT6_ROOT / rel), (_QT6_DEST / rel).parent.as_posix())
+          for rel in _QT_MULTIMEDIA_FILES],
     ],
     datas=[
         (str(ASSETS_DIR / 'favicon.ico'),    'assets'),
         (str(ASSETS_DIR / 'fthr_logo.png'),  'assets'),
         (str(ASSETS_DIR / 'preview_desktop.png'), 'assets'),
+        (str(UPLOADER_BUNDLE), 'plugin-packages'),
         # Licence paperwork must travel INSIDE the bundle (AUDIT-005), so a
         # portable copy is as complete as an installed one.
         (str(ROOT / 'LICENSE'), '.'),
@@ -159,10 +186,18 @@ a = Analysis(
         'PySide6.QtQml',
         'PySide6.QtQuick',
         'PySide6.QtQuickWidgets',
+        'PySide6.QtWebEngineCore',
+        'PySide6.QtWebEngineWidgets',
+        'core.keyboard_browser_source',
         'jeepney',
         'jeepney.io.blocking',
         'jeepney.io.threading',
         'sounddevice',
+        *collect_submodules('Xlib.ext'),
+        *collect_submodules('Xlib.keysymdef'),
+        *collect_submodules('Xlib.protocol'),
+        *collect_submodules('Xlib.support'),
+        *collect_submodules('Xlib.xobject'),
         'numpy',
         'cv2',
         # UI submodules
@@ -198,9 +233,7 @@ a = Analysis(
         # the engine. See core/ffmpeg_tools.py.
         'imageio_ffmpeg',
         # Quick/QML power the shared video preview; keep their runtime.
-        'PySide6.QtWebEngine',
-        'PySide6.QtWebEngineWidgets', 'core.keyboard_browser_source',
-        'PySide6.QtWebEngineCore', 'PySide6.QtBluetooth', 'PySide6.QtPositioning',
+        'PySide6.QtBluetooth',
         'PySide6.QtSensors', 'PySide6.QtLocation', 'PySide6.Qt3D',
         'PySide6.QtPdf', 'PySide6.QtPdfWidgets', 'PySide6.QtNfc',
         # GPL-only Qt modules are outside the reviewed LGPL runtime.
@@ -224,8 +257,6 @@ a = Analysis(
 # GPL-only Qt module. Excludes stop
 # Python imports but not hook-added binaries, so filter the actual artifact
 # TOCs as a second, deterministic boundary.
-import json as _json
-_REVIEWED_QT = _json.loads((ROOT / 'tools' / 'qt_runtime_manifest.json').read_text())
 _APPROVED_QT_LIBS = {f'libqt6{module.lower()}'
                      for module in _REVIEWED_QT['approved_runtime_qt_modules']['linux']}
 
@@ -233,6 +264,12 @@ _APPROVED_QT_LIBS = {f'libqt6{module.lower()}'
 def _keep_reviewed_qt_runtime(entry):
     dest = str(entry[0]).replace('\\', '/').casefold()
     name = dest.rsplit('/', 1)[-1]
+    if dest in _QT_MULTIMEDIA_DESTS:
+        return True
+    # The bootloader searches the bundle root first. Retain matching aliases
+    # beside the wheel's libav*.so aliases so their $ORIGIN resolves the shims.
+    if entry[2] == 'SYMLINK' and dest in _QT_MULTIMEDIA_ALIASES:
+        return str(entry[1]).casefold() == _QT_MULTIMEDIA_ALIASES[dest]
     if dest.startswith('pyside6/') and '/qml/' in dest:
         qml_parent = dest.split('/qml/', 1)[1].rsplit('/', 1)[0]
         if qml_parent not in ('qtqml', 'qtqml/models', 'qtqml/workerscript',

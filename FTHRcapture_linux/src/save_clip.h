@@ -1,5 +1,6 @@
 #pragma once
 #include "ring_buffer.h"
+#include "audio_capture.h"
 #include "shared_memory.h"
 #include <string>
 #include <vector>
@@ -11,7 +12,10 @@ extern "C" {
 
 namespace fthr {
 
-struct ReplayAudioSnapshot;
+struct LabeledReplayAudio {
+    std::string label;
+    ReplayAudioSnapshot snapshot;
+};
 
 // Write a clip file to path.
 // video_packets: snapshot from EncodedRingBuffer (H.264 annexb/global-header)
@@ -36,7 +40,9 @@ bool save_clip_to_file(
     uint32_t                         bitrate_kbps = 16000,
     const std::vector<HighlightMarker>& highlights = {},
     ReplayAudioSnapshot*             audio_snapshot = nullptr,
-    const CaptureTimeline&           capture_timeline = {}
+    const CaptureTimeline&           capture_timeline = {},
+    ReplayAudioSnapshot*             microphone_snapshot = nullptr,
+    std::vector<LabeledReplayAudio>* device_snapshots = nullptr
 );
 
 } // namespace fthr

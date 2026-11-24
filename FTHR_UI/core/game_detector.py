@@ -22,6 +22,7 @@ from typing import Callable, Optional
 from PySide6.QtCore import QObject, QTimer, Signal
 from core.compositor import detect_compositor
 from core import linux_tools
+from core.x11_windows import native_x11, query_windows
 
 
 def _enumerate_via_hyprctl() -> list:
@@ -92,6 +93,9 @@ def _enumerate_via_xdotool() -> list:
 
 def _enumerate_linux_windows() -> list:
     """Pick the right backend for the current compositor."""
+    if native_x11():
+        return [dict(window.as_capture_window(), is_game=is_probable_game(window))
+                for window in query_windows()]
     compositor = detect_compositor()
     if compositor == 'hyprland':
         return _enumerate_via_hyprctl()
@@ -367,7 +371,7 @@ def is_fthr_application_executable(path: str, pid: int | None = None) -> bool:
         return False
     known_names = {
         'fthrclips.exe', 'fthr uploader.exe', 'fthrclips-launcher.exe',
-        'fthrclips_launcher.exe',
+        'fthrclips_launcher.exe', 'fthrclips', 'fthr-uploader',
     }
     if candidate.name.casefold() not in known_names:
         return False
@@ -424,6 +428,8 @@ def _normalise_executable_path(path: str) -> str:
     value = str(path or '').strip()
     if not value:
         return ''
+    if value.startswith('/') and not value.startswith('//'):
+        return os.path.normpath(value)
     return os.path.normcase(os.path.normpath(value)).casefold()
 
 
@@ -590,6 +596,8 @@ def is_probable_game(window: Optional[GameWindow],
 
 def is_capture_window_valid(hwnd: int) -> bool:
     """Return whether *hwnd* still names a real Windows window."""
+    if native_x11():
+        return bool(hwnd and query_windows(xid=hwnd))
     if _USER32 is None or not hwnd:
         return False
     try:
@@ -606,6 +614,8 @@ def is_capture_window_renderable(hwnd: int) -> bool:
     Minimized fullscreen games remain valid capture identities, but Windows
     cannot start a WGC window session until their client area is restored.
     """
+    if native_x11():
+        return bool(hwnd and query_windows(xid=hwnd))
     if _USER32 is None or not hwnd:
         return False
     try:
@@ -806,6 +816,8 @@ def _monitor_rect(hwnd: int) -> wintypes.RECT:
 
 def get_foreground_window(own_pid: Optional[int] = None) -> Optional[GameWindow]:
     """Read the current foreground window using fast Win32 calls only."""
+    if native_x11():
+        return next(iter(query_windows(foreground=True, own_pid=own_pid)), None)
     if _USER32 is None:
         return None
     hwnd = int(_USER32.GetForegroundWindow() or 0)
@@ -816,6 +828,8 @@ def get_foreground_window(own_pid: Optional[int] = None) -> Optional[GameWindow]
 
 def get_window_info(hwnd: int, own_pid: Optional[int] = None) -> Optional[GameWindow]:
     """Inspect a running capture window without changing foreground focus."""
+    if native_x11():
+        return next(iter(query_windows(xid=hwnd, own_pid=own_pid)), None)
     if _USER32 is None:
         return None
     try:
@@ -896,7 +910,8 @@ class ForegroundGameDetector(QObject):
         self.interval_seconds = max(0.2, float(interval_seconds))
         self.stable_polls = max(1, int(stable_polls))
         self._window_provider = window_provider
-        self.available = _USER32 is not None or window_provider is not get_foreground_window
+        self.available = (_USER32 is not None or native_x11()
+                          or window_provider is not get_foreground_window)
         self._own_pid = os.getpid()
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None

@@ -322,3 +322,32 @@ def test_wifi_offer_selects_one_payload_path_and_confirms_over_bluetooth(monkeyp
         bluetooth._send_clip(sender, BytesIO(data), b'{}', len(data), lambda *_: None,
                              cancel, None, wifi=True)
         receiving.result(timeout=3)
+
+
+def test_linux_usb_keeps_existing_file_and_cleans_cancelled_copy(tmp_path, monkeypatch):
+    from plugins.phone_transfer import linux_usb
+    storage = tmp_path / 'Internal storage'
+    storage.mkdir()
+    monkeypatch.setattr(linux_usb, 'devices', lambda: [(str(storage), 'Test phone')])
+    clip = tmp_path / 'clip.mp4'
+    clip.write_bytes(bytes(range(256)) * 1500)
+    cancel = Event()
+    noop = lambda *_: None
+    assert linux_usb.send(str(storage), clip, noop, cancel) == 'clip.mp4'
+    assert linux_usb.send(str(storage), clip, noop, cancel) == 'clip (2).mp4'
+    with pytest.raises(InterruptedError):
+        linux_usb.send(str(storage), clip, lambda *_: cancel.set(), cancel)
+    folder = storage / 'Movies/FTHR Clips'
+    assert sorted(item.name for item in folder.iterdir()) == ['clip (2).mp4', 'clip.mp4']
+    assert (folder / 'clip.mp4').read_bytes() == clip.read_bytes()
+
+
+def test_linux_bluetooth_uses_advertised_mobile_service():
+    from plugins.phone_transfer.linux_bluetooth import receiver_channel
+    xml = """<record><attribute id="0x0001"><sequence><uuid value="SERVICE"/>
+    </sequence></attribute><attribute id="0x0004"><sequence><sequence>
+    <uuid value="0x0003"/><uint8 value="0x09"/></sequence></sequence></attribute></record>"""
+    other = xml.replace('SERVICE', '00001101-0000-1000-8000-00805f9b34fb')
+    with pytest.raises(OSError):
+        receiver_channel(other, bluetooth.SERVICE_ID)
+    assert receiver_channel(other + xml.replace('SERVICE', str(bluetooth.SERVICE_ID)), bluetooth.SERVICE_ID) == 9

@@ -178,14 +178,17 @@ def _platform_backend_keys(platform: str) -> tuple[str, ...]:
 
 
 def _probe_command(ffmpeg: str, encoder_name: str) -> list[str]:
+    vaapi = encoder_name.endswith('_vaapi')
+    device = os.environ.get('FTHR_VAAPI_DEVICE') or '/dev/dri/renderD128'
     return [
         ffmpeg,
         '-hide_banner',
         '-loglevel', 'error',
+        *(['-vaapi_device', device] if vaapi else []),
         '-f', 'lavfi',
         '-i', 'color=c=black:s=640x360:r=30:d=0.1',
         '-frames:v', '1',
-        '-pix_fmt', 'nv12',
+        *(['-vf', 'format=nv12,hwupload'] if vaapi else ['-pix_fmt', 'nv12']),
         '-c:v', encoder_name,
         '-f', 'null',
         '-',
@@ -244,6 +247,9 @@ def probe_encoder_capabilities(
         codecs: list[str] = []
         codec_names: list[tuple[str, str]] = []
         for codec, encoder_names in codec_candidates:
+            if platform.startswith('linux') and key == 'amf':
+                encoder_names = (f'{codec}_vaapi', *encoder_names)
+                label = 'VA-API / AMD AMF'
             # Windows software replay currently uses the low-latency OpenH264 path.
             if platform.startswith('win') and key == 'software' and codec != 'h264':
                 continue
@@ -383,6 +389,8 @@ def _ffmpeg_signature(ffmpeg: str, platform: str, engine: str | None = None,
         'ffmpeg_mtime_ns': stat.st_mtime_ns,
         'ffmpeg_sha256': _file_sha256(path),
     }
+    if platform.startswith('linux'):
+        signature['vaapi_device'] = os.environ.get('FTHR_VAAPI_DEVICE') or '/dev/dri/renderD128'
     if platform == 'win32':
         adapter_signature = _windows_adapter_signature()
         if adapter_signature is None:
