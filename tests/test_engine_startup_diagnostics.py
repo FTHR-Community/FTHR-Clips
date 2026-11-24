@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from core.engine_startup_diagnostics import (
     EngineLaunchContext,
     extract_startup_failure,
@@ -36,13 +38,13 @@ def test_detail_is_bounded_for_ui_display():
 def test_extracts_linux_video_only_audio_warning():
     output = (
         'FTHR_STARTUP_WARNING: DESKTOP_AUDIO_UNAVAILABLE: '
-        'Default output monitor could not be opened; audio will attach when it becomes available.\n')
+        'Default output monitor could not be opened; capture continues video-only.\n')
 
     warnings = extract_startup_warnings(output)
 
     assert len(warnings) == 1
     assert warnings[0].code == 'DESKTOP_AUDIO_UNAVAILABLE'
-    assert 'will attach' in warnings[0].detail
+    assert 'video-only' in warnings[0].detail
 
 
 def test_winerror_4551_launch_failure_preserves_native_call_and_context():
@@ -85,6 +87,19 @@ def test_winerror_4551_launch_failure_preserves_native_call_and_context():
     }
 
 
+@pytest.mark.parametrize(('code', 'symbol'), [
+    (225, 'ERROR_VIRUS_INFECTED'),
+    (226, 'ERROR_VIRUS_DELETED'),
+])
+def test_antivirus_block_identifies_detection_and_preserves_diagnostics(code, symbol):
+    error = OSError('launch blocked')
+    error.winerror = code
+    failure = format_engine_launch_failure(error, EngineLaunchContext('', 'desktop', 'auto', 'h264'))
+    message, diagnostic = failure.detail.split('diagnostic=', 1)
+    assert 'antivirus protection history' in message
+    assert json.loads(diagnostic)['native_failure']['symbolic_error'] == symbol
+
+
 def test_non_win32_launch_error_is_not_mislabeled_as_winerror():
     error = OSError(13, 'permission denied')
     failure = format_engine_launch_failure(
@@ -97,3 +112,13 @@ def test_non_win32_launch_error_is_not_mislabeled_as_winerror():
     assert diagnostic['native_failure']['error_domain'] == 'os_error'
     assert diagnostic['native_failure']['win32_error_decimal'] is None
     assert diagnostic['native_failure']['symbolic_error'] is None
+
+
+def test_low_resource_warning_explains_attempt_without_reporting_failure():
+    from core.engine_startup_diagnostics import extract_startup_warnings
+    warnings = extract_startup_warnings(
+        'FTHR_STARTUP_WARNING: LOW_REPLAY_RAM: Replay RAM estimate: 806 MiB; '
+        'available budget: 128 MiB. Trying anyway; capture or saving may fail.\n')
+    assert len(warnings) == 1
+    assert warnings[0].code == 'LOW_REPLAY_RAM'
+    assert 'Trying anyway' in warnings[0].detail

@@ -34,7 +34,7 @@ echo ""
 
 # 1. Check requirements
 echo ">>> Checking dependencies..."
-for cmd in cmake gcc pkg-config wayland-scanner curl readelf file patchelf sha256sum; do
+for cmd in cmake gcc pkg-config wayland-scanner readelf file patchelf sha256sum; do
     command -v "$cmd" >/dev/null 2>&1 || {
         echo "ERROR: '$cmd' not found."
         exit 1
@@ -53,22 +53,14 @@ command -v "$PYTHON_BIN" >/dev/null 2>&1 || {
     exit 1
 }
 
-pkg-config --exists libavcodec libpulse-simple wayland-client || {
-    echo "ERROR: Missing C++ build deps (ffmpeg / pulseaudio / wayland)."
-    echo "  Arch:          sudo pacman -S ffmpeg libpulse wayland"
+pkg-config --exists libavcodec libpulse-simple wayland-client \
+        libpipewire-0.3 dbus-1 || {
+    echo "ERROR: Missing C++ build deps (ffmpeg / pulseaudio / wayland / pipewire / dbus)."
+    echo "  Arch:          sudo pacman -S ffmpeg libpulse wayland pipewire dbus patchelf"
     echo "  Debian/Ubuntu: sudo apt install libavcodec-dev libavformat-dev \\"
     echo "                   libavutil-dev libavdevice-dev libswscale-dev \\"
     echo "                   libswresample-dev libpulse-dev libwayland-dev \\"
-    echo "                   wayland-protocols"
-    exit 1
-}
-
-# Headers only: the engine dlopen()s these at runtime for the ScreenCast
-# portal backend, so the release build must compile it in.
-pkg-config --exists libpipewire-0.3 dbus-1 || {
-    echo "ERROR: Missing PipeWire / D-Bus headers for the ScreenCast portal backend."
-    echo "  Arch:          sudo pacman -S pipewire dbus"
-    echo "  Debian/Ubuntu: sudo apt install libpipewire-0.3-dev libdbus-1-dev"
+    echo "                   wayland-protocols libpipewire-0.3-dev libdbus-1-dev patchelf"
     exit 1
 }
 
@@ -78,7 +70,7 @@ pkg-config --exists libpipewire-0.3 dbus-1 || {
 # which no amount of pip installing will fix. Verified on Ubuntu 24.04.
 _missing_py=()
 _missing_sys=()
-for _m in PySide6 jeepney cv2 numpy sounddevice; do
+for _m in PySide6 cv2 numpy sounddevice jeepney; do
     _err="$("$PYTHON_BIN" -c "import $_m" 2>&1)" && continue
     case "$_err" in
         *PortAudio*)          _missing_sys+=("$_m: PortAudio runtime library") ;;
@@ -161,12 +153,7 @@ fi
 echo "    Engine links only the pinned LGPL FFmpeg."
 cd "$SCRIPT_DIR"
 
-# 3. Build the optional Linux uploader bundle before the main AppImage.
-echo ""
-echo ">>> Building optional Linux upload extension..."
-"$PYTHON_BIN" "$SCRIPT_DIR/tools/build_linux_uploader.py" --python "$PYTHON_BIN"
-
-# 4. Bundle with PyInstaller
+# 3. Bundle with PyInstaller
 echo ""
 echo ">>> Bundling Python app with PyInstaller..."
 "$PYTHON_BIN" -m PyInstaller FTHR_linux.spec --clean --noconfirm
@@ -214,7 +201,7 @@ _rm "libQt6WebEngine*.so*"
 
 # PyInstaller's Qt hook can re-add the optional TIFF image plugin after the
 # spec-level TOC filter.  The pinned PySide6 wheel builds it against
-# libtiff.so.5, which is not part of the Ubuntu 22.04 build baseline.  FTHR ships no
+# libtiff.so.5, which is not part of the Ubuntu 24.04 baseline.  FTHR ships no
 # TIFF assets, so omit the unusable plugin deterministically from every build.
 _rm "libqtiff.so"
 _rm "libQt6Location*.so*"
@@ -265,25 +252,41 @@ echo "    Removed $_removed file(s)."
 echo ">>> FFmpeg libraries remaining in the bundle:"
 find "$INT" -regextype posix-extended -regex "$_FFMPEG_LIB_RE" -printf '    %f\n' | sort
 
-# PyInstaller's strip corrupts wheel libraries that auditwheel already
-# rewrote (numpy's OpenBLAS/gfortran, Qt Multimedia's FFmpeg): their segments
-# end up misaligned and the loader refuses them at import time, which the
-# launch check below cannot see. Restore the unstripped originals and fail
-# the build if any bundled ELF is still unloadable.
+# The UI resolves these tools in _internal. Use the CLIs from the same
+# verified archive as the native libraries and bind them to those libraries.
 echo ""
-echo ">>> Restoring wheel libraries damaged by strip..."
-SITE_PACKAGES="$("$PYTHON_BIN" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-"$PYTHON_BIN" "$SCRIPT_DIR/tools/repair_stripped_elf.py" \
-    --bundle "$INT" --site-packages "$SITE_PACKAGES"
+echo ">>> Bundling pinned FFmpeg command-line tools..."
+for tool in ffmpeg ffprobe; do
+    install -m 0755 "$FFMPEG_ROOT/bin/$tool" "$INT/$tool"
+    patchelf --force-rpath --set-rpath '$ORIGIN' "$INT/$tool"
+    env -u LD_LIBRARY_PATH "$INT/$tool" -version >/dev/null
+done
 
 # 5. Verify the app still launches after stripping
 echo ""
 echo ">>> Smoke-testing stripped bundle..."
-if timeout 6 "$PYINST_DIR/FTHRClips" 2>&1 | grep -q "Engine found\|successfully initiated"; then
-    echo "    Smoke test passed."
-else
-    echo "    WARNING: Could not confirm launch (no display / normal in CI)."
+_smoke_dir="$(mktemp -d)"
+mkdir -m 700 "$_smoke_dir/home" "$_smoke_dir/runtime"
+_smoke_status=0
+# The healthy Qt event loop stays open until timeout. Frozen startup redirects
+# application messages to its private log as soon as the logging hooks load.
+timeout --kill-after=3 12 env -u WAYLAND_DISPLAY -u DISPLAY \
+    HOME="$_smoke_dir/home" XDG_CONFIG_HOME="$_smoke_dir/config" \
+    XDG_CACHE_HOME="$_smoke_dir/cache" XDG_DATA_HOME="$_smoke_dir/data" \
+    XDG_RUNTIME_DIR="$_smoke_dir/runtime" QT_QPA_PLATFORM=offscreen \
+    PYTHONUNBUFFERED=1 "$PYINST_DIR/FTHRClips" >"$_smoke_dir/launch.log" 2>&1 \
+    || _smoke_status=$?
+_smoke_log="$_smoke_dir/home/.fthr/logs/fthr.log"
+if [ "$_smoke_status" -ne 124 ] || ! grep -qs '^Engine found:' "$_smoke_log" \
+    || grep -qE '^\[Prewarm\] (cv2|ffmpeg) unavailable:' "$_smoke_log"; then
+    cat "$_smoke_dir/launch.log" >&2
+    if [ -f "$_smoke_log" ]; then tail -40 "$_smoke_log" >&2; fi
+    rm -rf "$_smoke_dir"
+    echo "ERROR: frozen application startup failed (exit $_smoke_status)." >&2
+    exit 1
 fi
+rm -rf "$_smoke_dir"
+echo "    Smoke test passed."
 
 # 6. Set up AppDir
 echo ""
@@ -292,24 +295,19 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR"
 cp -r "$PYINST_DIR/." "$APPDIR/"
 cp "$SCRIPT_DIR/AppDir/fthr-clips.desktop" "$APPDIR/"
-cp "$SCRIPT_DIR/AppDir/fthr-clips.png"     "$APPDIR/"
+cp "$APPDIR/_internal/assets/fthr_logo.png" "$APPDIR/fthr-clips.png"
 
 cat > "$APPDIR/AppRun" <<'APPRUN_EOF'
 #!/bin/sh
 HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 
-# Default to the native platform, but let a user override it (for example
-# QT_QPA_PLATFORM=xcb to run under XWayland when the Wayland plugin misbehaves).
-# On Wayland, xcb is listed second so Qt falls back to XWayland instead of
-# exiting when the Wayland plugin cannot be loaded.
 if [ -z "${QT_QPA_PLATFORM:-}" ]; then
     if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-        export QT_QPA_PLATFORM="wayland;xcb"
+        export QT_QPA_PLATFORM="wayland"
     elif [ -n "${DISPLAY:-}" ]; then
         export QT_QPA_PLATFORM="xcb"
     fi
 fi
-
 
 export PYTHONUNBUFFERED=1
 exec "$HERE/FTHRClips" "$@"
@@ -372,13 +370,13 @@ fi
 # 7. Fetch the pinned AppImage packer and type-2 runtime. The fetcher verifies
 # both size and SHA-256 from tools/appimage_tool_manifest.json and replaces
 # downloads atomically. Do not let appimagetool resolve a mutable runtime URL.
-APPIMAGETOOL="$BUILD_DIR/appimagetool-x86_64.AppImage"
 echo ""
 echo ">>> Ensuring pinned AppImage tooling is present..."
 if ! "$PYTHON_BIN" "$SCRIPT_DIR/tools/fetch_third_party.py" --appimagetool-linux; then
     echo "ERROR: could not obtain the verified AppImage tooling." >&2
     exit 1
 fi
+APPIMAGETOOL="$BUILD_DIR/appimagetool-x86_64.AppImage"
 APPIMAGE_RUNTIME="$BUILD_DIR/runtime-x86_64"
 [ -x "$APPIMAGETOOL" ] || { echo "ERROR: verified appimagetool is not executable." >&2; exit 1; }
 [ -x "$APPIMAGE_RUNTIME" ] || { echo "ERROR: verified AppImage runtime is not executable." >&2; exit 1; }
@@ -418,8 +416,9 @@ ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 \
 cp "$NATIVE_OUTPUT" "$OUTPUT"
 
 # The AppImage is not publishable until both the frozen AppDir and the final
-# ELF image satisfy the release baseline. Keep this before checksum creation
-# and the success banner so a failed portability check cannot look releasable.
+# ELF image satisfy the release baseline.  Keep this before checksum creation
+# and the success banner so a failed portability check cannot look like a
+# releasable artifact.
 echo ""
 echo ">>> Verifying Linux glibc baseline..."
 if ! "$PYTHON_BIN" "$SCRIPT_DIR/tools/verify_linux_glibc.py" \
@@ -431,21 +430,20 @@ if ! "$PYTHON_BIN" "$SCRIPT_DIR/tools/verify_linux_glibc.py" \
     exit 1
 fi
 
-# Ship a checksum beside the artifact so users and release automation can
-# verify that they downloaded the intended binary.
-( cd "$(dirname "$OUTPUT")" && sha256sum "$(basename "$OUTPUT")" > "$(basename "$OUTPUT").sha256" )
+OUTPUT_NAME="$(basename "$OUTPUT")"
+CHECKSUM="$OUTPUT.sha256"
+OUTPUT_SHA256="$(sha256sum "$OUTPUT" | awk '{print $1}')"
+printf '%s  %s\n' "$OUTPUT_SHA256" "$OUTPUT_NAME" > "$CHECKSUM"
 
 SIZE="$(du -sh "$OUTPUT" | cut -f1)"
 echo ""
 echo "╔═════════════════════════════════════════════════════════════════════╗"
 echo "║                   FTHR Clips Linux AppImage Ready                   ║"
 echo "╠═════════════════════════════════════════════════════════════════════╣"
-printf "║  Output: %-59s║\n" "build_output/FTHRClips-${APP_VERSION}-x86_64.AppImage"
-printf "║  SHA256: %-59s║\n" "build_output/FTHRClips-${APP_VERSION}-x86_64.AppImage.sha256"
+printf "║  Output: %-59s║\n" "build_output/$OUTPUT_NAME"
+printf "║  SHA256: %-59s║\n" "build_output/${OUTPUT_NAME}.sha256"
 printf "║  Size:   %-59s║\n" "$SIZE"
 echo "╠═════════════════════════════════════════════════════════════════════╣"
 echo "║  Linux-only — contains the Linux capture engine only.               ║"
 echo "║                                                                     ║"
-echo "║  Global hotkeys: desktop GlobalShortcuts portal, or Hyprland binds  ║"
-echo "║  (generated). No input group or root access is needed.              ║"
 echo "╚═════════════════════════════════════════════════════════════════════╝"

@@ -2,12 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main, master, linux]
+    branches: [main, master, windows, linux, linux-2.0, experimental]
     tags: ['v*']
   pull_request:
-    branches: [main, master, linux]
+    branches: [main, master, windows, linux, linux-2.0, experimental]
 
-# Keep CI read-only and free of secrets; release verification scans untrusted changes.
+# No secrets are used anywhere in this workflow, and none should ever be added.
+# The release-verification job exists partly to catch a credential that made it
+# into the tree; giving that job access to credentials would be self-defeating.
 permissions:
   contents: read
 
@@ -16,7 +18,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ==========================================================================
   # Python — the UI and its tests, on both platforms that ship a build.
+  # ==========================================================================
   python:
     name: Python ${{ matrix.python-version }} (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -38,16 +42,16 @@ jobs:
           cache-dependency-path: |
             requirements-alpha.txt
             requirements-dev.txt
+            requirements-uploader.txt
 
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -q
           sudo apt-get install -q -y \
-            cmake g++ pkg-config libpulse0 libpulse-dev libegl1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
+            libpulse0 libegl1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
-            libxcb-xinerama0 libxkbcommon-x11-0 libx11-dev libxext-dev libxfixes-dev \
-            libwayland-dev wayland-protocols libpipewire-0.3-dev libdbus-1-dev
+            libxcb-xinerama0 libxkbcommon-x11-0
 
       - name: Install pinned dependencies
         # The alpha lock is the ONLY install path. If it does not resolve on a
@@ -55,6 +59,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-alpha.txt -r requirements-dev.txt
+          python -m pip install -r requirements-uploader.txt
 
       - name: Assert the environment matches the lock
         # Catches a transitive dependency that resolved to something other than
@@ -71,24 +76,6 @@ jobs:
           fi
           echo "imageio-ffmpeg absent."
 
-      - name: Install Windows FFmpeg runtime for media tests
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          python tools/fetch_third_party.py --ffmpeg
-          $ffmpeg = "${{ github.workspace }}\\FTHRcapture\\FTHRclips\\third_party\\ffmpeg\\bin"
-          "Path=$ffmpeg;$env:Path" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8
-
-      - name: Prepare Linux test artifacts
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -q -y cmake g++ pkg-config libpulse-dev libx11-dev libxext-dev libxfixes-dev libwayland-dev wayland-protocols libpipewire-0.3-dev libdbus-1-dev dbus-daemon
-          python tools/fetch_third_party.py --ffmpeg-linux
-          echo "LD_LIBRARY_PATH=${{ github.workspace }}/FTHRcapture_linux/third_party/ffmpeg/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          echo "PATH=${{ github.workspace }}/FTHRcapture_linux/third_party/ffmpeg/bin:${PATH}" >> "$GITHUB_ENV"
-          cmake -B FTHRcapture_linux/build -S FTHRcapture_linux -DCMAKE_BUILD_TYPE=Release -DFTHR_FFMPEG_ROOT=${{ github.workspace }}/FTHRcapture_linux/third_party/ffmpeg
-          cmake --build FTHRcapture_linux/build -j"$(nproc)"
-
       - name: Byte-compile all sources
         # A syntax error in a rarely imported module otherwise only shows up at
         # runtime, inside a frozen bundle, on a user's machine.
@@ -97,48 +84,18 @@ jobs:
       - name: Lint
         run: python -m ruff check .
 
+      - name: Build optional uploader for frozen integration test
+        if: runner.os == 'Windows'
+        run: python tools/build_optional_uploaders.py
+
       - name: Tests
-        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-        run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            python -m pytest tests/ -v --tb=short \
-              --ignore=tests/test_linux_appimage_report.py \
-              --ignore=tests/test_linux_runtime.py \
-              --ignore=tests/test_linux_tools.py \
-              --ignore=tests/test_capture_backend_detection.py \
-              --ignore=tests/test_windows_monitor.py \
-              --ignore=tests/test_windows_native_hotkeys.py \
-              --ignore=tests/test_windows_autostart.py \
-              --ignore=tests/test_windows_installer_contract.py \
-              --ignore=tests/test_windows_lifecycle_contract.py \
-              --ignore=tests/test_windows_hardware_qualification_args.py \
-              --ignore=tests/test_windows_microphone_devices.py
-          else
-            python -m pytest tests/ -v --tb=short \
-              --ignore=tests/test_linux_appimage_report.py \
-              --ignore=tests/test_linux_runtime.py \
-              --ignore=tests/test_linux_tools.py \
-              --ignore=tests/test_capture_backend_detection.py \
-              --ignore=tests/test_license_gate_linux.py \
-              --ignore=tests/test_windows_monitor.py \
-              --ignore=tests/test_windows_native_hotkeys.py \
-              --ignore=tests/test_windows_autostart.py \
-              --ignore=tests/test_windows_installer_contract.py \
-              --ignore=tests/test_windows_lifecycle_contract.py \
-              --ignore=tests/test_windows_hardware_qualification_args.py \
-              --ignore=tests/test_windows_microphone_devices.py
-          fi
+        run: python -m pytest tests/ -v --tb=short
 
-      - name: Screenshot portal protocol (private session bus)
-        if: runner.os == 'Linux'
-        run: >
-          dbus-run-session -- env QT_QPA_PLATFORM=offscreen FTHR_TEST_PRIVATE_DBUS=1
-          python -m pytest tests/test_wayland_screenshot_portal.py
-          -k real_qtdbus_portal_response_before_method_reply
-
+  # ==========================================================================
   # Linux capture engine
+  # ==========================================================================
   linux-engine:
     name: Linux engine (CMake)
     runs-on: ubuntu-latest
@@ -149,14 +106,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements-alpha.txt
 
       - name: Install build dependencies
         run: |
           sudo apt-get update -q
           sudo apt-get install -q -y \
-            cmake g++ pkg-config \
+            cmake g++ pkg-config patchelf \
             libpulse-dev libx11-dev libxext-dev libxfixes-dev \
-            libwayland-dev wayland-protocols libwayland-bin \
+            libwayland-dev wayland-protocols \
             libpipewire-0.3-dev libdbus-1-dev
 
       - name: Fetch pinned Linux FFmpeg
@@ -199,7 +158,71 @@ jobs:
       # has no compositor, no DRM device and no audio server. Starting it here
       # would test the failure path and prove nothing about capture.
 
+  # ========================================================================
+  # Linux AppImage release baseline.  Keep this on the oldest supported
+  # runner so a newer host glibc cannot leak into the frozen Python bundle.
+  # ========================================================================
+  linux-appimage:
+    name: Linux AppImage (glibc baseline)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements-alpha.txt
+            requirements-dev.txt
+
+      - name: Install AppImage build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -q -y \
+            build-essential cmake pkg-config patchelf curl file binutils \
+            libavcodec-dev libavfilter-dev libavformat-dev libavutil-dev \
+            libavdevice-dev libswscale-dev libswresample-dev \
+            libpulse-dev libportaudio2 libx11-dev libxext-dev libxfixes-dev \
+            libwayland-dev wayland-protocols libwayland-bin \
+            libpipewire-0.3-dev libdbus-1-dev \
+            libegl1 libgl1 libfuse2 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Install pinned build and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-alpha.txt -r requirements-dev.txt
+          python -m pip check
+
+      - name: Build the AppImage
+        run: bash build_linux.sh
+
+      - name: Save a replay during a manual recording in the packaged app
+        run: |
+          sudo apt-get install -q -y xvfb pulseaudio ffmpeg x11-xserver-utils
+          python tools/test_linux_recording_overlap.py --app \
+            build_output/FTHRClips-*-x86_64.AppImage "$RUNNER_TEMP/recording-overlap"
+
+      - name: Verify checksum and glibc baseline explicitly
+        shell: bash
+        run: |
+          image=(build_output/FTHRClips-*-x86_64.AppImage)
+          [ "${#image[@]}" -eq 1 ]
+          checksum="${image[0]}.sha256"
+          test -f "$checksum"
+          (cd "$(dirname "${image[0]}")" && sha256sum --check "$(basename "$checksum")")
+          python tools/verify_linux_glibc.py \
+            --manifest tools/linux_release_baseline.json \
+            --target build_output/AppDir \
+            --target "${image[0]}"
+
+  # ==========================================================================
   # Windows capture engine
+  # ==========================================================================
   windows-engine:
     name: Windows engine (MSBuild)
     runs-on: windows-latest
@@ -246,6 +269,36 @@ jobs:
           -m
           -verbosity:minimal
 
+      - name: Run Windows native contract tests
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $nativeTests = (Resolve-Path "FTHRcapture/x64/Release/FTHRclips_tests.exe").Path
+          $ffmpegRuntime = (Resolve-Path "FTHRcapture/FTHRclips/third_party/ffmpeg/bin").Path
+          $env:PATH = "$ffmpegRuntime;$env:PATH"
+          $env:FTHR_DISK_TEST_ROOT = Join-Path $env:RUNNER_TEMP ("fthr-replay-disk-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $env:FTHR_DISK_TEST_ROOT | Out-Null
+          & $nativeTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build AMD isolation helper
+        timeout-minutes: 12
+        # Compile the diagnostic helper too; this hosted job does not prove AMD hardware.
+        run: >
+          python -c "import os; from pathlib import Path; from tools.run_windows_capture_smoke import build_harness;
+          output = Path(os.environ['RUNNER_TEMP']) / 'amd-isolation-build'; output.mkdir();
+          print(build_harness(output, Path('tools/amd_isolation_smoke.cpp').resolve(),
+          'amd-isolation-smoke', timeout_seconds=600))"
+
+      - name: Build window lifecycle helper
+        timeout-minutes: 12
+        # Compile only: hosted CI cannot qualify a physical WGC window session.
+        run: >
+          python -c "import os; from pathlib import Path; from tools.run_windows_capture_smoke import build_harness;
+          output = Path(os.environ['RUNNER_TEMP']) / 'window-lifecycle-build'; output.mkdir();
+          print(build_harness(output, Path('tools/windows_window_capture_smoke.cpp').resolve(),
+          'window-capture-smoke', timeout_seconds=600))"
+
       - name: Verify the binary exists and is x64
         shell: pwsh
         run: |
@@ -266,26 +319,42 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-alpha.txt -r requirements-dev.txt
+          python -m pip install -r requirements-uploader.txt
           python -m pip check
 
-      - name: Build sealed optional upload packages
+      - name: Build optional uploader packages
         run: python tools/build_optional_uploaders.py
 
-      - name: Test built optional upload packages
-        run: >
-          python -m pytest tests/test_uploader_plugin_boundary.py
-          -k "test_built_" --tb=short
+      - name: Test uploader plugin boundary
+        run: python -m pytest tests/test_uploader_plugin_boundary.py
+
+      - name: Build pinned Minecraft game capture provider
+        shell: pwsh
+        run: |
+          $obsZip = Join-Path $env:RUNNER_TEMP 'OBS-32.1.2.zip'
+          $obsDist = Join-Path $env:RUNNER_TEMP 'obs-32.1.2'
+          $obsSrc = Join-Path $env:RUNNER_TEMP 'obs-32.1.2-src'
+          Invoke-WebRequest 'https://github.com/obsproject/obs-studio/releases/download/32.1.2/OBS-Studio-32.1.2-Windows-x64.zip' -OutFile $obsZip
+          if ((Get-FileHash $obsZip).Hash -ne '8d97e4563bd8d22d03e63042aa7dccede1d555c9bd35ce8a9e5019b0d0201bf6') { throw 'Unexpected OBS archive hash' }
+          Expand-Archive -LiteralPath $obsZip -DestinationPath $obsDist
+          git clone --depth 1 --branch 32.1.2 https://github.com/obsproject/obs-studio $obsSrc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $instance = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$instance/Common7/Tools/Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $obsDll = Get-ChildItem $obsDist -Recurse -Filter obs.dll | Select-Object -First 1
+          python tools/build_minecraft_game_source.py --obs $obsDll.Directory.Parent.Parent.FullName --source $obsSrc --out FTHRcapture/x64/Release/game-source
 
       - name: Build and verify the Windows bundle
         shell: pwsh
         run: |
           python -m PyInstaller FTHR.spec --clean --noconfirm --log-level WARN
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Test-Path "dist\FTHRClips\FTHRClips.exe")) { throw "UI binary not produced" }
           if (-not (Test-Path "dist\FTHRClips\_internal\engine\FTHRClips.exe")) { throw "bundled engine not produced" }
           python tools/verify_release_licenses.py --windows-dist dist\FTHRClips
 
+  # ==========================================================================
   # Release verification — the gates that decide whether a tag is allowed.
+  # ==========================================================================
   release-verification:
     name: Release verification
     runs-on: ubuntu-latest
@@ -349,11 +418,13 @@ jobs:
           fi
           echo "GPL-3.0-only project licence declaration is consistent."
 
+  # ==========================================================================
   # Tag guard
+  # ==========================================================================
   tag-guard:
     name: Tag guard
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [python, linux-engine, linux-appimage-package, windows-engine, release-verification]
+    needs: [python, linux-engine, linux-appimage, windows-engine, release-verification]
     runs-on: ubuntu-latest
 
     steps:
@@ -373,61 +444,7 @@ jobs:
           fi
           echo "Tag v$tag matches the source version."
 
-      # Publish artifacts manually after install, launch, and uninstall qualification.
-
-  # Linux AppImage compatibility check. Build on the oldest supported runner
-  # and validate the result. The verified image is retained as a CI artifact.
-  linux-appimage-package:
-    name: Linux AppImage (glibc baseline)
-    runs-on: ubuntu-22.04
-    needs: [linux-engine, release-verification]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14"
-          cache: pip
-          cache-dependency-path: |
-            requirements-alpha.txt
-            requirements-dev.txt
-
-      - name: Install packaging dependencies
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -q -y \
-            build-essential cmake pkg-config patchelf curl file binutils \
-            libavcodec-dev libavformat-dev libavutil-dev libavdevice-dev \
-            libswscale-dev libswresample-dev libpulse-dev libportaudio2 libx11-dev \
-            libgl1 libegl1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 \
-            libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
-            libxcb-shape0 libxcb-xinerama0 libxkbcommon0 libxkbcommon-x11-0 \
-            libxext-dev libxfixes-dev libwayland-dev wayland-protocols libwayland-bin \
-            libpipewire-0.3-dev libdbus-1-dev
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements-alpha.txt -r requirements-dev.txt
-          python -m pip check
-
-      - name: Build AppImage
-        run: bash build_linux.sh
-
-      - name: Verify AppImage artifact and checksum
-        run: |
-          image=(build_output/FTHRClips-*-x86_64.AppImage)
-          [ "${#image[@]}" -eq 1 ]
-          checksum="${image[0]}.sha256"
-          test -f "$checksum"
-          (cd "$(dirname "${image[0]}")" && sha256sum --check "$(basename "$checksum")")
-          python tools/verify_linux_glibc.py \
-            --manifest tools/linux_release_baseline.json \
-            --target build_output/AppDir \
-            --target "${image[0]}"
-      - name: Upload verified Linux AppImage
-        uses: actions/upload-artifact@v4
-        with:
-          name: fthr-linux-appimage-${{ github.sha }}
-          path: |
-            build_output/FTHRClips-*-x86_64.AppImage
-            build_output/FTHRClips-*-x86_64.AppImage.sha256
-          if-no-files-found: error
-          retention-days: 7
+      # Nothing is published from CI. Uploading an installer that no human has
+      # installed, launched and uninstalled is how an untested build becomes a
+      # release. Artefacts are attached to a GitHub Release by hand, after the
+      # manual gates in RELEASE_CHECKLIST.md have actually been performed.

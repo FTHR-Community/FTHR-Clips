@@ -1,73 +1,99 @@
 #!/usr/bin/env bash
-# Produce a redacted diagnostic report for a FTHR Clips Linux AppImage.
+# Print safe, redacted diagnostics for an AppImage launch report.
 set -uo pipefail
 
 usage() {
-    printf 'Usage: %s APPIMAGE [--write-checksum FILE]\n' "$0" >&2
+    echo "usage: linux_appimage_report.sh APPIMAGE [--write-checksum FILE]" >&2
 }
 
-if [ "$#" -lt 1 ] || [ "$#" -gt 3 ]; then
+if [[ $# -lt 1 || $# -gt 3 ]]; then
     usage
     exit 2
 fi
+
 IMAGE=$1
 CHECKSUM_FILE=
-if [ "${2:-}" = '--write-checksum' ] && [ -n "${3:-}" ]; then
+if [[ $# -eq 3 && $2 == "--write-checksum" ]]; then
     CHECKSUM_FILE=$3
-elif [ "$#" -gt 1 ]; then
+elif [[ $# -ne 1 ]]; then
     usage
     exit 2
 fi
 
-if [ ! -f "$IMAGE" ]; then
-    printf 'ERROR: AppImage not found: %s\n' "$IMAGE" >&2
+if [[ ! -f "$IMAGE" ]]; then
+    echo "ERROR: AppImage not found" >&2
     exit 2
 fi
 
-sha=$(sha256sum "$IMAGE" 2>/dev/null | awk '{print $1}')
-if [ -z "$sha" ]; then
-    printf 'ERROR: sha256sum is unavailable or failed.\n' >&2
+if ! SHA256=$(sha256sum -- "$IMAGE" 2>/dev/null | awk '{print $1}'); then
+    echo "ERROR: could not calculate the AppImage checksum" >&2
     exit 2
 fi
-if [ -n "$CHECKSUM_FILE" ]; then
-    printf '%s  %s\n' "$sha" "$(basename "$IMAGE")" > "$CHECKSUM_FILE"
+if [[ -z "$SHA256" ]]; then
+    echo "ERROR: could not calculate the AppImage checksum" >&2
+    exit 2
 fi
 
-printf 'FTHR Clips Linux AppImage diagnostic report\n'
-printf 'image: %s\n' "$(basename "$IMAGE")"
-printf 'sha256: %s\n' "$sha"
-printf 'architecture: %s\n' "$(uname -m)"
-printf 'kernel: %s\n' "$(uname -r)"
-printf 'libc: %s\n' "$(getconf GNU_LIBC_VERSION 2>/dev/null || printf 'unknown')"
-printf 'session: %s\n' "${XDG_SESSION_TYPE:-unset}"
-printf 'desktop: %s\n' "${XDG_CURRENT_DESKTOP:-unset}"
-printf 'wayland_display: %s\n' "${WAYLAND_DISPLAY:+set}"
-printf 'x_display: %s\n' "${DISPLAY:+set}"
-printf 'fuse: '
-if [ -e /dev/fuse ] && [ -r /dev/fuse ] && [ -w /dev/fuse ]; then
-    printf 'available\n'
-else
-    printf 'unavailable\n'
+BASENAME=$(basename -- "$IMAGE")
+if [[ -n "$CHECKSUM_FILE" ]]; then
+    if ! printf '%s  %s\n' "$SHA256" "$BASENAME" >"$CHECKSUM_FILE"; then
+        echo "ERROR: could not write the checksum file" >&2
+        exit 2
+    fi
 fi
-printf 'fallback: APPIMAGE_EXTRACT_AND_RUN=1 %s\n' "$(basename "$IMAGE")"
-printf 'helpers:\n'
-for tool in grim nc xdotool xrandr hyprctl pactl; do
-    if command -v "$tool" >/dev/null 2>&1; then
-        printf '  %s: %s\n' "$tool" "$(command -v "$tool")"
+
+presence() {
+    local name=$1 value=${!1-}
+    if [[ -n "$value" ]]; then
+        printf 'set'
     else
-        printf '  %s: missing\n' "$tool"
+        printf 'unset'
+    fi
+}
+
+echo "image: $BASENAME"
+echo "sha256: $SHA256"
+printf 'architecture: %s\n' "$(uname -m 2>/dev/null || echo unknown)"
+printf 'kernel: %s\n' "$(uname -r 2>/dev/null || echo unknown)"
+if command -v ldd >/dev/null 2>&1; then
+    printf 'libc: %s\n' "$(ldd --version 2>&1 | head -n 1)"
+else
+    echo "libc: unavailable"
+fi
+
+# Report only whether potentially identifying desktop variables are present.
+# Never print their values, which can contain display names and user paths.
+printf 'session: %s\n' "$(presence XDG_SESSION_TYPE)"
+printf 'desktop: %s\n' "$(presence XDG_CURRENT_DESKTOP)"
+printf 'wayland_display: %s\n' "$(presence WAYLAND_DISPLAY)"
+printf 'x_display: %s\n' "$(presence DISPLAY)"
+printf 'runtime_dir: %s\n' "$(presence XDG_RUNTIME_DIR)"
+
+if command -v fusermount3 >/dev/null 2>&1 || command -v fusermount >/dev/null 2>&1; then
+    echo "fuse: available"
+else
+    echo "fuse: unavailable"
+fi
+
+if command -v file >/dev/null 2>&1 && file -b -- "$IMAGE" 2>/dev/null | grep -q 'ELF'; then
+    # ELF is necessary for an AppImage but does not by itself prove that the
+    # payload is a valid, mountable AppImage.
+    echo "format: ELF executable payload detected"
+    status=0
+else
+    echo "format: not a valid AppImage ELF payload"
+    status=1
+fi
+
+echo "appimage_extract_and_run=1 $BASENAME"
+echo "helper_tools:"
+for tool in file sha256sum fusermount3 fusermount grim nc xdotool xrandr \
+        hyprctl pactl wmctrl xprop xdg-open; do
+    if command -v "$tool" >/dev/null 2>&1; then
+        echo "  $tool: present"
+    else
+        echo "  $tool: missing"
     fi
 done
 
-if file "$IMAGE" 2>/dev/null | grep -q 'ELF'; then
-    printf 'format: AppImage ELF payload detected\n'
-else
-    printf 'format: not a valid AppImage ELF payload\n'
-    exit 1
-fi
-
-if [ "$(uname -m)" != 'x86_64' ]; then
-    printf 'warning: this release is x86_64-only\n'
-fi
-printf 'notes: report engine.log and this output when requesting support; private paths and values are intentionally omitted.\n'
-exit 0
+exit "$status"

@@ -50,6 +50,21 @@ if(BUILD_TESTING)
     add_test(NAME windows_encoded_ring_duration
         COMMAND fthr_windows_encoded_ring_duration_test)
 
+    add_executable(fthr_windows_replay_memory_test
+        ../FTHRcapture/FTHRclips_tests/tests/replay_memory_budget_test.cpp
+        ../FTHRcapture/FTHRclips/src/encoded_ring_buffer.cpp
+        ../FTHRcapture/FTHRclips/src/encoded_video_config.cpp
+        ../FTHRcapture/FTHRclips/src/save_clip_task.cpp
+        ../FTHRcapture/FTHRclips/src/audio_packet_ring.cpp)
+    target_include_directories(fthr_windows_replay_memory_test PRIVATE
+        ../FTHRcapture/FTHRclips/include ../FTHRcapture_common)
+    target_compile_definitions(fthr_windows_replay_memory_test PRIVATE
+        FTHR_REPLAY_MEMORY_TEST_STANDALONE)
+    target_compile_options(fthr_windows_replay_memory_test PRIVATE
+        -Wall -Wextra -Wpedantic -UNDEBUG)
+    target_link_libraries(fthr_windows_replay_memory_test PRIVATE pthread)
+    add_test(NAME windows_replay_memory COMMAND fthr_windows_replay_memory_test)
+
     add_executable(fthr_windows_audio_interval_test
         tests/windows_audio_interval_test.cpp
         ../FTHRcapture/FTHRclips/src/audio_ring_buffer.cpp)
@@ -79,14 +94,14 @@ if(BUILD_TESTING)
         -Wall -Wextra -Wpedantic -UNDEBUG)
     add_test(NAME capture_recovery_policy COMMAND fthr_capture_recovery_test)
 
-    add_executable(fthr_capture_backend_candidates_test
-        tests/capture_backend_candidates_test.cpp
-        src/capture_backend_policy.cpp)
-    target_include_directories(fthr_capture_backend_candidates_test PRIVATE src)
-    target_compile_options(fthr_capture_backend_candidates_test PRIVATE
+    add_executable(fthr_linux_audio_endpoint_json_test
+        tests/linux_audio_endpoint_json_test.cpp
+        src/audio_devices.cpp)
+    target_include_directories(fthr_linux_audio_endpoint_json_test PRIVATE src)
+    target_compile_options(fthr_linux_audio_endpoint_json_test PRIVATE
         -Wall -Wextra -Wpedantic -UNDEBUG)
-    add_test(NAME capture_backend_candidates
-        COMMAND fthr_capture_backend_candidates_test)
+    add_test(NAME linux_audio_endpoint_json
+        COMMAND fthr_linux_audio_endpoint_json_test)
 
     add_executable(fthr_x11_capture_target_test
         tests/x11_capture_target_test.cpp
@@ -203,6 +218,8 @@ if(BUILD_TESTING)
     # but cannot satisfy those libavutil symbols at link time on Linux.
     target_link_libraries(fthr_windows_encoded_ring_duration_test PRIVATE
         PkgConfig::AVUTIL)
+    target_link_libraries(fthr_windows_replay_memory_test PRIVATE
+        PkgConfig::AVUTIL)
 endif()
 
 pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET
@@ -220,18 +237,21 @@ if(FTHR_PORTAL_BACKEND)
             "Fedora: pipewire-devel dbus-devel). Pass -DFTHR_PORTAL_BACKEND=OFF "
             "to build an engine without ScreenCast portal capture.")
     endif()
+    # The helper test constructs D-Bus messages in-process, but does not call
+    # PipeWire. Keep that test's direct linkage limited to libdbus instead of
+    # accidentally turning PipeWire into a linked/bundled engine dependency.
+    pkg_check_modules(PORTAL_DBUS REQUIRED dbus-1)
 endif()
 
 if(BUILD_TESTING)
-    add_executable(fthr_wayland_dispatch_test
-        tests/wayland_dispatch_test.cpp
-        src/wayland_dispatch.cpp)
-    target_include_directories(fthr_wayland_dispatch_test PRIVATE src)
-    target_link_libraries(fthr_wayland_dispatch_test PRIVATE
-        PkgConfig::WAYLAND pthread)
-    target_compile_options(fthr_wayland_dispatch_test PRIVATE
+    add_executable(fthr_capture_backend_candidates_test
+        tests/capture_backend_candidates_test.cpp
+        src/capture_backend_policy.cpp)
+    target_include_directories(fthr_capture_backend_candidates_test PRIVATE src)
+    target_compile_options(fthr_capture_backend_candidates_test PRIVATE
         -Wall -Wextra -Wpedantic -UNDEBUG)
-    add_test(NAME wayland_bounded_dispatch COMMAND fthr_wayland_dispatch_test)
+    add_test(NAME capture_backend_candidates
+        COMMAND fthr_capture_backend_candidates_test)
 
     add_executable(fthr_ext_repeat_policy_test
         tests/ext_repeat_policy_test.cpp
@@ -247,12 +267,12 @@ if(BUILD_TESTING)
         tests/shm_frame_test.cpp
         src/shm_frame.cpp
         src/x11_frame_converter.cpp)
-    target_include_directories(fthr_shm_frame_test PRIVATE src)
+    target_include_directories(fthr_shm_frame_test PRIVATE src ../FTHRcapture_common ../FTHRcapture/FTHRclips/include)
     target_include_directories(fthr_shm_frame_test SYSTEM PRIVATE
         ${FFMPEG_INCLUDE_DIRS})
     target_link_libraries(fthr_shm_frame_test PRIVATE
         PkgConfig::WAYLAND
-        $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+        "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
         $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>)
     target_compile_options(fthr_shm_frame_test PRIVATE
         -Wall -Wextra -Wpedantic -UNDEBUG)
@@ -261,6 +281,16 @@ if(BUILD_TESTING)
         BUILD_WITH_INSTALL_RPATH TRUE
         INSTALL_RPATH "$ORIGIN/../third_party/ffmpeg/lib")
     add_test(NAME shm_frame_normalisation COMMAND fthr_shm_frame_test)
+
+    add_executable(fthr_wayland_dispatch_test
+        tests/wayland_dispatch_test.cpp
+        src/wayland_dispatch.cpp)
+    target_include_directories(fthr_wayland_dispatch_test PRIVATE src)
+    target_link_libraries(fthr_wayland_dispatch_test PRIVATE
+        PkgConfig::WAYLAND pthread)
+    target_compile_options(fthr_wayland_dispatch_test PRIVATE
+        -Wall -Wextra -Wpedantic -UNDEBUG)
+    add_test(NAME wayland_bounded_dispatch COMMAND fthr_wayland_dispatch_test)
 endif()
 
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
@@ -334,22 +364,25 @@ add_custom_command(
 )
 
 set(FTHR_ENGINE_SOURCES
+    ../FTHRcapture/FTHRclips/src/continuous_recording_writer.cpp
+    ../FTHRcapture/FTHRclips/src/audio_source_model.cpp
+    ../FTHRcapture/FTHRclips/src/encoded_video_config.cpp
     src/main.cpp
     src/shared_memory.cpp
     src/capture_engine.cpp
     src/backend_wlr.cpp
     src/backend_ext.cpp
     src/wayland_dispatch.cpp
-    src/capture_backend.cpp
     src/capture_backend_policy.cpp
+    src/shm_frame.cpp
+    src/capture_backend.cpp
     src/audio_capture.cpp
     src/audio_multi_capture.cpp
+    src/audio_devices.cpp
     src/audio_timing.cpp
     src/encoder.cpp
     src/save_clip.cpp
     src/ring_buffer.cpp
-    src/shm_frame.cpp
-    src/x11_frame_converter.cpp
     ${PROTO_GEN_DIR}/wlr-screencopy-protocol.c
     ${PROTO_GEN_DIR}/xdg-output-protocol.c
     ${PROTO_GEN_DIR}/ext-image-copy-capture-protocol.c
@@ -360,7 +393,8 @@ set(FTHR_ENGINE_SOURCES
 if(FTHR_X11_CAPTURE)
     list(APPEND FTHR_ENGINE_SOURCES
         src/backend_x11.cpp
-        src/x11_capture_target.cpp)
+        src/x11_capture_target.cpp
+        src/x11_frame_converter.cpp)
 endif()
 
 if(FTHR_PORTAL_BACKEND)
@@ -381,17 +415,18 @@ add_library(FTHRPlaybackMixer SHARED
 
 target_include_directories(FTHRclips PRIVATE
     src/
+    ${CMAKE_SOURCE_DIR}/../FTHRcapture/FTHRclips/include
     ${PROTO_GEN_DIR}/
     ${CMAKE_SOURCE_DIR}/../FTHRcapture_common
 )
 target_include_directories(FTHRclips SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
 
 target_link_libraries(FTHRclips PRIVATE
-    $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+    "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
     $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>
     PkgConfig::WAYLAND
     PkgConfig::PULSE
-    pthread ${CMAKE_DL_LIBS} rt
+    pthread rt
 )
 
 target_compile_options(FTHRclips PRIVATE -Wall -Wextra)
@@ -409,7 +444,7 @@ target_include_directories(FTHRPlaybackMixer PRIVATE
     ${CMAKE_SOURCE_DIR}/../FTHRcapture_common)
 target_include_directories(FTHRPlaybackMixer SYSTEM PRIVATE ${FFMPEG_INCLUDE_DIRS})
 target_link_libraries(FTHRPlaybackMixer PRIVATE
-    $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+    "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
     $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>)
 target_compile_options(FTHRPlaybackMixer PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -457,7 +492,7 @@ if(BUILD_TESTING)
         target_include_directories(fthr_x11_frame_converter_test SYSTEM PRIVATE
             ${FFMPEG_INCLUDE_DIRS})
         target_link_libraries(fthr_x11_frame_converter_test PRIVATE
-            $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+            "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
             $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>)
         target_compile_options(fthr_x11_frame_converter_test PRIVATE
             -Wall -Wextra -Wpedantic -UNDEBUG)
@@ -484,21 +519,24 @@ if(BUILD_TESTING)
         target_compile_definitions(fthr_portal_screencast_test PRIVATE _REENTRANT)
         target_compile_options(fthr_portal_screencast_test PRIVATE
             -Wall -Wextra -Wpedantic -UNDEBUG)
+        target_link_directories(fthr_portal_screencast_test PRIVATE
+            ${PORTAL_DBUS_LIBRARY_DIRS})
         target_link_libraries(fthr_portal_screencast_test PRIVATE
-            ${PORTAL_HEADERS_LINK_LIBRARIES} ${CMAKE_DL_LIBS})
+            ${PORTAL_DBUS_LINK_LIBRARIES} ${CMAKE_DL_LIBS})
         add_test(NAME portal_screencast_helpers COMMAND fthr_portal_screencast_test)
     endif()
 
     add_executable(fthr_linux_vaapi_encoder_test
         tests/linux_vaapi_encoder_test.cpp
         src/encoder.cpp)
-    target_include_directories(fthr_linux_vaapi_encoder_test PRIVATE src)
+    target_include_directories(fthr_linux_vaapi_encoder_test PRIVATE
+        src ../FTHRcapture_common)
     target_include_directories(fthr_linux_vaapi_encoder_test SYSTEM PRIVATE
         ${FFMPEG_INCLUDE_DIRS})
     target_link_libraries(fthr_linux_vaapi_encoder_test PRIVATE
-        $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+        "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
         $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>
-        pthread ${CMAKE_DL_LIBS})
+        pthread)
     target_compile_options(fthr_linux_vaapi_encoder_test PRIVATE
         -Wall -Wextra -Wpedantic -UNDEBUG)
     target_link_options(fthr_linux_vaapi_encoder_test PRIVATE
@@ -517,13 +555,14 @@ if(BUILD_TESTING)
     add_executable(fthr_linux_encoder_timestamp_test
         tests/linux_encoder_timestamp_test.cpp
         src/encoder.cpp)
-    target_include_directories(fthr_linux_encoder_timestamp_test PRIVATE src)
+    target_include_directories(fthr_linux_encoder_timestamp_test PRIVATE
+        src ../FTHRcapture_common)
     target_include_directories(fthr_linux_encoder_timestamp_test SYSTEM PRIVATE
         ${FFMPEG_INCLUDE_DIRS})
     target_link_libraries(fthr_linux_encoder_timestamp_test PRIVATE
-        $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+        "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
         $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>
-        pthread ${CMAKE_DL_LIBS})
+        pthread)
     target_compile_options(fthr_linux_encoder_timestamp_test PRIVATE
         -Wall -Wextra -Wpedantic -UNDEBUG)
     target_link_options(fthr_linux_encoder_timestamp_test PRIVATE
@@ -537,13 +576,14 @@ if(BUILD_TESTING)
     add_executable(fthr_linux_encoder_resize_test
         tests/linux_encoder_resize_test.cpp
         src/encoder.cpp)
-    target_include_directories(fthr_linux_encoder_resize_test PRIVATE src)
+    target_include_directories(fthr_linux_encoder_resize_test PRIVATE
+        src ../FTHRcapture_common)
     target_include_directories(fthr_linux_encoder_resize_test SYSTEM PRIVATE
         ${FFMPEG_INCLUDE_DIRS})
     target_link_libraries(fthr_linux_encoder_resize_test PRIVATE
-        $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+        "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
         $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>
-        pthread ${CMAKE_DL_LIBS})
+        pthread)
     target_compile_options(fthr_linux_encoder_resize_test PRIVATE
         -Wall -Wextra -Wpedantic -UNDEBUG)
     target_link_options(fthr_linux_encoder_resize_test PRIVATE
@@ -564,7 +604,7 @@ if(BUILD_TESTING)
     target_include_directories(fthr_short_save_mp4_integration_test SYSTEM PRIVATE
         ${FFMPEG_INCLUDE_DIRS})
     target_link_libraries(fthr_short_save_mp4_integration_test PRIVATE
-        $<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>
+        "$<$<BOOL:${FTHR_FFMPEG_BUNDLED}>:${FTHR_FFMPEG_LINK_LIBRARIES}>"
         $<$<NOT:$<BOOL:${FTHR_FFMPEG_BUNDLED}>>:PkgConfig::FFMPEG>
         pthread)
     target_compile_options(fthr_short_save_mp4_integration_test PRIVATE
@@ -577,6 +617,12 @@ if(BUILD_TESTING)
     add_test(NAME short_save_actual_mp4
         COMMAND fthr_short_save_mp4_integration_test
             /tmp/fthr-audit042-short-save.mp4)
+    add_test(NAME short_save_replay_memory
+        COMMAND fthr_short_save_mp4_integration_test
+            /tmp/fthr-short-save-memory.mp4 memory)
+    add_test(NAME short_save_replay_disk
+        COMMAND fthr_short_save_mp4_integration_test
+            /tmp/fthr-short-save-disk.mp4 disk)
 endif()
 
 install(TARGETS FTHRclips RUNTIME DESTINATION bin)

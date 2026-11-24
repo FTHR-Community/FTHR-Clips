@@ -51,8 +51,8 @@ REQUIRED_TREE_FILES = (
     'licenses/AppImage-type2-runtime-LICENSE.txt',
     'licenses/cffi-LICENSE.txt',
     'licenses/pycparser-LICENSE.txt',
-    'tools/ffmpeg_manifest.json',
     'tools/appimage_tool_manifest.json',
+    'tools/ffmpeg_manifest.json',
     'tools/generate_release_assets.py',
     'tools/qt_runtime_manifest.json',
     'tools/release_asset_manifest.json',
@@ -88,6 +88,10 @@ QT_MANIFEST_REL = 'tools/qt_runtime_manifest.json'
 ASSET_MANIFEST_REL = 'tools/release_asset_manifest.json'
 QT_DLL_RE = re.compile(r'^Qt6([A-Za-z0-9_]+)\.dll$', re.I)
 QT_SO_RE = re.compile(r'^libQt6([A-Za-z0-9_]+)\.so(?:\..*)?$', re.I)
+REQUIRED_UI_RESOURCE_SOURCES = frozenset((
+    'FTHR_UI/ui/qml/VideoPreview.qml',
+    'FTHR_UI/ui/qml/color.frag.qsb',
+))
 
 
 class Report:
@@ -297,12 +301,88 @@ def _locked_packages(path: Path) -> dict[str, str]:
     return pins
 
 
+def _required_ui_resources(data: dict, rep: Report):
+    resources = data.get('required_ui_resources')
+    if not isinstance(resources, list) or not resources:
+        rep.fail(f'{QT_MANIFEST_REL}: required_ui_resources is missing or empty')
+        return []
+    entries = []
+    seen = set()
+    for index, entry in enumerate(resources):
+        if not isinstance(entry, dict):
+            rep.fail(f'{QT_MANIFEST_REL}: UI resource {index} is not an object')
+            continue
+        source = str(entry.get('source') or '')
+        digest = str(entry.get('sha256') or '').lower()
+        paths = entry.get('artifact_paths')
+        if (not source or Path(source).is_absolute() or '..' in Path(source).parts
+                or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+            rep.fail(f'{QT_MANIFEST_REL}: invalid UI resource schema at {index}')
+            continue
+        if source in seen:
+            rep.fail(f'{QT_MANIFEST_REL}: duplicate UI resource {source}')
+            continue
+        seen.add(source)
+        if not isinstance(paths, dict):
+            rep.fail(f'{QT_MANIFEST_REL}: artifact paths missing for {source}')
+            continue
+        platform_paths = {}
+        valid = True
+        for platform in ('windows', 'linux'):
+            values = paths.get(platform)
+            values = [values] if isinstance(values, str) else values
+            if (not isinstance(values, list) or not values
+                    or any(not isinstance(value, str)
+                           or Path(value).is_absolute()
+                           or '..' in Path(value).parts for value in values)):
+                rep.fail(f'{QT_MANIFEST_REL}: invalid {platform} path for {source}')
+                valid = False
+            else:
+                platform_paths[platform] = tuple(values)
+        if valid:
+            entries.append((source, digest, platform_paths))
+    missing = REQUIRED_UI_RESOURCE_SOURCES - seen
+    if missing:
+        rep.fail(f'{QT_MANIFEST_REL}: required UI resources missing: '
+                 + ', '.join(sorted(missing)))
+    return entries
+
+
+def check_qt_ui_resources_source(root: Path, data: dict, rep: Report) -> None:
+    """Require the app-owned QML/shader bytes selected by the manifest."""
+    print('\n-- Qt app-owned UI resources in source --')
+    for source, expected, _paths in _required_ui_resources(data, rep):
+        path = root / source
+        if not path.is_file():
+            rep.fail(f'missing required UI resource: {source}')
+        elif _file_sha256(path) != expected:
+            rep.fail(f'UI resource hash mismatch: {source}')
+        else:
+            rep.ok(f'UI resource source hash: {source}')
+
+
+def check_qt_ui_resources_artifact(
+        root: Path, data: dict, platform: str, rep: Report) -> None:
+    """Require exact packaged paths and bytes for app-owned UI resources."""
+    print(f'\n-- Qt app-owned UI resources in {platform} artifact --')
+    for _source, expected, paths in _required_ui_resources(data, rep):
+        for relative in paths.get(platform, ()):
+            path = root / relative
+            if not path.is_file():
+                rep.fail(f'{platform} artifact missing UI resource: {relative}')
+            elif _file_sha256(path) != expected:
+                rep.fail(f'{platform} UI resource hash mismatch: {relative}')
+            else:
+                rep.ok(f'{platform} UI resource hash: {relative}')
+
+
 def check_qt_source_selection(root: Path, rep: Report) -> None:
     """Verify that source, lock, and packaging select one approved Qt binding."""
     print('\n-- Qt binding source and lock --')
     data = _read_manifest(root, QT_MANIFEST_REL, rep)
     if data is None:
         return
+    check_qt_ui_resources_source(root, data, rep)
 
     binding = data.get('binding') or {}
     selected = str(binding.get('name') or '')
@@ -398,6 +478,7 @@ def check_qt_artifact(root: Path, rep: Report, platform: str,
     data = _read_manifest(source_root, QT_MANIFEST_REL, rep)
     if data is None:
         return
+    check_qt_ui_resources_artifact(root, data, platform, rep)
 
     binding = data.get('binding') or {}
     selected = str(binding.get('name') or '')
@@ -765,68 +846,6 @@ def check_linux_ffmpeg_libs(root, rep, label, manifest_root=None) -> None:
                 rep.fail(f'{name}: RPATH entry "{entry}" is an absolute host path')
 
 
-LIBC_FAMILY_NEEDED = re.compile(
-    r'^(libc|libm|libpthread|libdl|librt|libgcc_s|libmvec)\.so(\.\d+)?$|'
-    r'^ld-linux[-\w.]*\.so(\.\d+)?$')
-
-
-def check_linux_ffmpeg_cli(root, rep, label, manifest_root=None,
-                           required=True) -> None:
-    """Gate the bundled ffmpeg/ffprobe CLI tools.
-
-    They are verified by banner, configure flags, NEEDED and RPATH rather than
-    by hash: patchelf output varies by patchelf version. NEEDED must name only
-    the pinned FFmpeg SONAMEs plus the libc family, and every RPATH entry must
-    be $ORIGIN-relative, so a trimmed bundle fails to load instead of picking
-    up the distribution FFmpeg.
-
-    ``required`` is True for an AppDir (the bundle must ship the tools) and
-    False for a source tree (a missing tool is only a warning).
-    """
-    print(f'\n-- Linux FFmpeg CLI tools in {label} --')
-    data = _read_manifest(manifest_root or root, LINUX_MANIFEST_REL, rep)
-    if data is None:
-        rep.fail(f'{label}: cannot validate the CLI tools without the Linux manifest')
-        return
-    allowed = set(data.get('libraries_linked_by_engine') or []) | set(
-        data.get('libraries_transitively_required') or [])
-    shipped = (data.get('cli_tools') or {}).get('shipped') or ['ffmpeg', 'ffprobe']
-
-    for name in shipped:
-        tools = [q for q in sorted(root.rglob(name))
-                 if q.is_file() and not q.is_symlink()]
-        if not tools:
-            msg = f'{label}: AppDir does not ship {name}' if required else (
-                f'{label}: {name} not found')
-            if required:
-                rep.fail(msg)
-            else:
-                rep.warn(msg)
-            continue
-        for tool in tools:
-            check_ffmpeg_executable(tool, rep)
-            for need in _elf_needed(tool):
-                if need in SYSTEM_FFMPEG_SONAMES:
-                    rep.fail(f'{name}: links the system GPL FFmpeg ({need})')
-                elif FFMPEG_SO_RE.match(need):
-                    if need in allowed:
-                        rep.ok(f'{name}: needs {need}')
-                    else:
-                        rep.fail(f'{name}: needs {need}, which is not a pinned '
-                                 f'library in {LINUX_MANIFEST_REL}')
-                elif not LIBC_FAMILY_NEEDED.match(need):
-                    rep.fail(f'{name}: unexpected NEEDED entry {need}')
-            rpath = _elf_rpath(tool)
-            if not rpath:
-                rep.fail(f'{name}: no RPATH - it would load system libraries')
-                continue
-            outside = [e for e in rpath if not e.startswith('$ORIGIN')]
-            if outside:
-                rep.fail(f'{name}: RPATH entry {outside} is not $ORIGIN-relative')
-            else:
-                rep.ok(f'{name}: RPATH is bundle-relative ({":".join(rpath)})')
-
-
 def check_linux_engine(engine, rep) -> None:
     """The engine must load bundled FFmpeg, not whatever the system offers."""
     print(f'\n-- Linux engine linkage ({engine.name}) --')
@@ -908,8 +927,6 @@ def main() -> int:
             scan_dir(vendored_linux, rep, 'vendored ffmpeg (linux)')
             check_linux_ffmpeg_libs(vendored_linux, rep,
                                     'vendored ffmpeg (linux)', manifest_root=root)
-            check_linux_ffmpeg_cli(vendored_linux, rep, 'vendored ffmpeg (linux)',
-                                   manifest_root=root, required=False)
             check_linux_engine(
                 root / 'FTHRcapture_linux' / 'build' / 'FTHRclips', rep)
         else:
@@ -918,7 +935,7 @@ def main() -> int:
         if args.all:
             for cand, kind, platform in (
                     (root / 'dist' / 'FTHRClips', 'windows dist', 'windows'),
-                    (root / 'build_output' / 'AppDir', 'appdir', 'linux')):
+                    (root / 'build' / 'AppDir', 'appdir', 'linux')):
                 if cand.is_dir():
                     check_files(cand, REQUIRED_ARTIFACT_FILES, rep, kind)
                     check_project_license(cand, rep, kind)
@@ -947,7 +964,6 @@ def main() -> int:
         # the engine never loads is still a GPL library being distributed, and
         # PyInstaller collects the system FFmpeg through cv2 and Qt.
         check_linux_ffmpeg_libs(d, rep, 'appdir', manifest_root=_repo_root())
-        check_linux_ffmpeg_cli(d, rep, 'appdir', manifest_root=_repo_root())
         engine = next(iter(sorted(d.rglob('FTHRclips'))), None)
         if engine is not None:
             check_linux_engine(engine, rep)

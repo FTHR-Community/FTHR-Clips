@@ -1,6 +1,7 @@
 """Native crashes and Qt messages must reach fthr.log, not only fd 2."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import textwrap
@@ -34,7 +35,7 @@ def _run(script: str, log: Path) -> subprocess.CompletedProcess:
     """) + textwrap.dedent(script)
     return subprocess.run([sys.executable, '-c', code], capture_output=True,
                           text=True, timeout=60,
-                          env={'QT_QPA_PLATFORM': 'offscreen', 'PATH': '/usr/bin:/bin'})
+                          env={**os.environ, 'QT_QPA_PLATFORM': 'offscreen'})
 
 
 def test_format_names_level_and_category():

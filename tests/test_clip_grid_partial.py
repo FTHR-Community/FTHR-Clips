@@ -14,6 +14,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'FTHR_UI'))
 pytest.importorskip('PySide6.QtCore')
 
 from ui import clip_grid
+from ui import library_thumbnails
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_clip_grids(
+    monkeypatch: pytest.MonkeyPatch, qapp
+) -> None:
+    """Finish each test's library workers before its monkeypatches expire."""
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    grids: list[clip_grid.ClipGrid] = []
+    original_init = clip_grid.ClipGrid.__init__
+
+    def tracked_init(grid: clip_grid.ClipGrid, *args, **kwargs) -> None:
+        original_init(grid, *args, **kwargs)
+        grids.append(grid)
+
+    monkeypatch.setattr(clip_grid.ClipGrid, '__init__', tracked_init)
+    yield
+
+    for grid in reversed(grids):
+        grid.shutdown()
+        grid.deleteLater()
+
+    # Deferred destruction is delivered while this fixture (and therefore
+    # every test's monkeypatch fixture) is still active.
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    qapp.processEvents()
 
 
 def test_responsive_grid_fills_viewport_without_phantom_gap() -> None:
@@ -41,7 +69,6 @@ def test_show_in_file_manager_uses_explorer_select_syntax(
     target = tmp_path / 'FTHR Clips' / 'clip with spaces.mp4'
     calls: list[object] = []
 
-    monkeypatch.setattr(clip_grid.sys, 'platform', 'win32')
     monkeypatch.setattr(clip_grid.subprocess, 'Popen', calls.append)
 
     clip_grid._show_in_file_manager(str(target))
@@ -63,7 +90,7 @@ def test_portrait_thumbnail_is_fitted_without_distortion(qapp, tmp_path: Path) -
 
     assert rendered is not None
     assert rendered.height() == 180
-    assert abs(rendered.width() / rendered.height() - 900 / 1600) < 0.01
+    assert abs(rendered.width() / rendered.height() - 16 / 9) < 0.01
 
 
 def test_editor_open_uses_source_thumbnail_not_card_scaled_pixmap(
@@ -200,7 +227,7 @@ def test_screenshot_empty_state_names_the_hotkey(qapp, tmp_path: Path) -> None:
     grid._filter = 'screenshots'
     grid._show_empty(True)
 
-    assert grid._no_clips_lbl.text() == 'NO SCREENSHOTS YET'
+    assert grid._no_clips_lbl.text() == 'No screenshots yet'
     assert grid._empty_detail_lbl.text() == 'PRESS CTRL+F11 TO TAKE A SCREENSHOT'
     assert not grid._empty_detail_lbl.isHidden()
 
@@ -217,17 +244,17 @@ def test_category_results_restore_a_visible_grid_without_opacity_effect(
         }.get(key, default))
     grid = clip_grid.ClipGrid(settings)
     grid._filter = 'screenshots'
-    grid._on_files_collected_for_transition(
-        {str(image_path)}, [(image_path.stat().st_mtime, str(image_path))],
-        set(), [])
+    grid._replace_records(grid._records_from_paths({str(image_path)}))
+    grid._apply_current_index()
 
     assert not grid._sections_host.isHidden()
     assert grid._sections_host.graphicsEffect() is None
     assert len(grid.thumbnails) == 1
 
 
-def test_category_refresh_keeps_worker_alive_until_completion(
+def test_category_filter_stays_scanfree(
         qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Changing a category filters the existing index without scanning."""
     settings = SimpleNamespace(
         get=lambda key, default=None: {
             'clips_directory': str(tmp_path),
@@ -241,13 +268,10 @@ def test_category_refresh_keeps_worker_alive_until_completion(
     grid._on_filter_changed(2)
 
     assert grid._filter == 'screenshots'
-    assert len(started) == 1
-    worker = started[0]
-    assert worker in grid._transition_workers.values()
+    assert started == []
 
-    worker.signals.finished.emit(set(), [], set(), [])
-    assert worker not in grid._transition_workers.values()
-    assert grid._all_count_label.text() == 'SCREENSHOTS'
+    # The fixed-width visual label may elide; its accessible name preserves the heading.
+    assert grid._all_count_label.accessibleName() == 'SCREENSHOTS'
 
 
 def test_short_section_cards_are_left_aligned(qapp, tmp_path: Path) -> None:
@@ -322,12 +346,13 @@ def test_rapid_saved_clip_upserts_keep_existing_cards_and_order(
         get=lambda key, default=None: {
             'clips_directory': str(tmp_path), 'hotkeys': {},
         }.get(key, default))
-    grid = clip_grid.ClipGrid(settings)
+    grid = clip_grid.ClipGrid(settings, autostart=False)
+    started_workers: list[object] = []
+    monkeypatch.setattr(grid._thread_pool, 'start', started_workers.append)
+    grid.start_scanning()
     first_card = grid._thumb_widgets[str(first)]
     second.write_bytes(b'clip')
     third.write_bytes(b'clip')
-    started_workers: list[object] = []
-    monkeypatch.setattr(grid._thread_pool, 'start', started_workers.append)
 
     # Model two rapid native completions. Neither update may rescan or
     # recreate the card that was already visible when the saves arrived.
@@ -343,7 +368,11 @@ def test_rapid_saved_clip_upserts_keep_existing_cards_and_order(
     assert grid._thumb_widgets[str(third)] is third_card
     assert all(grid._thumb_widgets[str(path)].ready
                for path in (second, third))
-    assert len(started_workers) == 2
+    assert [worker.file_path for worker in started_workers] == [str(first), str(second)]
+    assert grid._deferred_thumbnail_paths == {str(third)}
+    started_workers[0].signals.diagnostic_finished.emit(0, 0, False)
+    assert [worker.file_path for worker in started_workers] == [str(first), str(second), str(third)]
+    grid.shutdown()
 
 
 def test_thumbnail_worker_rejects_partial_before_decoder(
@@ -358,7 +387,7 @@ def test_thumbnail_worker_rejects_partial_before_decoder(
         decoder_called = True
         raise AssertionError('partial file reached thumbnail decoder')
 
-    monkeypatch.setattr(clip_grid, '_decode_thumbnail_with_owned_process', unexpected_decoder)
+    monkeypatch.setattr(library_thumbnails, '_decode_thumbnail_with_owned_process', unexpected_decoder)
     received: list[tuple[str, str, int]] = []
     worker = clip_grid._ThumbnailWorker(str(partial))
     worker.signals.finished.connect(
@@ -375,11 +404,11 @@ def test_thumbnail_failure_does_not_invalidate_the_saved_clip(
     saved = tmp_path / 'saved.mp4'
     saved.write_bytes(b'valid-core-clip')
     monkeypatch.setattr(
-        clip_grid, '_decode_thumbnail_with_owned_process',
+        library_thumbnails, '_decode_thumbnail_with_owned_process',
         lambda *_args: (_ for _ in ()).throw(
             RuntimeError('injected thumbnail decoder failure')))
-    monkeypatch.setattr(clip_grid, '_probe_with_owned_process', lambda *_: None)
-    monkeypatch.setattr(clip_grid, 'THUMB_CACHE_DIR', str(tmp_path / 'cache'))
+    monkeypatch.setattr(library_thumbnails, '_probe_with_owned_process', lambda *_: None)
+    monkeypatch.setattr(library_thumbnails, 'THUMB_CACHE_DIR', str(tmp_path / 'cache'))
     received: list[tuple[str, str, int]] = []
     worker = clip_grid._ThumbnailWorker(str(saved))
     worker.signals.finished.connect(
@@ -397,10 +426,10 @@ def test_metadata_enrichment_failure_does_not_invalidate_the_saved_clip(
     saved.write_bytes(b'valid-core-clip')
 
     monkeypatch.setattr(
-        clip_grid, '_probe_with_owned_process',
+        library_thumbnails, '_probe_with_owned_process',
         lambda *_args: (_ for _ in ()).throw(
             RuntimeError('injected metadata probe failure')))
-    monkeypatch.setattr(clip_grid, 'THUMB_CACHE_DIR', str(tmp_path / 'cache'))
+    monkeypatch.setattr(library_thumbnails, 'THUMB_CACHE_DIR', str(tmp_path / 'cache'))
 
     received: list[tuple[str, str, int]] = []
     worker = clip_grid._ThumbnailWorker(str(saved))

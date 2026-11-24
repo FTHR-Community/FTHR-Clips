@@ -1,0 +1,12 @@
+{
+  "id": "fthr.christmas",
+  "name": "Christmas Lodge",
+  "version": "1.5.1",
+  "api_version": 1,
+  "author": "FTHR",
+  "description": "Jolly Time!",
+  "type": "feature",
+  "contributes": {
+    "feature": "feature.zip"
+  }
+}

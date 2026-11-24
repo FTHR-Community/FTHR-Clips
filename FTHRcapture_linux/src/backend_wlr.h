@@ -33,6 +33,7 @@ public:
     };
 
 private:
+    bool capture_cursor_ = true;
     inline static constexpr auto kInitializationTimeout = std::chrono::seconds(5);
     inline static constexpr auto kFrameTimeout = std::chrono::seconds(2);
 

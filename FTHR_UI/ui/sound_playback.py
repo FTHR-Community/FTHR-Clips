@@ -12,12 +12,14 @@ from typing import Any
 import logging
 
 from PySide6.QtCore import QUrl
+
 _LOG = logging.getLogger(__name__)
 _MULTIMEDIA_ERROR: str | None = None
 try:
     from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QSoundEffect
 except (ImportError, OSError) as error:
-    # Sound cues are optional; keep the required QtCore import fail-fast.
+    # QtMultimedia is optional for the rest of the application. Keep this
+    # boundary narrow: required QtCore/Widgets imports remain fail-fast.
     QAudioOutput = QMediaPlayer = QSoundEffect = None
     _MULTIMEDIA_ERROR = f'{type(error).__name__}: {error}'[:240]
     _LOG.warning('Optional Qt multimedia unavailable: %s', _MULTIMEDIA_ERROR)

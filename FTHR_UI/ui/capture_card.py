@@ -5,6 +5,7 @@ CaptureCardClient forwards commands; animations control slide-in, hold,
 and slide-out while timers update shimmer and progress.
 """
 
+import math
 import os
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QPainter, QPen, QFont, QFontDatabase, QFontMetrics,
-    QLinearGradient, QPainterPath,
+    QLinearGradient,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -23,7 +24,6 @@ from core.theme_manager import ThemeManager
 from ui.sound_playback import SoundPlayback
 
 
-# Layout constants
 
 _FULL_W, _FULL_H       = 340, 116
 _COMPACT_W, _COMPACT_H = 320, 76
@@ -36,7 +36,6 @@ _SLIDE_IN_DURATION_MS = 450
 _DEFAULT_HOLD_DURATION_MS = 2400
 _SLIDE_OUT_DURATION_MS = 350
 
-# Sound files live in assets/sounds/ alongside the UI source.
 _SND_DIR = Path(__file__).parent.parent / 'assets' / 'sounds'
 _SOUND_FILES = {
     'clip_captured': _SND_DIR / 'clip_captured.wav',
@@ -65,16 +64,18 @@ def _load_notification_fonts() -> None:
     global _NOTIFICATION_FONTS_LOADED
     if _NOTIFICATION_FONTS_LOADED:
         return
-    if _FONT_ASSET.exists():
-        QFontDatabase.addApplicationFont(str(_FONT_ASSET))
+    paths = [*_FONT_ASSET.parent.glob('*.ttf'),
+             *ThemeManager().get_custom_font_paths().values()]
+    for path in dict.fromkeys(paths):
+        QFontDatabase.addApplicationFont(str(path))
     _NOTIFICATION_FONTS_LOADED = True
 
 
 def _body_font(size: int, weight=QFont.Weight.Normal) -> QFont:
-    # Keep the detached notification card on the same display system as the
-    # main app. Its process loads the bundled Oswald asset independently.
     family = ThemeManager().get_font('body') or 'Oswald'
-    return QFont(family, size, weight)
+    font = QFont(family, size, weight)
+    font.setFamilies([family, 'Segoe UI', 'Noto Sans', 'DejaVu Sans'])
+    return font
 
 
 def _resolve_sound(key: str) -> Path:
@@ -88,7 +89,6 @@ def _resolve_sound(key: str) -> Path:
     return _SOUND_FILES[key]
 
 
-# Sound helper
 
 def _get_sound_playback() -> SoundPlayback:
     global _SOUND_PLAYBACK
@@ -115,10 +115,10 @@ def _notification_sounds_enabled() -> bool:
     try:
         return bool(SettingsManager().get('notification_sounds_enabled', True))
     except Exception:
+        # Keep the default sound preference if the detached helper cannot read settings.
         return True
 
 
-# CaptureCard widget
 
 class CaptureCard(QWidget):
     """
@@ -132,13 +132,16 @@ class CaptureCard(QWidget):
             None,
             Qt.WindowType.FramelessWindowHint |
             Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.Tool,
+            Qt.WindowType.Tool |
+            Qt.WindowType.WindowTransparentForInput |
+            Qt.WindowType.WindowDoesNotAcceptFocus,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setFixedSize(_FULL_W, _FULL_H)
 
-        # Display state
         self._headline: str = 'CLIP CAPTURED'
         self._stats: list[tuple[str, str]] = []   # (value, label) pairs
         self._detail: str = ''
@@ -161,13 +164,11 @@ class CaptureCard(QWidget):
         self._c_prog_track = QColor('#111111')
         self._c_prog_fill = QColor('#ffffff')
 
-        # Progress drain
         self._prog_timer = QTimer(self)
         self._prog_timer.setInterval(16)
         self._prog_timer.timeout.connect(self._tick_progress)
         self._prog_clock = QElapsedTimer()
 
-        # Shimmer sweep
         self._shim_timer = QTimer(self)
         self._shim_timer.setInterval(16)
         self._shim_timer.timeout.connect(self._tick_shimmer)
@@ -182,32 +183,45 @@ class CaptureCard(QWidget):
         self._progress_delay.setSingleShot(True)
         self._progress_delay.timeout.connect(self._start_progress)
 
-        # The animation group deliberately has no Qt parent. Python reference
-        # ownership disposes the previous group when self._seq is replaced. With
-        # a Qt parent, old animation groups would remain as children and
-        # compete with the new group for control of self.pos during rapid saves.
+        # Python owns the animation group so a retrigger can release it immediately.
         self._seq: QSequentialAnimationGroup | None = None
 
-        # Warm the short cues while the detached card is starting. The first
-        # startup/clip event can then play immediately instead of racing a
-        # decoder initialization on the notification path.
+        # Preload cues so the first notification can play immediately.
         try:
             _get_sound_playback()
         except Exception:
             # Notification audio is optional; a later event retries initialization.
             pass
 
-    # Public API
 
-    def show_clip(self, duration_s: int, fps: int, resolution: str,
-                  hold_duration_ms: int = _DEFAULT_HOLD_DURATION_MS) -> None:
+    def show_captured(self, duration_s: float | None = None,
+                      fps: int | None = None, resolution: str = '') -> None:
+        """Acknowledge an accepted replay immediately; finalization is asynchronous."""
         self._headline = 'CLIP CAPTURED'
         self._detail = ''
-        self._stats = [
-            (f'{duration_s}s',  'Duration'),
-            (f'{fps} FPS',      'Framerate'),
-            (resolution,        'Resolution'),
-        ]
+        self._stats = []
+        if duration_s is not None:
+            duration = f'{duration_s:g}'
+            self._stats.append((f'{duration}s', 'Clip length'))
+        if fps is not None:
+            self._stats.append((f'{fps} FPS', 'Framerate'))
+        if resolution:
+            self._stats.append((resolution, 'Resolution'))
+        self._show('clip_captured', compact=not bool(self._stats))
+
+    def show_saving(self) -> None:
+        # Compatibility with commands from an older parent process.
+        self.show_captured()
+
+    def show_clip(self, duration_s: float | None, fps: int, resolution: str,
+                  hold_duration_ms: int = _DEFAULT_HOLD_DURATION_MS) -> None:
+        self._headline = 'CLIP SAVED'
+        self._detail = '' if duration_s is not None else 'Video duration unverified.'
+        self._stats = []
+        if duration_s is not None:
+            duration = f'{duration_s:.2f}'.rstrip('0').rstrip('.')
+            self._stats.append((f'{duration}s', 'Duration'))
+        self._stats.extend([(f'{fps} FPS', 'Framerate'), (resolution, 'Resolution')])
         self._show('clip_captured', hold_duration_ms=hold_duration_ms)
 
     def show_screenshot(
@@ -255,7 +269,7 @@ class CaptureCard(QWidget):
                 _SOUND_VOLUME_KEYS[key], 100))
         except Exception:
             volume = 100
-        _play_sound(_resolve_sound(key), volume)
+        _play_sound(_resolve_sound(key), _master_volume(volume))
 
     def show_prompt(self, text: str,
                     hold_duration_ms: int = _DEFAULT_HOLD_DURATION_MS) -> None:
@@ -267,11 +281,27 @@ class CaptureCard(QWidget):
 
     def show_recording_saved(
             self, filename: str = '',
-            hold_duration_ms: int = _DEFAULT_HOLD_DURATION_MS) -> None:
+            hold_duration_ms: int = _DEFAULT_HOLD_DURATION_MS, *,
+            duration_seconds: float | None = None) -> None:
         self._headline = 'MANUAL RECORDING SAVED'
         self._detail = (
             f'{filename}  ·  Ready to trim and export.'
             if filename else 'Ready to trim and export.')
+        try:
+            duration = (float(duration_seconds)
+                        if type(duration_seconds) in (int, float) else None)
+        except (ValueError, OverflowError):
+            duration = None
+        if duration is not None and math.isfinite(duration) and duration >= 0:
+            if duration < 60:
+                timing = f'Video {duration:.2f} s'
+            else:
+                rounded = round(duration, 2)
+                whole = int(rounded)
+                hours, remainder = divmod(whole, 3600)
+                minutes, seconds = divmod(remainder, 60)
+                timing = f'Video {hours:02d}:{minutes:02d}:{seconds + rounded - whole:05.2f}'
+            self._detail = f'{timing}  ·  {self._detail}'
         self._stats = []
         self._show(
             None, compact=True, hold_duration_ms=hold_duration_ms)
@@ -298,7 +328,6 @@ class CaptureCard(QWidget):
         if self._display_kind == 'background':
             self._stop_display()
 
-    # Internal
 
     def set_visuals_enabled(self, enabled: bool) -> None:
         """Toggle the card window while leaving notification sounds enabled."""
@@ -307,8 +336,7 @@ class CaptureCard(QWidget):
             self._stop_display()
 
     def _stop_display(self) -> None:
-        # Cancel any running animation/timers and destroy the old group so it
-        # doesn't linger as a Qt child competing with the new animation.
+        # Stop the previous sequence before starting another on the same card.
         if self._seq is not None:
             self._seq.stop()
             self._seq = None
@@ -340,6 +368,7 @@ class CaptureCard(QWidget):
             self._c_prog_track = QColor(tm.get_capture_card_color('CAPTURE_CARD_PROGRESS_TRACK'))
             self._c_prog_fill  = QColor(tm.get_capture_card_color('CAPTURE_CARD_PROGRESS_FILL'))
         except Exception:
+            # Keep the available palette colors and continue displaying the notification.
             pass
 
         if sound_key is not None and _notification_sounds_enabled():
@@ -348,15 +377,12 @@ class CaptureCard(QWidget):
                     _SOUND_VOLUME_KEYS[sound_key], 100))
             except Exception:
                 volume = 100
-            _play_sound(_resolve_sound(sound_key), volume)
+            _play_sound(_resolve_sound(sound_key), _master_volume(volume))
 
-        # The helper process remains alive as a lightweight sound host when
-        # card visuals are disabled. Keep this after sound dispatch so all
-        # notification cues retain their existing behaviour.
+        # Dispatch sound even when card visuals are disabled.
         if not self._visuals_enabled:
             return
 
-        # Determine positions and scale for this screen.
         # FTHR_CARD_SCREEN_NAME is set by CaptureCardClient based on the user's
         # notification_monitor setting. 'auto' falls back to highest refresh rate.
         screens = QApplication.screens()
@@ -369,9 +395,7 @@ class CaptureCard(QWidget):
             active_screen = max(screens, key=lambda s: s.refreshRate()) if screens else QApplication.primaryScreen()
         screen = active_screen.availableGeometry()
 
-        # Scale the card relative to a 1080p baseline so it doesn't look like a
-        # billboard on a 768p laptop or a postage stamp on 4K. Clamp to [0.65, 1.0]
-        # — never bigger than the design size, never microscopic.
+        # Scale against the 1080p design size.
         self._scale = min(1.0, max(0.65, screen.height() / 1080))
         w = int(self._base_w * self._scale)
         h = int(self._base_h * self._scale)
@@ -381,20 +405,16 @@ class CaptureCard(QWidget):
         on_y   = screen.top()   +     _MARGIN
         off_x  = screen.right() + w + 10  # off-screen right
 
-        # Reset paint state
         self._progress = 1.0
         self._shimmer  = -1.0
 
-        # Place off-screen, then show
         self.move(off_x, on_y)
         self.show()
 
         on_pt  = QPoint(on_x,  on_y)
         off_pt = QPoint(off_x, on_y)
 
-        # Animations have no Qt parent — the group owns them via addAnimation(),
-        # and the group itself has no Qt parent so Python refcount controls its
-        # lifetime. Replacing self._seq destroys everything cleanly.
+        # The animation group takes ownership of its child animations.
         sin = QPropertyAnimation(self, b'pos')
         sin.setDuration(_SLIDE_IN_DURATION_MS)
         sin.setStartValue(off_pt)
@@ -416,8 +436,7 @@ class CaptureCard(QWidget):
         self._seq.finished.connect(self.hide)
         self._seq.start()
 
-        # Start the shimmer during arrival, then drain progress only after the
-        # card has landed. These delays are visual timing constants.
+        # Drain progress after the slide-in finishes.
         self._shimmer_delay.start(150)
         self._progress_delay.start(_SLIDE_IN_DURATION_MS + 30)
 
@@ -447,7 +466,6 @@ class CaptureCard(QWidget):
             self._shim_timer.stop()
         self.update()
 
-    # Painting
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
@@ -463,14 +481,11 @@ class CaptureCard(QWidget):
         # Background (use base dimensions, not widget size)
         p.fillRect(0, 0, w, h, self._c_bg)
 
-        # Left accent border
         p.fillRect(0, 0, _BORDER, h, self._c_accent)
 
-        # Clip shimmer to card interior
         inner = QRect(_BORDER, 0, w - _BORDER, h)
         p.setClipRect(inner)
 
-        # Shimmer overlay sweep
         if self._shimmer >= 0.0:
             cx = _BORDER + int((w - _BORDER) * (self._shimmer / 3.0 - 0.3))
             grad = QLinearGradient(cx - 70, 0, cx + 70, 0)
@@ -500,14 +515,15 @@ class CaptureCard(QWidget):
         hl_font = QFont(
             ThemeManager().get_font('display') or 'Oswald',
             headline_size,
-            QFont.Weight.Bold,
+            QFont.Weight.DemiBold,
         )
-        hl_font.setLetterSpacing(
-            QFont.SpacingType.AbsoluteSpacing, 1.0 if self._compact else 1.4)
+        hl_font.setFamilies([ThemeManager().get_font('display'),
+                             'Segoe UI', 'Noto Sans', 'DejaVu Sans'])
+        hl_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
         p.setFont(hl_font)
         p.setPen(self._c_text)
         headline = QFontMetrics(hl_font).elidedText(
-            self._headline,
+            self._headline.capitalize(),
             Qt.TextElideMode.ElideRight,
             w - headline_x - 12,
         )
@@ -540,11 +556,9 @@ class CaptureCard(QWidget):
             if self._stats:
                 self._draw_stats(p, 54)
 
-        # Progress track ──
         p.setPen(Qt.PenStyle.NoPen)
         p.fillRect(0, h - 2, w, 2, self._c_prog_track)
 
-        # Progress fill ──
         fill_w = int(w * self._progress)
         if fill_w > 0:
             p.fillRect(0, h - 2, fill_w, 2, self._c_prog_fill)
@@ -552,30 +566,10 @@ class CaptureCard(QWidget):
         p.end()
 
     def _draw_camera(self, p: QPainter, x: int, y: int, size: int) -> None:
-        """Render a video-camera icon matching the SVG in capturecard.html."""
-        scale = size / 24.0
-        pen = QPen(self._c_text)
-        pen.setWidthF(1.6 * scale)
-        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.setPen(pen)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-
-        # Body rect: SVG x=2,y=6,w=14,h=12,rx=1.5
-        p.drawRoundedRect(
-            int(x + 2*scale), int(y + 6*scale),
-            int(14*scale),    int(12*scale),
-            1.5*scale, 1.5*scale,
-        )
-
-        # Viewfinder triangle: M16 10 l5 -3 v10 l-5 -3 V10
-        path = QPainterPath()
-        path.moveTo(x + 16*scale, y + 10*scale)
-        path.lineTo(x + 21*scale, y +  7*scale)
-        path.lineTo(x + 21*scale, y + 17*scale)
-        path.lineTo(x + 16*scale, y + 13*scale)
-        path.closeSubpath()
-        p.drawPath(path)
+        """Render the supplied camera SVG with capture-card text tint."""
+        from ui.icons import icon_pixmap
+        pixmap = icon_pixmap('camera.png', size, self._c_text.name())
+        p.drawPixmap(x, y, pixmap)
 
     def _draw_stats(self, p: QPainter, top: int) -> None:
         """Three-column stats with vertical separators."""
@@ -615,3 +609,11 @@ class CaptureCard(QWidget):
                 sep_x = cx + col_w - 2
                 p.setPen(QPen(self._c_divider, 1))
                 p.drawLine(sep_x, top + 2, sep_x, top + 34)
+
+
+def _master_volume(volume):
+    try:
+        master = max(0, min(100, int(SettingsManager().get('sound_volume_master', 100))))
+    except (TypeError, ValueError):
+        master = 100
+    return round(max(0, min(100, volume)) * master / 100)

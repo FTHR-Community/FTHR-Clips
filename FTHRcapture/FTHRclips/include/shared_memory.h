@@ -43,6 +43,16 @@ namespace fthr {
 
         // Requests a clean process exit without changing the v4 layout.
         SHUTDOWN = 11,
+
+        // Fire-and-forget marker request. The UUID is copied from ui_string
+        // before the command slot is cleared.
+        MARK_HIGHLIGHT = 12,
+        // ui_param2 and ui_param3 carry the low and high words of the
+        // monotonic nanosecond boundary. ui_param1 remains the duration.
+        SAVE_CLIP_AT = 13,
+        // Linux keeps commands 1 and 2 for focus resume and pause.
+        START_MANUAL_RECORDING = 14,
+        STOP_MANUAL_RECORDING = 15,
     };
 
 
@@ -69,6 +79,10 @@ namespace fthr {
         CAPTURE_HEALTH_BACKEND_FAILED  = 1u << 2,
         CAPTURE_HEALTH_CONTENT_SUSPECT = 1u << 3,
         CAPTURE_HEALTH_PAUSED          = 1u << 4,
+        CAPTURE_HEALTH_RECONFIGURE_REQUIRED = 1u << 5,
+        // Capability publication bit; native health atomics never store it.
+        CAPTURE_HEALTH_HIGHLIGHTS        = 1u << 16,
+        CAPTURE_HEALTH_CLIP_BOUNDARY     = 1u << 17,
     };
 
 

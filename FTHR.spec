@@ -3,6 +3,7 @@
 # Run on Windows: pyinstaller FTHR.spec --clean
 from pathlib import Path
 import glob as _glob
+import os as _os
 import sys as _sys
 
 ROOT       = Path(SPECPATH)
@@ -11,7 +12,6 @@ ASSETS_DIR = UI_DIR / 'assets'
 PLUGIN_DIR = ROOT / 'plugin-packages'
 OPTIONAL_PLUGIN_BUNDLES = [
     PLUGIN_DIR / 'FTHR-Uploader.fthrplugin',
-    PLUGIN_DIR / 'FTHR-Hardware-Identity.fthrplugin',
 ]
 
 
@@ -71,6 +71,7 @@ VSVersionInfo(
 # an independently rebuilt playback bridge is never silently packaged as an
 # older DLL from the solution output directory.
 _ENGINE_CANDIDATES = [
+    ROOT / 'FTHRcapture' / 'FTHRclips' / 'x64' / 'HDRRelease' / 'FTHRclips.exe',
     ROOT / 'FTHRcapture' / 'FTHRclips' / 'x64' / 'CFRReleaseFinal' / 'FTHRclips.exe',
     ROOT / 'FTHRcapture' / 'FTHRclips' / 'x64' / 'CFRRelease' / 'FTHRclips.exe',
     ROOT / 'FTHRcapture' / 'x64' / 'Release' / 'FTHRClips.exe',
@@ -81,6 +82,25 @@ ENGINE_EXE = (max(_existing_engines, key=lambda path: path.stat().st_mtime)
               if _existing_engines else _ENGINE_CANDIDATES[0])
 PLAYBACK_MIXER = (
     ROOT / 'FTHRcapture' / 'x64' / 'Release' / 'FTHRPlaybackMixer.dll')
+
+# An explicit native output directory keeps packaging reproducible when a
+# running development app holds the usual Release DLLs open on Windows.
+if _os.environ.get('FTHR_NATIVE_BUILD_DIR'):
+    _native_dir = Path(_os.environ['FTHR_NATIVE_BUILD_DIR']).resolve()
+    ENGINE_EXE = _native_dir / 'FTHRclips.exe'
+    PLAYBACK_MIXER = _native_dir / 'FTHRPlaybackMixer.dll'
+    for _native_file in (ENGINE_EXE, PLAYBACK_MIXER):
+        if not _native_file.is_file():
+            raise FileNotFoundError(f'Missing explicitly selected native artifact: {_native_file}')
+
+# Stage the separately loaded libobs runtime as data. Running dependency
+# discovery on these DLLs can flatten them into the main engine's DLL path.
+GAME_SOURCE = Path(_os.environ.get('FTHR_GAME_SOURCE_DIR')
+                   or ENGINE_EXE.parent / 'game-source')
+if not (GAME_SOURCE / 'FTHRGameSource.exe').is_file():
+    raise FileNotFoundError(
+        f'Missing Minecraft Java capture provider at {GAME_SOURCE}. '
+        'Build it with tools/build_minecraft_game_source.py first.')
 
 # FFmpeg DLLs the C++ engine links against on Windows
 _FFMPEG_BIN  = ROOT / 'FTHRcapture' / 'FTHRclips' / 'third_party' / 'ffmpeg' / 'bin'
@@ -102,10 +122,10 @@ a = Analysis(
         *[(exe, 'engine') for exe in _FFMPEG_TOOLS],
     ],
     datas=[
+        (str(GAME_SOURCE), 'engine/game-source'),
         (str(ASSETS_DIR / 'favicon.ico'),     'assets'),
         (str(ASSETS_DIR / 'fthr_logo.png'),   'assets'),
         (str(ASSETS_DIR / 'preview_desktop.png'), 'assets'),
-        (str(ASSETS_DIR / 'gary.png'), 'assets'),
         *[(str(bundle), 'plugin-packages') for bundle in OPTIONAL_PLUGIN_BUNDLES],
         # Licence paperwork must travel INSIDE the bundle (AUDIT-005), so a
         # portable copy is as complete as an installed one.
@@ -114,9 +134,10 @@ a = Analysis(
         (str(ROOT / 'licenses'), 'licenses'),
         (str(ROOT / 'tools' / 'release_asset_manifest.json'), 'licenses'),
         *_asset_files(ASSETS_DIR / 'fonts', 'assets/fonts', {'.ttf'}),
-        *_asset_files(ASSETS_DIR / 'icons', 'assets/icons', {'.ico', '.png'}),
+        *_asset_files(ASSETS_DIR / 'icons', 'assets/icons', {'.ico', '.png', '.svg'}),
         *_asset_files(ASSETS_DIR / 'sounds', 'assets/sounds', {'.wav'}),
         (str(UI_DIR / 'ui' / 'capture_card_process.py'), 'ui'),
+        (str(UI_DIR / 'ui' / 'qml'), 'ui/qml'),
     ],
     hiddenimports=[
         # stdlib networking — urllib.request imports http at runtime
@@ -129,11 +150,17 @@ a = Analysis(
         'urllib.parse',
         'PySide6.QtMultimedia',
         'PySide6.QtMultimediaWidgets',
+        'PySide6.QtQuick',
+        'PySide6.QtQuickWidgets',
+        'PySide6.QtQml',
         'PySide6.QtNetwork',
+        'PySide6.QtWebEngineWidgets',
         'sounddevice',
         'numpy',
         'cv2',
-        'core.portal_shortcuts',
+        'keyboard',
+        'keyboard.mouse',
+        'keyboard._mouse_event',
         # UI submodules
         'ui.capture_card',
         'ui.capture_card_client',
@@ -141,6 +168,7 @@ a = Analysis(
         'ui.capture_settings_widget',
         'ui.clip_grid',
         'ui.clip_viewer',
+        'ui.basic_clip_viewer',
         'ui.customize_page',
         'ui.app_style',
         'ui.screenshot_editor',
@@ -161,18 +189,17 @@ a = Analysis(
         'core.theme_manager',
         'core.upload_manager',
         'core.windows_autostart',
+        'core.windows_startup',
     ],
     hookspath=[],
-    runtime_hooks=[],
+    runtime_hooks=[str(ROOT / 'tools' / 'pyi_rth_windows_startup.py')],
     excludes=[
         # Exclude imageio_ffmpeg; use the project-pinned FFmpeg runtime beside
         # the engine. See core/ffmpeg_tools.py.
         'imageio_ffmpeg',
-        # Qt modules unused on Windows (no Wayland, no QML)
-        # QtDBus is only used by the Wayland screenshot portal path (Linux).
-        'PySide6.QtDBus',
-        'PySide6.QtQuick', 'PySide6.QtQml', 'PySide6.QtWebEngine',
-        'PySide6.QtWebEngineCore', 'PySide6.QtBluetooth', 'PySide6.QtPositioning',
+        # Qt modules unused on Windows. Quick/QML power video and snapshots.
+        'PySide6.QtWebEngine',
+        'PySide6.QtWebEngineQuick', 'PySide6.QtBluetooth',
         'PySide6.QtSensors', 'PySide6.QtLocation', 'PySide6.Qt3D',
         'PySide6.QtPdf', 'PySide6.QtPdfWidgets', 'PySide6.QtNfc',
         # GPL-only Qt modules are outside the reviewed LGPL runtime.
@@ -194,20 +221,34 @@ a = Analysis(
     noarchive=False,
 )
 
-# QtGui hooks collect Virtual Keyboard and its QML/Quick dependencies even
-# when Python modules are excluded. Filter the binary TOCs before COLLECT
-# to keep unused modules out of the bundle.
+# Qt hooks collect optional QML modules. Keep the dynamically linked runtime
+# needed by the application's QtQuick and QtMultimedia QML files.
+import json as _json
+_REVIEWED_QT = _json.loads((ROOT / 'tools' / 'qt_runtime_manifest.json').read_text())
+_APPROVED_QT_DLLS = {f'qt6{module.lower()}.dll'
+                     for module in _REVIEWED_QT['approved_runtime_qt_modules']['windows']}
+
+
 def _keep_reviewed_qt_runtime(entry):
     dest = str(entry[0]).replace('\\', '/').casefold()
     name = dest.rsplit('/', 1)[-1]
-    forbidden_prefixes = ('qt6qml', 'qt6quick', 'qt6virtualkeyboard')
+    if dest.startswith('pyside6/') and '/qml/' in dest:
+        qml_parent = dest.split('/qml/', 1)[1].rsplit('/', 1)[0]
+        if qml_parent not in ('qtqml', 'qtqml/models', 'qtqml/workerscript',
+                              'qtquick', 'qtmultimedia'):
+            return False
     # Qt on supported Windows versions resolves the operating system ICU.
     # Never collect unrelated ICU copies which happen to be on PATH: a newer
     # Poppler/Codex ICU beside Qt6Core makes QtWidgets fail during import.
-    foreign_icu = (name == 'icuuc.dll'
-                   or name.startswith(('icudt', 'icuin')))
+    foreign_icu = (
+        name == 'icuuc.dll'
+        or (name.startswith(('icudt', 'icuin'))
+            and dest != 'pyside6/resources/icudtl.dat')
+    )
     return ('virtualkeyboard' not in dest
-            and not name.startswith(forbidden_prefixes)
+            and '/qml/qtquick3d/' not in dest
+            and '/qml/qtquick/timeline/' not in dest
+            and not (name.startswith('qt6') and name.endswith('.dll') and name not in _APPROVED_QT_DLLS)
             and not foreign_icu)
 
 
@@ -231,6 +272,10 @@ exe = EXE(
     console=False,
     icon=str(ASSETS_DIR / 'fthr_logo.ico'),
     version=str(_VER_FILE),
+    # Keep the packaged process in the same per-monitor-v2 coordinate model
+    # that Qt selects for development launches. Runtime code only queries the
+    # effective context; it does not install a competing DPI-awareness mode.
+    manifest=str(ASSETS_DIR / 'fthr_windows.manifest'),
 )
 
 coll = COLLECT(

@@ -11,6 +11,8 @@ extern "C" {
 
 namespace fthr {
 
+struct ReplayAudioSnapshot;
+
 // Write a clip file to path.
 // video_packets: snapshot from EncodedRingBuffer (H.264 annexb/global-header)
 // audio_pcm:     interleaved float32 samples at audio_sample_rate/audio_channels
@@ -31,7 +33,10 @@ bool save_clip_to_file(
     SharedMemoryLayout*              shm,
     std::string*                     error_message,
     bool                             separate_audio = false,
-    uint32_t                         bitrate_kbps = 16000
+    uint32_t                         bitrate_kbps = 16000,
+    const std::vector<HighlightMarker>& highlights = {},
+    ReplayAudioSnapshot*             audio_snapshot = nullptr,
+    const CaptureTimeline&           capture_timeline = {}
 );
 
 } // namespace fthr

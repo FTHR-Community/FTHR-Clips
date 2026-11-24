@@ -25,10 +25,25 @@ class WindowsMicrophoneEndpoint:
     display_name: str
     device_state: int
     is_default: bool
+    is_default_communications: bool = False
 
     @property
     def is_active(self) -> bool:
         return bool(self.device_state & DEVICE_STATE_ACTIVE)
+
+
+def playback_endpoint_label(endpoint: WindowsMicrophoneEndpoint) -> str:
+    general = getattr(endpoint, 'is_default', False)
+    communications = getattr(endpoint, 'is_default_communications', False)
+    if sys.platform.startswith('linux'):
+        return f'{endpoint.display_name} (system default)' if general else endpoint.display_name
+    if general and communications:
+        return f'{endpoint.display_name} (Windows default for playback and communications)'
+    if communications:
+        return f'{endpoint.display_name} (Windows communications default)'
+    if general:
+        return f'{endpoint.display_name} (Windows playback default)'
+    return endpoint.display_name
 
 
 class MicrophoneDiscoveryError(RuntimeError):
@@ -168,13 +183,17 @@ def _run_native_inventory_process(
     return stdout
 
 
-def parse_microphone_inventory(payload: str) -> list[WindowsMicrophoneEndpoint]:
-    """Parse the engine's versioned JSON inventory without trusting fields."""
+def parse_microphone_inventory(
+    payload: str, *, strict: bool = False,
+) -> list[WindowsMicrophoneEndpoint]:
+    """Parse inventory; strict playback scans reject incomplete/malformed rows."""
     try:
         data = json.loads(payload)
     except (TypeError, json.JSONDecodeError) as exc:
         raise ValueError('native microphone inventory was not valid JSON') from exc
     if not isinstance(data, dict) or data.get('schema_version') != 1:
+        raise ValueError('native microphone inventory has an unsupported schema')
+    if strict and type(data.get('schema_version')) is not int:
         raise ValueError('native microphone inventory has an unsupported schema')
     raw_endpoints = data.get('microphones')
     if not isinstance(raw_endpoints, list):
@@ -184,6 +203,8 @@ def parse_microphone_inventory(payload: str) -> list[WindowsMicrophoneEndpoint]:
     seen_ids: set[str] = set()
     for item in raw_endpoints:
         if not isinstance(item, dict):
+            if strict:
+                raise ValueError('native microphone inventory has an invalid endpoint')
             continue
         endpoint_id = item.get('endpoint_id')
         display_name = item.get('display_name')
@@ -191,13 +212,20 @@ def parse_microphone_inventory(payload: str) -> list[WindowsMicrophoneEndpoint]:
         if (not isinstance(endpoint_id, str) or not endpoint_id
                 or not isinstance(display_name, str) or not display_name
                 or not isinstance(state, int) or endpoint_id in seen_ids):
+            if strict:
+                raise ValueError('native microphone inventory has an invalid or duplicate endpoint')
             continue
+        if strict and (type(state) is not int or any(
+                type(item.get(flag, False)) is not bool
+                for flag in ('is_default', 'is_default_communications'))):
+            raise ValueError('native microphone inventory has invalid endpoint state')
         seen_ids.add(endpoint_id)
         result.append(WindowsMicrophoneEndpoint(
             endpoint_id=endpoint_id,
             display_name=display_name,
             device_state=state,
             is_default=bool(item.get('is_default', False)),
+            is_default_communications=item.get('is_default_communications') is True,
         ))
     return result
 

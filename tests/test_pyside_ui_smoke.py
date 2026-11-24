@@ -73,19 +73,15 @@ def test_main_window_constructs_with_side_effect_boundaries(
     qtbot.addWidget(window)
 
     assert window.centralWidget() is not None
-    assert window.windowTitle().startswith('FTHR Clips')
+    assert window.windowTitle().startswith('FTHRClips')
     assert window.styleSheet()
     assert window.settings_manager.config_file.parent == tmp_path / '.fthr'
     assert window.close_btn is not window.power_btn
-    assert window.power_btn.toolTip() == 'Shut down FTHR Clips and stop capture'
+    assert window.power_btn.toolTip() == 'Shut down FTHRClips and stop capture'
     window._on_close_to_tray_changed(False)
     assert window.power_btn.isHidden()
     window._on_close_to_tray_changed(True)
-    if main.sys.platform == 'win32':
-        assert not window.power_btn.isHidden()
-    else:
-        # Linux does not expose the Windows-only full-shutdown title-bar button.
-        assert window.power_btn.isHidden()
+    assert not window.power_btn.isHidden()
 
     # Exercise the actual title-bar control through the shared cleanup path.
     # Run the deferred callback inline and keep pytest's QApplication alive.
@@ -120,6 +116,9 @@ def test_background_start_defers_main_ui_but_keeps_core_services(
 
     assert window.centralWidget() is None
     assert not hasattr(window, 'clip_grid')
+    assert not window._file_operations_ready
+    assert not window._background_services_started
+    qtbot.waitUntil(lambda: window._file_operations_ready, timeout=3000)
     assert window._background_services_started
 
     # Keep the test Qt application alive while the app-level cleanup runs.

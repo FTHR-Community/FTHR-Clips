@@ -1,4 +1,4 @@
-"""Edge hit-testing for the Linux frameless window resize border."""
+"""Tests for Linux compositor-driven move and resize helpers."""
 from __future__ import annotations
 
 import sys
@@ -6,9 +6,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'FTHR_UI'))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
+from PySide6.QtGui import QGuiApplication, QMouseEvent, QWindow
+from PySide6.QtWidgets import QApplication
 
-from ui.frameless_window_linux import RESIZE_MARGIN, cursor_for_edges, edges_at
+from ui.frameless_window_linux import (
+    FramelessResizeFilter,
+    cursor_for_edges,
+    edges_at,
+    install_resize_filter,
+    start_system_move,
+    RESIZE_MARGIN,
+)
+
+import pytest
 
 
 def test_interior_points_grab_nothing():
@@ -32,28 +43,19 @@ def test_degenerate_window_grabs_nothing():
 def test_cursor_shapes_follow_edges():
     assert cursor_for_edges(Qt.Edge(0)) is None
     assert cursor_for_edges(Qt.Edges(Qt.Edge.LeftEdge)) is Qt.CursorShape.SizeHorCursor
-    assert cursor_for_edges(Qt.Edge.TopEdge | Qt.Edge.RightEdge) is Qt.CursorShape.SizeBDiagCursor
-    assert cursor_for_edges(Qt.Edge.BottomEdge | Qt.Edge.RightEdge) is Qt.CursorShape.SizeFDiagCursor
-
-
-# Behaviour of the filter and the move helper against a real offscreen QWindow.
-# startSystemMove/startSystemResize are called through Python attribute
-# lookup, so a subclass can record the calls and dictate the return value.
-
-import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPointF
-from PySide6.QtGui import QGuiApplication, QMouseEvent, QWindow
-
-from ui.frameless_window_linux import (
-    FramelessResizeFilter, install_resize_filter, start_system_move,
-)
+    assert cursor_for_edges(
+        Qt.Edge.TopEdge | Qt.Edge.RightEdge,
+    ) is Qt.CursorShape.SizeBDiagCursor
+    assert cursor_for_edges(
+        Qt.Edge.BottomEdge | Qt.Edge.RightEdge,
+    ) is Qt.CursorShape.SizeFDiagCursor
 
 
 class _RecordingWindow(QWindow):
     def __init__(self, *, accept: bool = True) -> None:
         super().__init__()
         self.accept = accept
-        self.resize_calls: list = []
+        self.resize_calls: list[Qt.Edge] = []
         self.move_calls = 0
 
     def startSystemResize(self, edges):  # noqa: N802 - Qt naming
@@ -72,21 +74,28 @@ class _RaisingWindow(QWindow):
 
 @pytest.fixture
 def app():
-    return QGuiApplication.instance() or QGuiApplication([])
+    # QApplication is deliberately used here: the same test process also
+    # exercises QWidget-based UI tests, and a long-lived QGuiApplication would
+    # prevent those tests from creating their QApplication.
+    return QApplication.instance() or QApplication([])
 
 
 def _press(window, x, y, button=Qt.MouseButton.LeftButton):
     event = QMouseEvent(
-        QEvent.Type.MouseButtonPress, QPointF(x, y), QPointF(x, y),
-        button, button, Qt.KeyboardModifier.NoModifier)
+        QEvent.Type.MouseButtonPress,
+        QPointF(x, y), QPointF(x, y),
+        button, button, Qt.KeyboardModifier.NoModifier,
+    )
     return QCoreApplication.sendEvent(window, event), event
 
 
 def _hover(window, x, y):
     event = QMouseEvent(
-        QEvent.Type.MouseMove, QPointF(x, y), QPointF(x, y),
+        QEvent.Type.MouseMove,
+        QPointF(x, y), QPointF(x, y),
         Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
-        Qt.KeyboardModifier.NoModifier)
+        Qt.KeyboardModifier.NoModifier,
+    )
     QCoreApplication.sendEvent(window, event)
 
 
@@ -104,11 +113,10 @@ def test_install_is_idempotent_per_window(app):
     second = install_resize_filter(window)
     assert first is second
     assert len(window.findChildren(FramelessResizeFilter)) == 1
-    # A different window gets its own filter.
     assert install_resize_filter(_RecordingWindow()) is not first
 
 
-def test_border_press_starts_resize_and_is_consumed_only_on_success(app):
+def test_border_press_starts_resize_and_consumes_only_success(app):
     window = _RecordingWindow(accept=True)
     window.resize(800, 600)
     install_resize_filter(window)
@@ -121,7 +129,6 @@ def test_border_press_starts_resize_and_is_consumed_only_on_success(app):
     _press(window, 400, 300)
     assert window.resize_calls == []
 
-    # Right button on the border is not a resize.
     _press(window, 2, 300, button=Qt.MouseButton.RightButton)
     assert window.resize_calls == []
 

@@ -270,7 +270,8 @@ bool ExtBackend::Initialize(const CaptureConfig& cfg) {
         Shutdown();
         return false;
     }
-    session_ = ext_image_copy_capture_manager_v1_create_session(mgr_, source_, 0);
+    session_ = ext_image_copy_capture_manager_v1_create_session(mgr_, source_, cfg.capture_cursor
+        ? EXT_IMAGE_COPY_CAPTURE_MANAGER_V1_OPTIONS_PAINT_CURSORS : 0);
     if (!session_) {
         std::cerr << "[ExtBackend] Failed to create capture session\n";
         Shutdown();

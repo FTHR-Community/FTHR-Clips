@@ -1,0 +1,10 @@
+{
+  "id": "fthr.interface-editor",
+  "name": "Interface Studio",
+  "version": "1.3.0",
+  "api_version": 1,
+  "author": "FTHR",
+  "description": "Build named FTHR themes in a separate studio. Arrange controls with independent text and icon layers, gradient and image fills, clip cards, the clip editor, typography and sounds. Requires the updated FTHR application build. Installation preserves the default interface.",
+  "type": "feature",
+  "contributes": {"feature": "feature.zip"}
+}

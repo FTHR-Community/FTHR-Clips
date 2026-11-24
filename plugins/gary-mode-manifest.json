@@ -1,0 +1,10 @@
+{
+  "id": "fthr.gary-mode",
+  "name": "Gary Mode",
+  "version": "1.1.0",
+  "api_version": 1,
+  "author": "FTHR",
+  "type": "feature",
+  "cover": "cover.png",
+  "contributes": {"feature": "feature.zip"}
+}

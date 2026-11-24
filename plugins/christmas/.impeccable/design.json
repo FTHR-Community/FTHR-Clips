@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-15T08:00:00Z",
+  "title": "Design System: Christmas Lodge",
+  "extensions": {
+    "typographyMeta": {
+      "display": {
+        "displayName": "Fraunces",
+        "purpose": "Seasonal display headings; bundled with the plugin under SIL OFL."
+      },
+      "body": {
+        "displayName": "Source Sans 3",
+        "purpose": "Body text and controls; bundled with the plugin under SIL OFL."
+      }
+    },
+    "motion": [
+      {
+        "name": "seasonal-particles",
+        "value": "33ms timer; elapsed-time steps capped at 100ms; max 140 snowflakes or 38 fireflies per surface",
+        "purpose": "Full-surface randomized snow movement or independent firefly fade/lifetime cycles. Defaults on, honoring an explicit off preference; input-transparent."
+      }
+    ]
+  },
+  "components": [],
+  "narrative": {
+    "northStar": "The Snowy Library and Hearth",
+    "overview": "An opt-in seasonal skin for FTHR Clips' native Qt interface. The user chooses Outside (snow and candy canes) or Inside (tree, presents, garland, and firelight) in plugin settings. That single choice applies to every app surface, including cards, editor, settings, pop-ups, and capture notifications. Library artwork appears only in a free corner behind content.",
+    "keyCharacteristics": [
+      "One app-wide Outside or Inside selection",
+      "User-selectable winter or hearth palette across all app surfaces and notifications",
+      "Candy canes outside; tree, presents, and garland inside",
+      "Library-corner scene is suppressed when occupied or too small; full preview in settings",
+      "Separate Gary and decorations toggles, both on by default",
+      "Fraunces display paired with Source Sans 3 body and controls",
+      "Full-surface motion defaults on; explicit off preferences are preserved"
+    ],
+    "rules": [
+      {
+        "name": "The One-Scene Rule",
+        "body": "Outside and Inside are app-wide user choices. Apply the selected palette to library, cards, editor, settings, pop-ups, and capture notifications.",
+        "section": "colors"
+      },
+      {
+        "name": "The Contrast Rule",
+        "body": "Essential labels use the palette's primary text. Muted text remains readable secondary copy, and semantic status colors stay distinct.",
+        "section": "colors"
+      },
+      {
+        "name": "The Free-Corner Rule",
+        "body": "Draw selected-mode artwork only in an unoccupied library corner behind content. Suppress it when occupied or too small; preserve existing layouts and hit targets.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Keep the appearance opt-in and reversible.",
+      "Keep Gary and decorations as separate toggles, both enabled by default.",
+      "Use runtime PNGs; provide editable authored SVG artwork separately for Figma.",
+      "Use bundled licensed fonts and retain their notices.",
+      "Keep particles sparse, input-transparent and bounded; keep ambient audio silent."
+    ],
+    "donts": [
+      "Do not assign Outside and Inside automatically by surface.",
+      "Do not paint seasonal decoration over clip content, controls, or text.",
+      "Do not rearrange the host interface layouts.",
+      "Do not start ambient audio automatically."
+    ]
+  }
+}

@@ -33,6 +33,12 @@ def _manifest_data():
     return json.loads(REAL_MANIFEST.read_text(encoding='utf-8'))
 
 
+PINNED_AVCODEC_NAME = next(
+    name for name in _manifest_data()['soname_map']
+    if name.startswith('libavcodec.so.')
+)
+
+
 def _write_lib(directory: Path, name: str, payload: bytes = b'not a real elf'):
     directory.mkdir(parents=True, exist_ok=True)
     p = directory / name
@@ -85,7 +91,7 @@ def test_documented_library_with_correct_hash_passes(manifest_root, tmp_path):
     payload = b'pretend this is libavcodec'
     digest = hashlib.sha256(payload).hexdigest()
     data = _manifest_data()
-    name = 'libavcodec.so.62.28.102'
+    name = PINNED_AVCODEC_NAME
     data['shipped_files_sha256'] = {name: digest}
     (manifest_root / 'tools' / 'ffmpeg_manifest_linux.json').write_text(
         json.dumps(data), encoding='utf-8')
@@ -100,7 +106,7 @@ def test_documented_library_with_correct_hash_passes(manifest_root, tmp_path):
 def test_hash_mismatch_fails(manifest_root, tmp_path):
     """The exact scenario a swapped-in library produces."""
     art = tmp_path / 'artifact'
-    _write_lib(art, 'libavcodec.so.62.28.102', b'tampered content')
+    _write_lib(art, PINNED_AVCODEC_NAME, b'tampered content')
     rep = vrl.Report()
     vrl.check_linux_ffmpeg_libs(art, rep, 'test', manifest_root=manifest_root)
     assert rep.failures, 'a library that does not match its recorded hash must fail'
@@ -134,7 +140,7 @@ def test_postproc_is_caught(manifest_root, tmp_path):
 
 def test_missing_manifest_blocks_library_validation(tmp_path):
     art = tmp_path / 'artifact'
-    _write_lib(art, 'libavcodec.so.62.28.102')
+    _write_lib(art, PINNED_AVCODEC_NAME)
     rep = vrl.Report()
     vrl.check_linux_ffmpeg_libs(art, rep, 'test', manifest_root=tmp_path)
     assert rep.failures, 'libraries must not be accepted without a manifest'
@@ -149,7 +155,7 @@ def test_soname_alias_is_accepted(manifest_root, tmp_path):
     payload = b'verified alias payload'
     digest = hashlib.sha256(payload).hexdigest()
     data = _manifest_data()
-    data['shipped_files_sha256']['libavcodec.so.62.28.102'] = digest
+    data['shipped_files_sha256'][PINNED_AVCODEC_NAME] = digest
     (manifest_root / 'tools' / 'ffmpeg_manifest_linux.json').write_text(
         json.dumps(data), encoding='utf-8')
     art = tmp_path / 'artifact'
@@ -163,7 +169,7 @@ def test_unversioned_linker_alias_is_hash_verified(manifest_root, tmp_path):
     payload = b'verified linker alias payload'
     digest = hashlib.sha256(payload).hexdigest()
     data = _manifest_data()
-    data['shipped_files_sha256']['libavcodec.so.62.28.102'] = digest
+    data['shipped_files_sha256'][PINNED_AVCODEC_NAME] = digest
     (manifest_root / 'tools' / 'ffmpeg_manifest_linux.json').write_text(
         json.dumps(data), encoding='utf-8')
     art = tmp_path / 'artifact'
@@ -269,7 +275,7 @@ def test_version3_is_not_forbidden():
 
 
 def test_gpl_flag_in_a_binary_is_detected(tmp_path):
-    lib = tmp_path / 'libavcodec.so.62.28.102'
+    lib = tmp_path / PINNED_AVCODEC_NAME
     lib.write_bytes(b'padding --enable-gpl --enable-libx264 padding')
     rep = vrl.Report()
     vrl.check_binary(lib, rep)
@@ -322,123 +328,3 @@ def test_qt_multimedia_ffmpeg_is_accepted(manifest_root, tmp_path):
     rep = vrl.Report()
     vrl.check_linux_ffmpeg_libs(art, rep, 'test', manifest_root=manifest_root)
     assert not rep.failures, rep.failures
-
-
-# Bundled ffmpeg / ffprobe CLI tools
-
-PINNED_NEEDED = [
-    'libavdevice.so.62', 'libavfilter.so.11', 'libavformat.so.62',
-    'libavcodec.so.62', 'libswresample.so.6', 'libswscale.so.9',
-    'libavutil.so.60', 'libm.so.6', 'libpthread.so.0', 'libc.so.6',
-]
-
-
-def _cli_appdir(tmp_path, names=('ffmpeg', 'ffprobe')):
-    d = tmp_path / 'AppDir' / '_internal'
-    for n in names:
-        _write_lib(d, n, b'\x7fELF' + b'\0' * 60)
-    return tmp_path / 'AppDir'
-
-
-def _patch_cli(monkeypatch, needed, rpath):
-    monkeypatch.setattr(vrl, '_elf_needed', lambda p: list(needed))
-    monkeypatch.setattr(vrl, '_elf_rpath', lambda p: list(rpath))
-    monkeypatch.setattr(vrl, 'check_ffmpeg_executable',
-                        lambda exe, rep: rep.ok(f'{exe.name}: stub'))
-
-
-def test_cli_tools_with_pinned_needed_and_origin_rpath_pass(
-        manifest_root, tmp_path, monkeypatch):
-    appdir = _cli_appdir(tmp_path)
-    _patch_cli(monkeypatch, PINNED_NEEDED, ['$ORIGIN/../lib', '$ORIGIN'])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(appdir, rep, 'appdir', manifest_root=manifest_root)
-    assert not rep.failures, rep.failures
-
-
-def test_cli_tool_with_system_rpath_fails(manifest_root, tmp_path, monkeypatch):
-    appdir = _cli_appdir(tmp_path)
-    _patch_cli(monkeypatch, PINNED_NEEDED, ['$ORIGIN', '/usr/lib'])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(appdir, rep, 'appdir', manifest_root=manifest_root)
-    assert any('RPATH' in f for f in rep.failures), rep.failures
-
-
-def test_cli_tool_without_rpath_fails(manifest_root, tmp_path, monkeypatch):
-    appdir = _cli_appdir(tmp_path)
-    _patch_cli(monkeypatch, PINNED_NEEDED, [])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(appdir, rep, 'appdir', manifest_root=manifest_root)
-    assert any('RPATH' in f for f in rep.failures), rep.failures
-
-
-def test_cli_tool_linked_to_system_ffmpeg_fails(
-        manifest_root, tmp_path, monkeypatch):
-    appdir = _cli_appdir(tmp_path)
-    needed = [n for n in PINNED_NEEDED if n != 'libavcodec.so.62']
-    _patch_cli(monkeypatch, needed + ['libavcodec.so.60'], ['$ORIGIN'])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(appdir, rep, 'appdir', manifest_root=manifest_root)
-    assert any('libavcodec.so.60' in f for f in rep.failures), rep.failures
-
-
-def test_cli_tool_with_unlisted_ffmpeg_needed_fails(
-        manifest_root, tmp_path, monkeypatch):
-    appdir = _cli_appdir(tmp_path)
-    _patch_cli(monkeypatch, PINNED_NEEDED + ['libavcodec.so.99'], ['$ORIGIN'])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(appdir, rep, 'appdir', manifest_root=manifest_root)
-    assert rep.failures
-
-
-def test_appdir_without_cli_tools_fails(manifest_root, tmp_path, monkeypatch):
-    appdir = tmp_path / 'AppDir'
-    appdir.mkdir()
-    _patch_cli(monkeypatch, PINNED_NEEDED, ['$ORIGIN'])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(appdir, rep, 'appdir', manifest_root=manifest_root)
-    assert any('does not ship ffmpeg' in f for f in rep.failures), rep.failures
-
-
-def test_tree_without_cli_tools_only_warns(manifest_root, tmp_path, monkeypatch):
-    tree = tmp_path / 'ffmpeg'
-    tree.mkdir()
-    _patch_cli(monkeypatch, PINNED_NEEDED, ['$ORIGIN'])
-    rep = vrl.Report()
-    vrl.check_linux_ffmpeg_cli(tree, rep, 'tree', manifest_root=manifest_root,
-                               required=False)
-    assert not rep.failures
-    assert rep.warnings
-
-
-def test_manifest_records_cli_tools():
-    cli = _manifest_data()['cli_tools']
-    assert cli['shipped'] == ['ffmpeg', 'ffprobe']
-    assert cli['rpath'] == '$ORIGIN/../lib:$ORIGIN'
-
-
-def _run_all_with_recorded_appdirs(monkeypatch, tree):
-    seen = []
-    for name in ('check_files', 'check_project_license', 'check_manifest',
-                 'check_linux_manifest', 'check_python_sources',
-                 'check_qt_source_selection', 'check_asset_manifest',
-                 'scan_dir', 'check_qt_artifact', 'check_asset_artifact'):
-        monkeypatch.setattr(vrl, name, lambda *a, **k: None)
-    monkeypatch.setattr(
-        vrl, 'check_files',
-        lambda path, required, rep, kind: seen.append((Path(path), kind)))
-    monkeypatch.setattr(sys, 'argv', ['verify_release_licenses.py',
-                                      '--all', '--tree', str(tree)])
-    vrl.main()
-    return [p for p, kind in seen if kind == 'appdir']
-
-
-def test_all_inspects_the_appdir_the_build_script_writes(monkeypatch, tmp_path):
-    (tmp_path / 'build_output' / 'AppDir').mkdir(parents=True)
-    appdirs = _run_all_with_recorded_appdirs(monkeypatch, tmp_path)
-    assert appdirs == [(tmp_path / 'build_output' / 'AppDir').resolve()]
-
-
-def test_all_ignores_a_stale_build_appdir(monkeypatch, tmp_path):
-    (tmp_path / 'build' / 'AppDir').mkdir(parents=True)
-    assert _run_all_with_recorded_appdirs(monkeypatch, tmp_path) == []

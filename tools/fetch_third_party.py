@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fetch manifest-pinned FFmpeg and the Microsoft VC++ redistributable.
+"""Fetch manifest-pinned third-party build inputs.
 
 --ffmpeg installs the Windows runtime; --ffmpeg-linux installs matching Linux
-headers and libraries; --vcredist fetches the Windows prerequisite. --all
-selects this platform's inputs. Verify FFmpeg files against manifest hashes
-and reject mismatches before packaging.
+headers and libraries; --appimagetool-linux installs the pinned AppImage
+packaging tool and type-2 runtime; --vcredist fetches the Windows prerequisite.
+--all selects this platform's inputs. Verify files against manifest hashes and
+reject mismatches before packaging.
 """
 
 from __future__ import annotations
@@ -15,9 +16,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
-import stat
 import tarfile
 import tempfile
 import urllib.error
@@ -85,7 +86,13 @@ def _verify_download(path: Path, asset: dict[str, object]) -> None:
 def _verified_appimage_asset(
     asset: dict[str, object], target: Path, *, force: bool = False
 ) -> None:
-    """Install one manifest-pinned AppImage asset with atomic replacement."""
+    """Install one manifest-pinned AppImage asset with an atomic replacement.
+
+    A valid existing cache is reused. Downloads land beside the final target,
+    are checked before installation, and are atomically renamed only after
+    both the declared size and digest pass. A failed download therefore cannot
+    replace a previously valid cache with partial or untrusted bytes.
+    """
     if target.is_file():
         try:
             _verify_download(target, asset)
@@ -135,7 +142,7 @@ def fetch_appimage_tools(force: bool) -> int:
         sha256 = asset.get('sha256')
         if not isinstance(filename, str) or not filename:
             raise RuntimeError(f'AppImage tool manifest has invalid {key} filename')
-        if Path(filename).name != filename:
+        if not filename or Path(filename).name != filename:
             raise RuntimeError(f'invalid AppImage asset filename: {filename!r}')
         if not isinstance(url, str) or not url.startswith('https://'):
             raise RuntimeError(f'AppImage tool manifest has invalid {key} URL')
@@ -243,36 +250,43 @@ def _verify_vcredist(path: Path) -> dict[str, str]:
 
 
 def _ensure_linux_ffmpeg_tool_rpaths(bin_dir: Path) -> None:
-    """Make bundled FFmpeg CLI tools find their libraries in both layouts.
+    """Repair the bundled CLI tools' loader path without touching libraries.
 
-    The RPATH is ``$ORIGIN/../lib:$ORIGIN``. In the fetched dev tree the tools
-    sit in ``bin/`` and resolve ``../lib``; in the PyInstaller bundle the tools
-    and libraries share ``_internal/`` and resolve ``$ORIGIN``. No system path
-    is ever listed, so a trimmed bundle fails to load instead of using the
-    distribution FFmpeg.
-
-    BtbN's Linux archive currently embeds the linker flag ``-Wl:../lib`` as
-    DT_RPATH. That is a literal, invalid loader path rather than a path
-    relative to the executable. Patch only the two CLI entry points; library
-    bytes remain covered by the manifest hashes.
+    The pinned BtbN archive currently carries ``-Wl:../lib`` as a literal
+    DT_RPATH.  That is not relative to the executable, so direct invocations
+    of ``ffmpeg``/``ffprobe`` fail unless the caller happens to set
+    ``LD_LIBRARY_PATH``.  Only the two executable entry points are patched;
+    manifest-verified library bytes are never rewritten here.
     """
     patchelf = shutil.which('patchelf')
-    if patchelf is None:
+    if not patchelf:
         raise RuntimeError(
-            'patchelf is required to repair the bundled Linux FFmpeg CLI RPATH; '
-            'install it before fetching FFmpeg')
+            'patchelf is required to repair the bundled Linux FFmpeg CLI '
+            'RPATH; install patchelf before fetching FFmpeg')
 
     for name in ('ffmpeg', 'ffprobe'):
         tool = bin_dir / name
         if not tool.is_file():
-            raise RuntimeError(f'Linux FFmpeg archive is missing bin/{name}')
-        subprocess.run(
-            [patchelf, '--force-rpath', '--set-rpath',
-             '$ORIGIN/../lib:$ORIGIN', str(tool)],
-            check=True,
-            capture_output=True,
-            text=True,
-        )
+            raise RuntimeError(
+                f'Linux FFmpeg archive is missing bin/{name}; refusing to '
+                'install an incomplete runtime')
+        try:
+            subprocess.run(
+                [patchelf, '--force-rpath', '--set-rpath',
+                 '$ORIGIN/../lib', str(tool)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as exc:
+            detail = ''
+            if isinstance(exc, subprocess.CalledProcessError):
+                detail = (exc.stderr or exc.stdout or '').strip()
+                if detail:
+                    detail = f': {detail}'
+            raise RuntimeError(
+                f'patchelf failed while repairing Linux FFmpeg {name} RPATH'
+                f'{detail}') from exc
 
 
 def _ensure_linux_ffmpeg_aliases(
@@ -456,6 +470,11 @@ def fetch_ffmpeg_linux(force: bool) -> int:
             return 1
         print(f'  all {len(expected)} libraries verified against the manifest')
 
+        # Patch the temporary extraction before replacing an existing runtime.
+        # A missing or broken patchelf must leave the previously installed tree
+        # untouched rather than creating a half-repaired runtime.
+        _ensure_linux_ffmpeg_tool_rpaths(staged / 'bin')
+
         if FFMPEG_LINUX_DIR.exists():
             shutil.rmtree(FFMPEG_LINUX_DIR)
         FFMPEG_LINUX_DIR.mkdir(parents=True)
@@ -468,7 +487,6 @@ def fetch_ffmpeg_linux(force: bool) -> int:
                 shutil.copy2(staged / lic, FFMPEG_LINUX_DIR / 'LICENSE.txt')
                 break
 
-        _ensure_linux_ffmpeg_tool_rpaths(FFMPEG_LINUX_DIR / 'bin')
         _ensure_linux_ffmpeg_aliases(lib_dir, manifest['soname_map'])
 
     print(f'LGPL FFmpeg installed into {FFMPEG_LINUX_DIR.relative_to(ROOT)}')
@@ -535,7 +553,12 @@ def main() -> int:
     if args.ffmpeg or (args.all and on_windows):
         rc |= fetch_ffmpeg(args.force)
     if args.ffmpeg_linux or (args.all and not on_windows):
-        rc |= fetch_ffmpeg_linux(args.force)
+        try:
+            rc |= fetch_ffmpeg_linux(args.force)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(f'ERROR: Linux FFmpeg preparation failed: {exc}',
+                  file=sys.stderr)
+            rc |= 1
     if args.appimagetool_linux or (args.all and not on_windows):
         try:
             rc |= fetch_appimage_tools(args.force)

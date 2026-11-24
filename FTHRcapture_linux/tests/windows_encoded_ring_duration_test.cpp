@@ -3,6 +3,8 @@
 #include <cassert>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 
 namespace {
 
@@ -47,6 +49,15 @@ void TestExactAudit042Regression() {
         == 5.0);
     assert(snapshot.packets.front().pts < snapshot.presentation_start_pts);
     assert(snapshot.media_end_qpc_s <= snapshot.presentation_end_qpc_s);
+
+    const auto anchored = ring.TakeSnapshotByTime(5, 2320, nullptr, true);
+    // A request submitted later still selects QPC [1420, 2320]. Decoder
+    // pre-roll stays hidden and the first presented frame follows QPC 1420.
+    assert(anchored.full_history);
+    assert(anchored.packets.front().pts == 140);
+    assert(anchored.presentation_start_pts == 236);
+    assert(anchored.presentation_start_qpc_s >= 1420.0 / qpc_frequency);
+    assert(anchored.packets.back().wall_qpc == 2317);
 }
 
 void TestInsufficientHistoryAndRecoveryReset() {
@@ -73,10 +84,68 @@ void TestInsufficientHistoryAndRecoveryReset() {
     assert(recovered.packets.front().wall_qpc >= 100 * qpc_frequency);
 }
 
+void TestPublishedGenerationAndMarkerPosition() {
+    constexpr uint32_t fps = 30;
+    constexpr int64_t qpc_frequency = 300;
+    constexpr uint8_t byte = 0x01;
+    const std::string marker_id = "00000000-0000-4000-8000-000000000001";
+    fthr::EncodedRingBuffer ring(32, fps, qpc_frequency);
+    fthr::EncodedVideoConfig config;
+    config.width = 1920;
+    config.height = 1080;
+    config.frame_rate = {30, 1};
+    config.time_base = {1, 30};
+    assert(ring.SetVideoConfig(config));
+    fthr::PublishedVideoPoint published;
+    assert(ring.Push(&byte, 1, 0, true, 100, &published));
+    assert(published.pts == 0 && published.generation == ring.GetGeneration());
+    assert(ring.Push(&byte, 1, 30, true, 400));
+    fthr::CapturedHighlightMark captured;
+    assert(ring.MarkHighlight(marker_id, 400, &captured));
+    const auto snapshot = ring.TakeSnapshotByTime(5, 400);
+    assert(snapshot.highlights.size() == 1);
+    assert(snapshot.highlights.front().position_100ns == 10'000'000);
+
+    ring.Clear();
+    assert(ring.GetCount() == 0);
+    assert(ring.Push(&byte, 1, 1, true, 500));
+    assert(ring.TakeSnapshotByTime(1, 500).highlights.empty());
+}
+
+void TestRetainedMarkerWindowPrunesAndRejectsInvalidIds() {
+    constexpr uint32_t fps = 30;
+    constexpr int64_t qpc_frequency = 300;
+    constexpr uint8_t byte = 0x01;
+    fthr::EncodedRingBuffer ring(8, fps, qpc_frequency);
+    fthr::EncodedVideoConfig config;
+    config.width = 1920;
+    config.height = 1080;
+    config.frame_rate = {30, 1};
+    config.time_base = {1, 30};
+    assert(ring.SetVideoConfig(config));
+    auto marker_id = [](uint32_t index) {
+        char value[64]{};
+        std::snprintf(
+            value, sizeof(value), "00000000-0000-4000-8000-%012x", index);
+        return std::string(value);
+    };
+    for (uint32_t frame = 0; frame < 4096; ++frame) {
+        const int64_t wall = (static_cast<int64_t>(frame) + 1) * 10;
+        assert(ring.Push(&byte, 1, frame, true, wall));
+        assert(ring.MarkHighlight(marker_id(frame), wall));
+    }
+    const int64_t final_wall = 4097 * 10;
+    assert(ring.Push(&byte, 1, 4096, true, final_wall));
+    assert(ring.MarkHighlight(marker_id(4096), final_wall));
+    assert(!ring.MarkHighlight("not-a-uuid", final_wall));
+}
+
 } // namespace
 
 int main() {
     TestExactAudit042Regression();
     TestInsufficientHistoryAndRecoveryReset();
+    TestPublishedGenerationAndMarkerPosition();
+    TestRetainedMarkerWindowPrunesAndRejectsInvalidIds();
     return 0;
 }

@@ -1,47 +1,12 @@
-import json
-import subprocess
 import threading
 from PySide6.QtCore import QObject, QTimer, Signal
-from core.compositor import detect_compositor
-from core import linux_tools
 
 
 def _get_active_window_title() -> str | None:
-    """Return the active window title, or None if unavailable.
-
-    - Hyprland: hyprctl activewindow -j
-    - All others: xdotool getactivewindow + getwindowname (covers XWayland games)
-    Returns None if the tool is unavailable or call fails.
-    """
-    comp = detect_compositor()
-
-    if comp == 'hyprland':
-        try:
-            r = subprocess.run(
-                [linux_tools.require('hyprctl'), 'activewindow', '-j'],
-                capture_output=True, timeout=1,
-            )
-            data = json.loads(r.stdout.decode(errors='replace'))
-            return data.get('title', '') or data.get('class', '') or None
-        except Exception:
-            return None
-
-    if not linux_tools.available('xdotool'):
-        return None
-
-    try:
-        r = subprocess.run([linux_tools.require('xdotool'), 'getactivewindow'],
-                           capture_output=True, timeout=1)
-        if r.returncode != 0:
-            return None
-        wid = r.stdout.decode().strip()
-        r2 = subprocess.run([linux_tools.require('xdotool'), 'getwindowname', wid],
-                            capture_output=True, timeout=1)
-        if r2.returncode != 0:
-            return None
-        return r2.stdout.decode().strip() or None
-    except Exception:
-        return None
+    """Read the foreground window title through the native Windows detector."""
+    from core.game_detector import get_foreground_window
+    window = get_foreground_window()
+    return window.title if window else None
 
 
 class FocusMonitor(QObject):
@@ -54,41 +19,56 @@ class FocusMonitor(QObject):
         self._target  = target_name
         self._focused = True
         self._poll_running = False
+        self._generation = 0
         self._timer   = QTimer(self)
         self._timer.setInterval(2000)
-        # The title lookup shells out to xdotool/hyprctl (blocking, up to 2s
-        # worst case) — run it off the Qt main thread.
+        # Keep foreground-window lookup off the Qt main thread.
         self._timer.timeout.connect(self._start_poll)
         self._title_polled.connect(self._apply_title)
 
     def _start_poll(self):
-        if not self._target or self._poll_running:
+        if not self._timer.isActive() or not self._target or self._poll_running:
             return
         self._poll_running = True
+        generation = self._generation
 
         def _work():
             try:
                 title = _get_active_window_title()
             except Exception:
                 title = None
-            self._title_polled.emit(title)
+            try:
+                self._title_polled.emit((generation, title))
+            except RuntimeError:
+                # The owning QObject can be deleted while a lookup finishes.
+                pass
 
         threading.Thread(target=_work, daemon=True,
                          name='fthr-focus-poll').start()
 
-    def _apply_title(self, title):
+    def _apply_title(self, result):
+        generation, title = result
         self._poll_running = False
-        self._evaluate(title)
+        if not self._timer.isActive():
+            return
+        if generation == self._generation:
+            self._evaluate(title)
+        else:
+            self._start_poll()
 
     def set_target(self, name: str):
+        if name != self._target:
+            self._generation += 1
         self._target  = name
         self._focused = True
 
     def start(self):
+        self._generation += 1
         self._focused = True
         self._timer.start()
 
     def stop(self):
+        self._generation += 1
         self._timer.stop()
 
     def _title_matches(self, title: str) -> bool:

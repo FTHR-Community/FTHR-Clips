@@ -336,11 +336,18 @@ void PortalBackend::OnCoreError(uint32_t id, int seq, int res, const char* messa
 
 bool PortalBackend::OpenPortalSession(const CaptureConfig& cfg) {
     session_ = std::make_unique<PortalScreenCastSession>(dbus_);
-    restore_token_path_ = PortalRestoreTokenPath(std::getenv("HOME"));
-    PortalScreenCastOptions options = LoadPortalScreenCastOptions(restore_token_path_);
+    PortalScreenCastOptions options;
+    options.cursor_mode = cfg.capture_cursor ? 2u : 1u; // EMBEDDED / HIDDEN
+    options.window_only = cfg.portal_window;
+    if (cfg.portal_window) {
+        options.persist_mode = 0;
+    } else {
+        restore_token_path_ = PortalRestoreTokenPath(std::getenv("HOME"));
+        options.restore_token = LoadPortalRestoreToken(restore_token_path_);
+    }
     if (!options.restore_token.empty())
         std::cerr << "[PortalBackend] Presenting saved restore token" << std::endl;
-    if (!cfg.target_output.empty()) {
+    if (!cfg.portal_window && !cfg.target_output.empty()) {
         std::cerr << "[PortalBackend] The portal dialog chooses the screen; "
                   << "the configured output '" << cfg.target_output
                   << "' cannot be preselected" << std::endl;
@@ -379,7 +386,7 @@ bool PortalBackend::OpenPortalSession(const CaptureConfig& cfg) {
 
     // The token that came back supersedes the one we presented; an empty one
     // means the backend does not persist and the file must not linger.
-    if (session_->RestoreToken() != options.restore_token &&
+    if (!cfg.portal_window && session_->RestoreToken() != options.restore_token &&
             !SavePortalRestoreToken(restore_token_path_, session_->RestoreToken())) {
         std::cerr << "[PortalBackend] Could not persist the restore token at "
                   << restore_token_path_ << std::endl;
@@ -496,8 +503,8 @@ bool PortalBackend::Initialize(const CaptureConfig& cfg) {
         [this, &cfg](int fd) {
             return ConnectStream(fd, session_->Streams().front().node_id, cfg.fps);
         },
-        [this] {
-            return !restore_token_path_.empty() &&
+        [this, &cfg] {
+            return !cfg.portal_window && !restore_token_path_.empty() &&
                 !LoadPortalRestoreToken(restore_token_path_).empty();
         },
         [this] {

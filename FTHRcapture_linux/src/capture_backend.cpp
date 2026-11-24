@@ -79,6 +79,17 @@ std::unique_ptr<ICaptureBackend> CreateBestBackend(
     const auto cancelled = [running] { return running && !running->load(); };
     if (cancelled()) return nullptr;
 
+    if (cfg.portal_window) {
+        BackendFailure detail;
+        auto backend = CreateBackend(BackendType::PortalScreenCast, cfg, running, &detail, true);
+        if (!backend && !cancelled()) {
+            Fail(failure, "Window capture requires a window-capable desktop portal: " + detail.reason,
+                 detail.kind);
+            if (failure) failure->retry_pointless = true;
+        }
+        return backend;
+    }
+
     const bool has_wayland = std::getenv("WAYLAND_DISPLAY") != nullptr;
 
     // A forced backend is a diagnostic aid: it never falls back, so a failure

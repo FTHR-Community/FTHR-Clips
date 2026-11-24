@@ -1,0 +1,19 @@
+RNNoise standard model provenance
+
+Source repository: https://github.com/richardpl/arnndn-models
+Pinned commit: 0fda24c46d78f0207d820bb970fbe85c1971b39c
+Source file: std.rnnn
+Download: https://raw.githubusercontent.com/richardpl/arnndn-models/0fda24c46d78f0207d820bb970fbe85c1971b39c/std.rnnn
+Bytes: 302903
+SHA-256: 6b8943dc4a9b6b24425873992a44f29c0577503276456af46a8854774faeb294
+Header: rnnoise-nu model file version 1
+
+The upstream README identifies std.rnnn as the model originally bundled
+with Xiph RNNoise. It distinguishes it from the Gregor Richards models.
+README: https://github.com/richardpl/arnndn-models/blob/0fda24c46d78f0207d820bb970fbe85c1971b39c/README.md
+
+The accompanying LICENSE-RNNoise.txt is Xiph RNNoise's BSD 3-clause COPYING,
+retrieved verbatim from pinned Xiph revision:
+https://raw.githubusercontent.com/xiph/rnnoise/7f449bf8bd3b933891d12c30112268c4090e4d59/COPYING
+The model data was downloaded without conversion. The build tool verifies
+its SHA-256 and never downloads or runs upstream code.

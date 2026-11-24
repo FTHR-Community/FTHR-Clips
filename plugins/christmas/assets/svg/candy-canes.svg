@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="280" viewBox="0 0 240 280">
+  <title>Snow garden candy canes</title>
+  <desc>Original editable vector artwork for Christmas Lodge. Each cane and its stripes are separate paths.</desc>
+  <g id="snow">
+    <ellipse cx="120" cy="255" rx="112" ry="16" fill="#DDEFF5"/>
+    <ellipse cx="100" cy="251" rx="84" ry="9" fill="#F8FCFF"/>
+  </g>
+  <g id="tall-cane" transform="rotate(-12 87 248)" fill="none" stroke-linecap="round">
+    <path d="M87 245V65C87 18 157 18 157 65V82" stroke="#A83643" stroke-width="29"/>
+    <path d="M87 245V65C87 18 157 18 157 65V82" stroke="#FFF6E9" stroke-width="23"/>
+    <path d="M87 245V65C87 18 157 18 157 65V82" stroke="#CB4553" stroke-width="23" stroke-dasharray="16 21" stroke-dashoffset="6" stroke-linecap="butt"/>
+  </g>
+  <g id="small-cane" transform="translate(140 90) rotate(16)" fill="none" stroke-linecap="round">
+    <path d="M22 160V35C22 -2 74 -2 74 35V47" stroke="#A83643" stroke-width="23"/>
+    <path d="M22 160V35C22 -2 74 -2 74 35V47" stroke="#FFF6E9" stroke-width="18"/>
+    <path d="M22 160V35C22 -2 74 -2 74 35V47" stroke="#CB4553" stroke-width="18" stroke-dasharray="13 17" stroke-dashoffset="4" stroke-linecap="butt"/>
+  </g>
+  <g id="bow" fill="#A83643" stroke="#E37C80" stroke-width="2">
+    <path d="M121 172C81 140 76 186 121 180Z"/>
+    <path d="M124 172C162 140 170 186 124 180Z"/>
+    <path d="M119 180L106 209L119 204L126 210L128 181Z"/>
+    <circle cx="122" cy="176" r="7"/>
+  </g>
+</svg>

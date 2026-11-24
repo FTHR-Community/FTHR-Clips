@@ -1,0 +1,10 @@
+{
+  "id": "fthr.stream-deck",
+  "name": "Stream Deck Bridge",
+  "version": "1.0.0",
+  "api_version": 1,
+  "author": "FTHR",
+  "description": "Authenticated local connection for the FTHR Stream Deck companion. Save clips, mark highlights, toggle recording and take screenshots using normal FTHR safeguards. No live microphone mute support. Only one running bridge per user.",
+  "type": "feature",
+  "contributes": {"feature": "feature.zip"}
+}

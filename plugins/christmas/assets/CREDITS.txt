@@ -1,0 +1,33 @@
+Christmas Lodge asset provenance (verified 2026-11-15)
+
+Original editable Christmas Lodge vector artwork authored for this plugin:
+assets/svg/candy-canes.svg, assets/svg/christmas-tree.svg, and
+assets/svg/garland.svg. These are included as editable source in
+examples/plugins/christmas-editable-artwork.zip for Figma workflows. Runtime
+display uses separate 2x Qt-rendered PNGs in assets/; the host does not load
+SVG artwork.
+
+Christmas Gary artwork: Group 18.png supplied by the user and copied
+unmodified to assets/christmas-gary.png. No license or public-domain status
+is asserted here; retain the supplied work unchanged.
+
+Fraunces, The Fraunces Project Authors: SIL Open Font License 1.1.
+https://github.com/google/fonts/tree/main/ofl/fraunces
+Unmodified variable font; license included as fraunces-OFL.txt.
+
+Source Sans 3, The Source Sans Project Authors: SIL Open Font License 1.1.
+https://github.com/google/fonts/tree/main/ofl/sourcesans3
+Unmodified variable font; license included as sourcesans3-OFL.txt.
+
+Jolly sounds supplied and identified as self-made by the user:
+startup-jolly.wav from startup_jolly.m4a
+notification-jolly.wav from other_notification_jolly.m4a
+capture-failed-jolly.wav from Capture_failed_jolly.m4a
+clip-captured-jolly.wav from Clip_Captured_jolly.m4a
+Converted to 44.1 kHz 16-bit PCM WAV, original channels and full duration,
+with 1 dB attenuation for headroom. No CC0 claim is made for these recordings.
+Original M4A attachments are retained unchanged outside the plugin.
+
+Fonts are free for commercial use and redistribution under their included
+SIL Open Font License notices. The previous third-party bells and fireplace
+recording are no longer included in the installable package.

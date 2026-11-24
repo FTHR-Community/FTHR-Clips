@@ -1,4 +1,6 @@
 #include "capture_engine.h"
+#include "audio_devices.h"
+#include "capture_config_limits.h"
 #include "shared_memory.h"
 #include <algorithm>
 #include <chrono>
@@ -6,13 +8,19 @@
 #include <cstdlib>
 #include <cstring>
 #include <csignal>
-#include <sys/prctl.h>
 #include <unistd.h>
+#include <sys/prctl.h>
 
 // Signal handling for clean shutdown
 
-static volatile bool g_quit = false;
+static volatile sig_atomic_t g_quit = false;
 static void on_signal(int) { g_quit = true; }
+
+static void publish_manual_result(fthr::SharedMemoryLayout* layout, fthr::ResponseType response,
+                                  const std::string& detail) {
+    fthr::set_engine_string(layout, detail);
+    layout->engine_response = static_cast<uint32_t>(response);
+}
 
 // Argv parsing helpers
 
@@ -27,15 +35,57 @@ int main(int argc, char* argv[]) {
     // Keep positional arguments aligned with the UI and Windows engine.
     // See docs/engine-startup.md for platform differences and reserved slots.
 
+    if (argc == 2 && std::strcmp(argv[1], "--list-playback-devices") == 0) {
+        std::vector<fthr::AudioEndpoint> endpoints;
+        std::string error;
+        const bool ok = fthr::EnumeratePlaybackSinks(&endpoints, &error);
+        std::cout << (ok ? fthr::FormatEndpointListJson(endpoints)
+                         : fthr::FormatEndpointListError(error)) << std::endl;
+        return ok ? 0 : 1;
+    }
+    const pid_t launcher = getppid();
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && getppid() != launcher) return 0;
+
     fthr::CaptureConfig cfg{};
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--capture-cursor") != 0) continue;
+        if (i + 1 >= argc || (std::strcmp(argv[i + 1], "0") != 0
+                            && std::strcmp(argv[i + 1], "1") != 0)) {
+            std::cerr << "FTHR_STARTUP_ERROR: --capture-cursor requires 0 or 1"
+                      << std::endl;
+            return 1;
+        }
+        cfg.capture_cursor = std::strcmp(argv[i + 1], "1") == 0;
+        // Remove named cursor arguments before the replay parser consumes its
+        // named tail and the legacy positional arguments are interpreted.
+        for (int j = i; j + 2 < argc; ++j) argv[j] = argv[j + 2];
+        argc -= 2;
+        argv[argc] = nullptr;
+        --i;
+    }
+    std::string replay_storage_error;
+    if (!fthr::ParseReplayStorageArgs(argc, argv, cfg.replay_storage, replay_storage_error)) {
+        std::cerr << "FTHR_STARTUP_ERROR: " << replay_storage_error << std::endl;
+        return 1;
+    }
     cfg.fps            = (argc > 1) ? arg_u32(argv, 1, 60)     : 60;
     cfg.buffer_seconds = (argc > 2) ? arg_u32(argv, 2, 30)     : 30;
     cfg.target_width   = (argc > 3) ? arg_u32(argv, 3, 0)      : 0;
     cfg.target_height  = (argc > 4) ? arg_u32(argv, 4, 0)      : 0;
     cfg.bitrate_kbps   = (argc > 5) ? arg_u32(argv, 5, 16000)  : 16000;
-    // argv[6] = max_buffer_mb — ignored
-    // argv[7] = capture_mode  — ignored (always desktop)
-    // argv[8] = target_hwnd   — ignored
+    // argv[6] = legacy reserved budget slot (ignored unless a mode is selected).
+    if (cfg.replay_storage.mode != fthr::ReplayStorageMode::Legacy && argc > 6)
+        cfg.max_buffer_mb = std::clamp(arg_u32(argv, 6, 2048), 64u, 16384u);
+    if (argc > 7 && std::strcmp(argv[7], "0") != 0) {
+        if (std::strcmp(argv[7], "1") != 0 ||
+                (argc > 8 && std::strcmp(argv[8], "0") != 0)) {
+            std::cerr << "FTHR_STARTUP_ERROR: Window capture requires selection in the desktop portal." << std::endl;
+            return 1;
+        }
+        cfg.portal_window = true;
+    }
     cfg.scaling_mode   = (argc > 9) ? arg_u32(argv, 9, 0)      : 0;
     cfg.target_output  = (argc > 10 && argv[10] && argv[10][0]) ? argv[10] : "";
     cfg.codec_pref = static_cast<fthr::CodecPref>(
@@ -46,17 +96,19 @@ int main(int argc, char* argv[]) {
     cfg.multiband_enabled = false;
     cfg.separate_audio_enabled = (argc > 23) && (arg_u32(argv, 23, 0) != 0);
     cfg.audio_enabled = !((argc > 14) && (arg_u32(argv, 14, 1) == 0));
+    cfg.playback_sink = argc > 24 && argv[24] ? argv[24] : "";
     cfg.encoder_pref = static_cast<fthr::EncoderPref>(
         (argc > 17) ? std::min<uint32_t>(arg_u32(argv, 17, 0), 4) : 0);
 
     if (cfg.fps            < 1)     cfg.fps            = 1;
     if (cfg.fps            > 360)   cfg.fps            = 360;
     if (cfg.buffer_seconds < 1)     cfg.buffer_seconds = 1;
-    if (cfg.buffer_seconds > 300)   cfg.buffer_seconds = 300;
-    if (cfg.bitrate_kbps   < 500)   cfg.bitrate_kbps   = 500;
-    if (cfg.bitrate_kbps   > 60000) cfg.bitrate_kbps   = 60000;
+    if (cfg.buffer_seconds > 900)   cfg.buffer_seconds = 900;
+    cfg.bitrate_kbps = std::clamp(cfg.bitrate_kbps, fthr::capture_config_limits::kMinBitrateKbps,
+                                  fthr::capture_config_limits::kMaxBitrateKbps);
 
     std::cout << "[FTHR] Linux capture engine starting" << std::endl;
+    std::cout << "[FTHR] Capture cursor: " << (cfg.capture_cursor ? "on" : "off") << std::endl;
     std::cout << "[FTHR] fps=" << cfg.fps
               << " buffer=" << cfg.buffer_seconds << "s"
               << " enc=" << cfg.target_width << "x" << cfg.target_height
@@ -90,7 +142,9 @@ int main(int argc, char* argv[]) {
     memset(layout->active_audio_mappings, 0, sizeof(layout->active_audio_mappings));
     layout->cfg_codec_pref = static_cast<uint32_t>(cfg.codec_pref);
     layout->cfg_preset     = static_cast<uint32_t>(cfg.preset);
-    layout->capture_health_flags = engine.GetCaptureHealthFlags();
+    layout->capture_health_flags = engine.GetCaptureHealthFlags()
+        | fthr::CAPTURE_HEALTH_HIGHLIGHTS | fthr::CAPTURE_HEALTH_CLIP_BOUNDARY
+        | fthr::CAPTURE_HEALTH_MANUAL_RECORDING;
     layout->capture_generation = engine.GetCaptureGeneration();
     layout->content_sample_sequence = 0;
     layout->content_suspicious_streak = 0;
@@ -99,36 +153,44 @@ int main(int argc, char* argv[]) {
 
     std::cout << "[FTHR] Ready. Waiting for commands..." << std::endl;
 
-    // Signal handlers for clean exit
-    signal(SIGINT,  on_signal);
-    signal(SIGTERM, on_signal);
-
-    // The UI normally sends SHUTDOWN and reaps the process. If the UI dies
-    // without doing so (SIGKILL, a crash, a terminal closing), the engine
-    // must not outlive it: an orphan keeps capturing, keeps the shared-memory
-    // name, and the next UI connects to the wrong engine. Ask the kernel for
-    // SIGTERM when the parent exits; if it already has, leave now.
-    const pid_t launcher = getppid();
-    if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && getppid() != launcher)
-        g_quit = true;
-
     // After a terminal capture failure the process lingers briefly so the
-    // UI's 500 ms status poll can observe BACKEND_FAILED and its reason
-    // before the exit path reports a stopped engine instead.
+    // UI's status poll can observe BACKEND_FAILED and its reason before the
+    // exit path reports a stopped engine instead.
     constexpr auto kFailurePublishGrace = std::chrono::milliseconds(2000);
     std::chrono::steady_clock::time_point capture_stopped_at{};
     bool failure_reason_published = false;
     std::string published_recovery_reason;
+    bool manual_reply = false;
 
     // Command poll loop — same 20ms cadence as Windows version
     while (!g_quit) {
         auto cmd = static_cast<fthr::CommandType>(layout->ui_command);
 
-        if (cmd != fthr::CommandType::NONE) {
+        const auto pending = static_cast<fthr::ResponseType>(layout->engine_response);
+        const bool owned_reply = pending == fthr::ResponseType::CLIP_SAVED
+            || pending == fthr::ResponseType::ERROR_OCCURRED
+            || (manual_reply && (pending == fthr::ResponseType::RECORDING_STARTED
+                || pending == fthr::ResponseType::RECORDING_STOPPED))
+            || pending == fthr::ResponseType::MANUAL_RECORDING_ERROR;
+        if (cmd != fthr::CommandType::NONE && (!owned_reply
+                || cmd == fthr::CommandType::MARK_HIGHLIGHT || cmd == fthr::CommandType::SHUTDOWN)) {
+            // Copy payload before clearing the command slot. The UI may reuse
+            // ui_string immediately after seeing NONE.
+            char cmd_string[1024] = {};
+            std::strncpy(cmd_string, layout->ui_string, sizeof(cmd_string) - 1);
+            uint32_t cmd_param1 = layout->ui_param1;
+            const uint64_t cmd_end_monotonic_ns =
+                (static_cast<uint64_t>(layout->ui_param3) << 32) | layout->ui_param2;
+            // RECONFIGURE_ENCODER also consumes configuration written by the
+            // UI alongside the command. Copy both fields before clearing the
+            // shared slot so the UI can immediately reuse it safely.
+            uint32_t cmd_codec_pref = layout->cfg_codec_pref;
+            uint32_t cmd_preset = layout->cfg_preset;
             layout->ui_command = static_cast<uint32_t>(fthr::CommandType::NONE);
 
             switch (cmd) {
-            case fthr::CommandType::SAVE_CLIP: {
+            case fthr::CommandType::SAVE_CLIP:
+            case fthr::CommandType::SAVE_CLIP_AT: {
                 // Clear the previous save detail before queueing this request so a later
                 // success cannot carry stale error text.
                 fthr::set_engine_string(layout, "");
@@ -138,16 +200,22 @@ int main(int argc, char* argv[]) {
                 layout->engine_response =
                     static_cast<uint32_t>(fthr::ResponseType::SAVE_STARTED);
 
-                std::string out_path(layout->ui_string);
-                uint32_t duration_sec = layout->ui_param1;
+                std::string out_path(cmd_string);
+                uint32_t duration_sec = cmd_param1;
                 if (duration_sec == 0) duration_sec = cfg.buffer_seconds;
 
                 std::cout << "[FTHR] SAVE_CLIP -> " << out_path
                           << " (" << duration_sec << "s)" << std::endl;
 
                 std::string save_error;
-                bool ok = engine.SaveClip(
-                    out_path, duration_sec, layout, &save_error);
+                const bool has_boundary = cmd == fthr::CommandType::SAVE_CLIP_AT;
+                bool ok = false;
+                if (has_boundary && cmd_end_monotonic_ns == 0) {
+                    save_error = "The requested clip time is invalid.";
+                } else {
+                    ok = engine.SaveClip(out_path, duration_sec, layout, &save_error,
+                                         has_boundary ? cmd_end_monotonic_ns : 0);
+                }
 
                 // Write the error detail before publishing ERROR_OCCURRED.
                 if (!ok)
@@ -168,9 +236,15 @@ int main(int argc, char* argv[]) {
                     static_cast<uint32_t>(fthr::ResponseType::STATUS_UPDATE);
                 break;
 
+            case fthr::CommandType::MARK_HIGHLIGHT:
+                if (!engine.MarkHighlight(std::string(cmd_string)))
+                    std::cerr << "[FTHR] MARK_HIGHLIGHT rejected" << std::endl;
+                // Fire-and-forget: preserve any existing response payload.
+                break;
+
             case fthr::CommandType::RECONFIGURE_ENCODER: {
-                uint32_t new_codec_pref = layout->cfg_codec_pref;
-                int      new_preset     = static_cast<int>(layout->cfg_preset);
+                uint32_t new_codec_pref = cmd_codec_pref;
+                int      new_preset     = static_cast<int>(cmd_preset);
                 if (new_preset < 1) new_preset = 1;
                 if (new_preset > 7) new_preset = 7;
 
@@ -199,24 +273,30 @@ int main(int argc, char* argv[]) {
                     static_cast<uint32_t>(fthr::ResponseType::STATUS_UPDATE);
                 break;
 
-            default:
-                // Kept ahead of the recording cases rather than last: the
-                // response-order checker pairs each STATUS_UPDATE with the
-                // next publish and would otherwise match this one against the
-                // failure-reason write that follows the switch.
-                // Retired or Windows-only commands (SET_FRAMERATE, SET_HOTKEY,
-                // SET_TARGET_WINDOW). Acknowledge so a caller never waits.
-                layout->engine_response =
-                    static_cast<uint32_t>(fthr::ResponseType::STATUS_UPDATE);
+            case fthr::CommandType::START_MANUAL_RECORDING:
+            case fthr::CommandType::STOP_MANUAL_RECORDING: {
+                std::string error;
+                manual_reply = true;
+                const bool start = cmd == fthr::CommandType::START_MANUAL_RECORDING;
+                const bool ok = start ? engine.StartManualRecording(cmd_string, error)
+                                      : engine.StopManualRecording(error);
+                layout->is_recording = engine.IsManualRecording();
+                publish_manual_result(layout, !ok
+                    ? fthr::ResponseType::MANUAL_RECORDING_ERROR
+                    : start ? fthr::ResponseType::RECORDING_STARTED
+                            : fthr::ResponseType::RECORDING_STOPPED, error);
                 break;
+            }
 
             case fthr::CommandType::STOP_RECORDING:
+                manual_reply = false;
                 engine.SetPaused(true);
                 layout->engine_response =
                     static_cast<uint32_t>(fthr::ResponseType::RECORDING_STOPPED);
                 break;
 
             case fthr::CommandType::START_RECORDING:
+                manual_reply = false;
                 engine.SetPaused(false);
                 layout->engine_response =
                     static_cast<uint32_t>(fthr::ResponseType::RECORDING_STARTED);
@@ -230,29 +310,23 @@ int main(int argc, char* argv[]) {
                 std::cout << "[FTHR] SHUTDOWN requested" << std::endl;
                 g_quit = 1;
                 break;
+
+            default:
+                break;
             }
         }
 
         layout->frames_captured = engine.GetFrameCount();
         layout->nvenc_active    = engine.IsNvencActive();
         uint32_t health_flags = engine.GetCaptureHealthFlags();
-        // engine_string is shared with save results, so nothing below may
-        // overwrite it while the UI has yet to consume a save response.
-        // Pause/resume and status acknowledgements carry no payload and have
-        // no consumer on Linux, so they never hold a publication back.
-        const auto pending = static_cast<fthr::ResponseType>(
-            layout->engine_response);
-        const bool save_result_pending =
-            pending == fthr::ResponseType::SAVE_STARTED ||
-            pending == fthr::ResponseType::CLIP_SAVED ||
-            pending == fthr::ResponseType::ERROR_OCCURRED;
         if ((health_flags & fthr::CAPTURE_HEALTH_BACKEND_FAILED) &&
                 !failure_reason_published) {
             // Payload first: the UI reads engine_string as soon as it sees
-            // the BACKEND_FAILED flag, so hold the flag back until the
-            // string can be written; no engine_response is published for
-            // the capture failure itself.
-            if (!save_result_pending) {
+            // the BACKEND_FAILED flag. engine_string is shared with save and
+            // recording results, so wait until the UI has consumed any
+            // pending response and hold the flag back until then.
+            if (layout->engine_response ==
+                    static_cast<uint32_t>(fthr::ResponseType::NONE)) {
                 fthr::set_engine_string(layout, engine.GetCaptureFailureReason());
                 failure_reason_published = true;
             } else {
@@ -261,17 +335,17 @@ int main(int argc, char* argv[]) {
         } else if (!(health_flags & fthr::CAPTURE_HEALTH_BACKEND_FAILED)) {
             // A RECONFIGURE_ENCODER restart may fail again later.
             failure_reason_published = false;
-            // While recovering, say what is being waited for; clear it again
-            // once capture is back so a later failure never shows stale text.
-            const std::string recovery_reason =
-                (health_flags & fthr::CAPTURE_HEALTH_RECOVERING)
-                    ? engine.GetCaptureFailureReason() : std::string();
-            if (recovery_reason != published_recovery_reason && !save_result_pending) {
-                fthr::set_engine_string(layout, recovery_reason);
-                published_recovery_reason = recovery_reason;
+            const std::string reason = (health_flags & fthr::CAPTURE_HEALTH_RECOVERING)
+                ? engine.GetCaptureFailureReason() : std::string();
+            if (reason != published_recovery_reason && layout->engine_response ==
+                    static_cast<uint32_t>(fthr::ResponseType::NONE)) {
+                fthr::set_engine_string(layout, reason);
+                published_recovery_reason = reason;
             }
         }
-        layout->capture_health_flags = health_flags;
+        layout->capture_health_flags = health_flags
+            | fthr::CAPTURE_HEALTH_HIGHLIGHTS | fthr::CAPTURE_HEALTH_CLIP_BOUNDARY
+        | fthr::CAPTURE_HEALTH_MANUAL_RECORDING;
         layout->capture_generation = engine.GetCaptureGeneration();
         layout->content_sample_sequence = engine.GetContentSampleSequence();
         layout->content_suspicious_streak = engine.GetContentSuspiciousStreak();
@@ -296,8 +370,13 @@ int main(int argc, char* argv[]) {
                     sizeof(layout->active_codec) - 1);
             layout->active_codec[sizeof(layout->active_codec) - 1] = '\0';
         }
-        // Linux captures continuously — no discrete recording state
-        layout->is_recording    = false;
+        std::string recording_error;
+        if (layout->engine_response == static_cast<uint32_t>(fthr::ResponseType::NONE)
+                && engine.PollManualRecordingFailure(recording_error)) {
+            layout->is_recording = false;
+            publish_manual_result(layout, fthr::ResponseType::MANUAL_RECORDING_ERROR, recording_error);
+        }
+        layout->is_recording = engine.IsManualRecording();
 
         usleep(20000);  // 20ms poll, identical to Windows
     }

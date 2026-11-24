@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="72" viewBox="0 0 80 72">
+<title>Christmas Lodge gift-gold</title>
+<g id="box"><rect x="7" y="27" width="66" height="40" rx="3" fill="#E0B573"/>
+<rect x="4" y="24" width="72" height="11" rx="2" fill="#E0B573" stroke="#85474C" stroke-width="2"/></g>
+<g id="ribbon" fill="none" stroke="#85474C" stroke-width="6"><path d="M40 25V67"/></g>
+<g id="bow" fill="none" stroke="#85474C" stroke-width="4"><path d="M40 24C8 25 14 0 40 24C65 -1 74 26 40 24Z"/></g>
+</svg>

@@ -170,14 +170,23 @@ def load_bridge_struct(platform: str):
     mod.__dict__['__file__'] = str(BRIDGE)
 
     real_platform = sys.platform
+    absent = object()
+    previous_module = sys.modules.get(mod.__name__, absent)
     # Stop the module at the struct definitions: everything after is runtime
     # IPC code that would try to open a real mapping.
     cut = src.index('class CaptureBridge')
     try:
         sys.platform = platform
+        # Dataclasses resolve postponed annotations through their module's
+        # registered namespace, even for this definitions-only import.
+        sys.modules[mod.__name__] = mod
         exec(compile(src[:cut], str(BRIDGE), 'exec'), mod.__dict__)
     finally:
         sys.platform = real_platform
+        if previous_module is absent:
+            sys.modules.pop(mod.__name__, None)
+        else:
+            sys.modules[mod.__name__] = previous_module
     return mod.SharedMemoryLayout
 
 

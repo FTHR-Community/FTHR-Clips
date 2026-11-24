@@ -44,11 +44,12 @@ def find_iscc(value: str | None) -> Path:
         'Inno Setup 6 compiler was not found. Set INNO_SETUP_COMPILER or pass --iscc.')
 
 
-def signing_targets() -> tuple[Path, Path, Path]:
+def signing_targets() -> tuple[Path, ...]:
     return (
         DIST / 'FTHRClips.exe',
         DIST / '_internal' / 'engine' / 'FTHRClips.exe',
         DIST / '_internal' / 'engine' / 'FTHRPlaybackMixer.dll',
+        DIST / '_internal' / 'engine' / 'game-source' / 'FTHRGameSource.exe',
     )
 
 
@@ -80,6 +81,8 @@ def main() -> int:
         parser.error('--require-signed needs --sign-command or FTHR_SIGN_COMMAND')
 
     try:
+        run([sys.executable, 'tools/generate_installer_assets.py'],
+            label='Render current installer artwork')
         run([sys.executable, 'tools/verify_version_consistency.py'],
             label='Version consistency')
         run([sys.executable, 'tools/verify_release_licenses.py', '--tree', '.'],

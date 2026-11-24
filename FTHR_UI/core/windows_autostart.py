@@ -1,4 +1,4 @@
-"""Truthful, per-user Windows autostart registration for FTHR Clips.
+"""Truthful, per-user Windows autostart registration for FTHRClips.
 
 The registry is the authority.  The settings UI never persists a second copy
 of this state, because a user or an uninstaller can remove the Run value while
@@ -93,8 +93,6 @@ def set_enabled(enabled: bool, *, registry=None,
 
 
 def _winreg():
-    if sys.platform != 'win32':
-        return None
     try:
         import winreg
         return winreg

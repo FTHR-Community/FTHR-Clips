@@ -1,6 +1,8 @@
 #include "audio_packet_ring.h"
 #include "audio_source_model.h"
+#include "audio_timeline.h"
 #include "clip_audio_manifest.h"
+#include "save_clip_task.h"
 #include "transactional_save.h"
 
 #include <cstdlib>
@@ -42,11 +44,11 @@ void ActivityGatingAndIntervalSelectionAreDeterministic() {
     CheckAudio(registry.Discover(silent), "a second source is discovered");
 
     CheckAudio(registry.ObserveActivity(valorant.identity.id, 0.011f, 100)
-                   == fthr::AudioSourceAdmission::RejectedAtCapacity,
-        "one loud block does not beat hysteresis");
+                   == fthr::AudioSourceAdmission::Accepted,
+        "the first nonzero block is retained without an admission fade-in");
     CheckAudio(registry.ObserveActivity(valorant.identity.id, 0.011f, 200)
                    == fthr::AudioSourceAdmission::Accepted,
-        "two loud blocks admit a meaningful source");
+        "continued audio remains admitted");
     CheckAudio(registry.SourcesForInterval(0, 250).size() == 1,
         "active app appears in its clip interval");
     CheckAudio(registry.SourcesForInterval(300, 400).empty(),
@@ -127,6 +129,137 @@ void EncodedPacketRingIsBoundedAndSnapshotsOverlap() {
     CheckAudio(stats.accepted_packets > 0 && stats.rejected_empty_packets == 1
                    && stats.rejected_regressing_packets == 1,
         "AAC ring exposes rejection counters for diagnostics");
+}
+
+void EncodedTrackAssemblyPreservesSignedPresentationOrigin() {
+    constexpr uint32_t sample_rate = 48000;
+    const auto source = Source(
+        "69696969-6969-4696-8696-969696969696", "Default Mix",
+        fthr::AudioSourceType::System);
+
+    // A source beginning at 45 seconds overlaps a 30..60 second clip only
+    // after its beginning. The production track's signed start is retained so
+    // MuxEncodedClip's -presentation_start offset places the first packet at
+    // +15 seconds instead of moving it to the video boundary.
+    fthr::EncodedAudioPacketRing late_ring(
+        source.identity.id, 12, {sample_rate, 2, "fltp"}, 90);
+    late_ring.SetCodecExtradata({0x12, 0x10});
+    CheckAudio(late_ring.Push({{0x31}, 0, 1024}),
+        "late source ring accepts the first AAC packet");
+    CheckAudio(late_ring.Push({{0x32}, 1024, 1024}),
+        "late source ring accepts the second AAC packet");
+    const auto late_range = fthr::MapAudioSourcePresentationRange(
+        30.0, 60.0, 45ULL * 10'000'000ULL, sample_rate);
+    const auto late_track = fthr::TakeEncodedAudioTrackForPresentationRange(
+        source, late_ring, late_range);
+    CheckAudio(late_track.valid()
+                   && late_track.presentation_start_pts_samples == -720000
+                   && late_track.snapshot.packets.size() == 2
+                   && late_track.snapshot.first_pts_samples == 0
+                   && late_track.snapshot.last_pts_samples == 2048,
+        "Default Mix assembly keeps the late source's signed range and packet bounds");
+    CheckAudio(-late_track.presentation_start_pts_samples == 720000
+                   && late_track.snapshot.packets.front().pts_samples
+                          - late_track.presentation_start_pts_samples == 720000,
+        "the production mux offset places the first late-source packet at +15 seconds");
+
+    fthr::EncodedAudioPacketRing aligned_ring(
+        source.identity.id, 12, {sample_rate, 2, "fltp"}, 90);
+    aligned_ring.Push({{0x41}, 0, 1024});
+    const auto aligned_range = fthr::MapAudioSourcePresentationRange(
+        30.0, 60.0, 30ULL * 10'000'000ULL, sample_rate);
+    const auto aligned_track = fthr::TakeEncodedAudioTrackForPresentationRange(
+        source, aligned_ring, aligned_range);
+    CheckAudio(aligned_track.valid()
+                   && aligned_track.presentation_start_pts_samples == 0
+                   && aligned_track.snapshot.first_pts_samples == 0
+                   && -aligned_track.presentation_start_pts_samples == 0,
+        "an aligned source retains zero presentation offset");
+
+    // A source already active before the clip has a positive source-timeline
+    // start. The packet itself remains untrimmed at that source PTS.
+    fthr::EncodedAudioPacketRing preroll_ring(
+        source.identity.id, 12, {sample_rate, 2, "fltp"}, 90);
+    preroll_ring.Push({{0x51}, 48000, 1024});
+    const auto preroll_range = fthr::MapAudioSourcePresentationRange(
+        30.0, 60.0, 29ULL * 10'000'000ULL, sample_rate);
+    const auto preroll_track = fthr::TakeEncodedAudioTrackForPresentationRange(
+        source, preroll_ring, preroll_range);
+    CheckAudio(preroll_track.valid()
+                   && preroll_track.presentation_start_pts_samples == 48000
+                   && preroll_track.snapshot.first_pts_samples == 48000
+                   && preroll_track.snapshot.last_pts_samples == 49024
+                   && -preroll_track.presentation_start_pts_samples == -48000,
+        "a source before the window retains its positive source offset");
+
+    // AAC encoder delay is allowed to precede the source origin. A negative
+    // source range must select the pre-roll packet rather than clamp to zero.
+    fthr::EncodedAudioPacketRing encoder_delay_ring(
+        source.identity.id, 12, {sample_rate, 2, "fltp"}, 90);
+    encoder_delay_ring.Push({{0x61}, -1024, 1024});
+    encoder_delay_ring.Push({{0x62}, 0, 1024});
+    const auto encoder_delay_range = fthr::MapAudioSourcePresentationRange(
+        30.0, 60.0, 30ULL * 10'000'000ULL + 213333ULL, sample_rate);
+    const auto encoder_delay_track =
+        fthr::TakeEncodedAudioTrackForPresentationRange(
+            source, encoder_delay_ring, encoder_delay_range);
+    CheckAudio(encoder_delay_track.valid()
+                   && encoder_delay_track.presentation_start_pts_samples == -1024
+                   && encoder_delay_track.snapshot.first_pts_samples == -1024
+                   && encoder_delay_track.snapshot.last_pts_samples == 1024
+                   && encoder_delay_track.snapshot.packets.size() == 2
+                   && -encoder_delay_track.presentation_start_pts_samples == 1024,
+        "negative AAC pre-roll remains selected with a positive mux offset");
+
+    // If the requested window ends before the source begins, a signed range
+    // must be empty. A zero-clamped range would incorrectly select this packet.
+    fthr::EncodedAudioPacketRing future_ring(
+        source.identity.id, 12, {sample_rate, 2, "fltp"}, 90);
+    future_ring.Push({{0x71}, 0, 1024});
+    const auto future_range = fthr::MapAudioSourcePresentationRange(
+        0.0, 10.0, 45ULL * 10'000'000ULL, sample_rate);
+    const auto future_track = fthr::TakeEncodedAudioTrackForPresentationRange(
+        source, future_ring, future_range);
+    CheckAudio(!future_track.valid() && future_track.snapshot.packets.empty()
+                   && future_track.presentation_start_pts_samples == -2160000,
+        "a clip entirely before a source produces an empty signed-range snapshot");
+}
+
+void PcmSnapshotTrimsItsTailWithoutChangingPacketOriginsOrBacking() {
+    const fthr::AudioSourceId id{"78787878-7878-4787-8787-787878787878"};
+    constexpr size_t bytes_per_frame = 2 * sizeof(float);
+    fthr::EncodedAudioPacketRing pcm(id, 12, {48000, 2, "flt", "pcm_f32le"}, 1);
+    CheckAudio(pcm.Push({std::vector<uint8_t>(8 * bytes_per_frame, 0x23), 0, 8})
+            && pcm.Push({std::vector<uint8_t>(16 * bytes_per_frame), 8, 16})
+            && pcm.Push({std::vector<uint8_t>(16 * bytes_per_frame), 24, 16}),
+        "PCM ring accepts a real packet followed by coalesced silence");
+
+    const auto trimmed = pcm.TakeSnapshot(4, 25);
+    CheckAudio(trimmed.valid() && trimmed.packets.size() == 2
+            && trimmed.first_pts_samples == 0 && trimmed.last_pts_samples == 25,
+        "PCM snapshot retains leading packet timing and ends at the selected sample");
+    CheckAudio(trimmed.packets[0].duration_samples == 8
+            && trimmed.packets[1].pts_samples == 8 && trimmed.packets[1].duration_samples == 17
+            && trimmed.packets[1].byte_size() == 32 * bytes_per_frame,
+        "the final PCM packet describes only the retained prefix of its shared payload");
+
+    const auto wider = pcm.TakeSnapshot(-4, 50);
+    CheckAudio(wider.valid() && wider.first_pts_samples == 0 && wider.last_pts_samples == 40
+            && wider.packets[1].duration_samples == 32
+            && wider.packets[1].storage == trimmed.packets[1].storage,
+        "other snapshots keep the original PCM duration and shared bytes");
+    const auto one_packet = pcm.TakeSnapshot(3, 6);
+    CheckAudio(one_packet.valid() && one_packet.packets.size() == 1
+            && one_packet.first_pts_samples == 0 && one_packet.last_pts_samples == 6
+            && one_packet.packets[0].duration_samples == 6,
+        "one PCM packet can cross both boundaries without changing its source PTS");
+
+    fthr::EncodedAudioPacketRing aac(id, 12, {48000, 2, "fltp", "aac"}, 1);
+    CheckAudio(aac.Push({{0x12, 0x10}, 8, 1024}), "AAC tail fixture is valid");
+    const auto compressed = aac.TakeSnapshot(4, 25);
+    CheckAudio(compressed.valid() && compressed.last_pts_samples == 1032
+            && compressed.packets[0].duration_samples == 1024,
+        "compressed audio keeps its complete final codec packet");
 }
 
 void PairedPublicationProtectsTheManifestContract() {
@@ -253,6 +386,29 @@ void NativeManifestBindsTheTemporaryMediaWithoutPrivatePaths() {
                        != std::string::npos
                    && content.find("C:\\\\") == std::string::npos,
         "native manifest maps Default Mix plus an actual application stem without private paths");
+    manifest.close();
+    track.source.identity.type = fthr::AudioSourceType::Microphone;
+    track.source.identity.display_name = "Microphone";
+    track.source.format = {48000, 2, "flt", "pcm_f32le"};
+    track.source.input_gain_percent = 175;
+    track.source.mono = true;
+    track.snapshot.format = track.source.format;
+    track.snapshot.codec_extradata.clear();
+    track.snapshot.packets.front().data.assign(1024 * 2 * 4, 0);
+    CheckAudio(fthr::WriteClipAudioManifest(media_final, media_partial, manifest_partial,
+        transaction_id, {track}, &error, {"source_limit_reached"}),
+        "lossless microphone manifest accepts raw PCM without AAC extradata");
+    std::ifstream raw_manifest(manifest_partial, std::ios::binary);
+    const std::string raw_content((std::istreambuf_iterator<char>(raw_manifest)),
+                                  std::istreambuf_iterator<char>());
+    CheckAudio(raw_content.find("\"codec\":\"pcm_f32le\"") != std::string::npos
+        && raw_content.find("\"gain_percent\":175,\"mono\":true") != std::string::npos
+        && raw_content.find("source_limit_reached") != std::string::npos,
+        "dry processing defaults and capture failures survive native manifest serialization");
+    raw_manifest.close();
+    CheckAudio(fthr::WriteClipAudioManifest(media_final, media_partial, manifest_partial,
+        transaction_id, {}, &error, {"microphone_unavailable", "system_audio_failed"}),
+        "an audio failure is recorded even when no source could be saved");
     std::filesystem::remove(media_partial, filesystem_error);
     std::filesystem::remove(manifest_partial, filesystem_error);
     std::filesystem::remove(directory, filesystem_error);
@@ -265,6 +421,8 @@ int RunAudioSourceModelTests() {
     EndedHistorySurvivesAndGenerationDoesNotMix();
     SourceLimitAndSanitizationStaySafe();
     EncodedPacketRingIsBoundedAndSnapshotsOverlap();
+    EncodedTrackAssemblyPreservesSignedPresentationOrigin();
+    PcmSnapshotTrimsItsTailWithoutChangingPacketOriginsOrBacking();
     PairedPublicationProtectsTheManifestContract();
     NativeManifestBindsTheTemporaryMediaWithoutPrivatePaths();
     std::cout << "AUDIT-050 audio source model tests: " << audio_source_checks

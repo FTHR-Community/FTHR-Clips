@@ -66,8 +66,7 @@ std::string PortalSessionPath(const std::string& unique_name, const std::string&
 
 // The restore token lets a persistent session skip the source-selection dialog
 // on later runs. It is stored beside settings.json with owner-only permissions
-// because it grants screen access to whoever presents it. On KDE, the UI removes
-// it on source selection to let screenportal handle the source selection
+// because it grants screen access to whoever presents it.
 std::string PortalRestoreTokenPath(const char* home);
 std::string LoadPortalRestoreToken(const std::string& path);
 // An empty token removes the file. Writes go through a temporary file so a
@@ -83,6 +82,10 @@ struct PortalStream {
     int32_t y = 0;
     uint32_t source_type = 0;
 };
+
+inline bool IsSinglePortalWindow(const std::vector<PortalStream>& streams) {
+    return streams.size() == 1 && streams.front().source_type == 2;
+}
 
 // Parsed org.freedesktop.portal.Request.Response(u response, a{sv} results).
 struct PortalResponse {
@@ -109,6 +112,7 @@ enum class PortalOutcome {
 const char* PortalOutcomeName(PortalOutcome outcome) noexcept;
 
 struct PortalScreenCastOptions {
+    bool window_only = false;
     uint32_t cursor_mode = 2;    // EMBEDDED: the cursor is painted into the frames
     uint32_t persist_mode = 2;   // persistent across sessions when the backend allows it
     std::string restore_token;
@@ -209,3 +213,4 @@ private:
 };
 
 } // namespace fthr
+

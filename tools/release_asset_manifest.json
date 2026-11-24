@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "last_verified": "2026-09-17",
+  "last_verified": "2026-11-07",
   "allowed_redistribution_status": "approved",
   "scanned_source_roots": [
     ".github",
-    "AppDir",
     "FTHR_UI/assets",
-    "installer_assets"
+    "installer_assets",
+    "plugins/gary_mode/assets"
   ],
   "asset_extensions": [
     ".bmp",
@@ -27,6 +27,11 @@
     ".woff2"
   ],
   "origins": {
+    "user-provided-gary-cat": {
+      "type": "user-provided",
+      "description": "Workspace owner supplied gatze.png on 2026-10-15 for the one-in-ten alternate Gary Mode appearance; included unchanged.",
+      "notice": "licenses/FTHR-USER-PROVIDED-ASSETS.txt"
+    },
     "fthr-original-gary": {
       "type": "project-original",
       "description": "Original Gary artwork created by FTHR, confirmed by the project owner on 2026-09-17; retained as a source image, not an output of the release asset generator.",
@@ -38,6 +43,16 @@
       "generator_version": 1,
       "external_creative_inputs": [],
       "description": "Simple geometry, an original bitmap alphabet, and synthesized sine tones; generated with the Python standard library only.",
+      "notice": "licenses/FTHR-GENERATED-ASSETS.txt"
+    },
+    "fthr-folder-geometry-20261031": {
+      "type": "project-generated",
+      "creation_date": "2026-10-31",
+      "generator": "tools/generate_release_assets.py",
+      "generator_function": "folder_svg",
+      "generator_version": 1,
+      "external_creative_inputs": [],
+      "description": "New original 24x24 folder outline specified as polygon and line geometry; replaces prior unresolved bytes, not copied or relicensed from them.",
       "notice": "licenses/FTHR-GENERATED-ASSETS.txt"
     },
     "user-provided-preview": {
@@ -58,39 +73,3294 @@
       "type": "user-provided",
       "description": "Workspace owner supplied the FTHR brand ICO used by the application window, executable, and Windows installer.",
       "notice": "licenses/FTHR-USER-PROVIDED-ASSETS.txt"
+    },
+    "oswald-4.103-regular": {
+      "type": "upstream-unmodified",
+      "publisher": "The Oswald Project Authors / Google Fonts",
+      "version": "4.103",
+      "source_revision": "89795261ac9eeb9aa8cd99f43982c4e4b0e53261",
+      "source_file": "https://raw.githubusercontent.com/googlefonts/OswaldFont/89795261ac9eeb9aa8cd99f43982c4e4b0e53261/fonts/ttf/Oswald-Regular.ttf",
+      "source_license": "https://raw.githubusercontent.com/googlefonts/OswaldFont/89795261ac9eeb9aa8cd99f43982c4e4b0e53261/OFL.txt",
+      "notice": "licenses/Oswald-OFL-1.1.txt"
+    },
+    "oswald-4.103-semibold": {
+      "type": "upstream-unmodified",
+      "publisher": "The Oswald Project Authors / Google Fonts",
+      "version": "4.103",
+      "source_revision": "89795261ac9eeb9aa8cd99f43982c4e4b0e53261",
+      "source_file": "https://raw.githubusercontent.com/googlefonts/OswaldFont/89795261ac9eeb9aa8cd99f43982c4e4b0e53261/fonts/ttf/Oswald-SemiBold.ttf",
+      "source_license": "https://raw.githubusercontent.com/googlefonts/OswaldFont/89795261ac9eeb9aa8cd99f43982c4e4b0e53261/OFL.txt",
+      "notice": "licenses/Oswald-OFL-1.1.txt"
+    },
+    "fthr-ui-reference-svg": {
+      "type": "project-source",
+      "description": "Interface SVG artwork ported unchanged from the user-supplied FTHR-Clips-experimental/FTHR_UI/assets/icons source tree. Governed by the project source license; distinct from the generated MIT asset set.",
+      "notice": "LICENSE"
+    },
+    "fthr-installer-polish-v1": {
+      "type": "project-generated",
+      "generator": "tools/generate_installer_assets.py",
+      "generator_version": 1,
+      "external_creative_inputs": [
+        "FTHR_UI/assets/icons/close.svg",
+        "FTHR_UI/assets/fonts/Oswald-Bold.ttf"
+      ],
+      "description": "Antialiased step indicators using the existing Oswald font, and a proportion-preserving raster of the current application close SVG.",
+      "notice": "LICENSE"
+    },
+    "kofi-promotional-symbol": {
+      "type": "third-party-brand-asset",
+      "publisher": "Ko-fi / Ko-fi Labs Limited",
+      "description": "Existing Ko-fi cup PNG visually verified against the official creator kit on 2026-10-13. Original acquisition URL not recorded. Used solely to promote the project Ko-fi page under the official promotional permission.",
+      "source_url": "https://more.ko-fi.com/brand-assets",
+      "permission_url": "https://help.ko-fi.com/hc/en-us/articles/360007169493-Can-I-use-the-Ko-fi-logo-to-promote-my-page",
+      "notice": "licenses/KO-FI-BRAND-ASSETS.txt"
+    },
+    "fthr-workspace-plugin-svg": {
+      "type": "project-source",
+      "description": "Simple geometric plug SVG present in the supplied FTHR source workspace; packaged under the project source license.",
+      "notice": "LICENSE"
+    },
+    "fthr-info-geometry-20261107": {
+      "type": "project-original",
+      "creation_date": "2026-11-07",
+      "external_creative_inputs": [],
+      "description": "Original help icon authored directly as SVG circle and line geometry for settings descriptions.",
+      "notice": "licenses/FTHR-GENERATED-ASSETS.txt"
     }
   },
   "assets": [
-    {"path": "FTHR_UI/assets/gary.png", "sha256": "4ccfb741b009977f0af444ba114c08340a070769d250dd163e279a28ccdc8571", "media_type": "image/png", "usage": ["Gary mode default image"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/gary.png"], "linux": ["_internal/assets/gary.png"]}, "packaging_references": ["FTHR.spec", "FTHR_linux.spec"], "license": "MIT", "copyright": "Copyright (c) 2026 Haakon Schaller, trading as FTHR-Software", "origin": "fthr-original-gary", "redistribution_status": "approved"},
-    {"path": ".github/social_preview.png", "sha256": "ea90be692d4c58f23cc70f139021938ca196b7039255d98e098820962cbefe14", "media_type": "image/png", "usage": ["repository social preview"], "distributions": ["repository-only"], "artifact_paths": {}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "AppDir/fthr-clips.png", "sha256": "0266ea11270d48a927c09805d59a2fd957e2cceb035f6793bff29fd7d8b50e08", "media_type": "image/png", "usage": ["AppImage desktop icon"], "distributions": ["linux"], "artifact_paths": {"linux": ["fthr-clips.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/fonts/Oswald-Bold.ttf", "sha256": "eb7d46f856dd57f18a8c03d033c57802692bf127f01dbd95ba8984338e6b5135", "media_type": "font/ttf", "usage": ["application display font"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/fonts/Oswald-Bold.ttf"], "linux": ["_internal/assets/fonts/Oswald-Bold.ttf"]}, "license": "OFL-1.1", "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)", "origin": "oswald-4.103", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/fthr_logo.ico", "sha256": "026af246059efffd9bf899b62e898f74efb6bb6b3ae80f6a168376c42f4cc936", "media_type": "image/vnd.microsoft.icon", "usage": ["Windows executable icon"], "distributions": ["windows-executable-embedded"], "artifact_paths": {}, "packaging_references": ["FTHR.spec"], "license": "User-provided", "copyright": "Workspace owner supplied brand icon", "origin": "user-provided-brand-icon", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/favicon.ico", "sha256": "026af246059efffd9bf899b62e898f74efb6bb6b3ae80f6a168376c42f4cc936", "media_type": "image/vnd.microsoft.icon", "usage": ["window icon", "system tray icon", "watermark default", "theme default", "Windows installer icon and title-bar mark"], "distributions": ["windows", "linux", "windows-installer-embedded"], "artifact_paths": {"windows": ["_internal/assets/favicon.ico"], "linux": ["_internal/assets/favicon.ico"]}, "packaging_references": ["installer_windows.iss"], "license": "User-provided", "copyright": "Workspace owner supplied brand icon", "origin": "user-provided-brand-icon", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/fthr_logo.png", "sha256": "1164d541d01f2b71ba2003892389152f0f0535954f44c020bda3f0412919e90e", "media_type": "image/png", "usage": ["main window logo", "theme default"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/fthr_logo.png"], "linux": ["_internal/assets/fthr_logo.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/preview_desktop.png", "sha256": "4ba07a6b9b478f63d4897952a2bc02e9bc23ace1de18470da58cbdabe24cda55", "media_type": "image/png", "usage": ["standard visual-overlays preview background"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/preview_desktop.png"], "linux": ["_internal/assets/preview_desktop.png"]}, "license": "User-provided", "copyright": "Workspace owner supplied image", "origin": "user-provided-preview", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/clip.png", "sha256": "7dc91171c1d16bc9edd58501058ca597fe7fb9932abb869f35466b3d267a83c2", "media_type": "image/png", "usage": ["clip tab icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/clip.png"], "linux": ["_internal/assets/icons/clip.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/close.png", "sha256": "751d4c4b00852fa0fbd153e4f89360c51a22192a2fd3df51f864658b4403923f", "media_type": "image/png", "usage": ["close button icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/close.png"], "linux": ["_internal/assets/icons/close.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/dropdown.png", "sha256": "8918f835bb6c8404932020d8d1f09ea420801a800ebd840f16d4ed0170b3b09f", "media_type": "image/png", "usage": ["combo-box arrow"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/dropdown.png"], "linux": ["_internal/assets/icons/dropdown.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/home.png", "sha256": "e2d589bfab6e06e63cc676dc8dcb924808b9e7776230738678dde6364faae313", "media_type": "image/png", "usage": ["home button icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/home.png"], "linux": ["_internal/assets/icons/home.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/maximize.png", "sha256": "ee2c602cbc8ca68d8b6e8e0a7e744544d4613695eb0e8ea5095a355078578809", "media_type": "image/png", "usage": ["maximize button icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/maximize.png"], "linux": ["_internal/assets/icons/maximize.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/minimize.png", "sha256": "e7861bdc5ba185c22f295408bda8cbf588b325b3ffd69bac43852d31dc8c38c4", "media_type": "image/png", "usage": ["minimize button icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/minimize.png"], "linux": ["_internal/assets/icons/minimize.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/pause.png", "sha256": "1c25e339c453542fb3159ab102e22d7302bcc8ae6a253cdd44f2c26a1dc1fef7", "media_type": "image/png", "usage": ["media pause icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/pause.png"], "linux": ["_internal/assets/icons/pause.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/personalize.png", "sha256": "c3fea9fedd4f37f372f3dbe38928b4d7674709ae4cf9ef1451921b8457f1f983", "media_type": "image/png", "usage": ["customization tab icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/personalize.png"], "linux": ["_internal/assets/icons/personalize.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/play.png", "sha256": "3c9c4ba3d8a9794005c9d31ddac7cb8a237c17f4939fdaadac935c8ff0b2f9f8", "media_type": "image/png", "usage": ["media play icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/play.png"], "linux": ["_internal/assets/icons/play.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/refresh.png", "sha256": "101d18adaba7c478bcf65e6a39e27da545d6e4eb88a0aff43eda47d5f409c7c1", "media_type": "image/png", "usage": ["refresh button icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/refresh.png"], "linux": ["_internal/assets/icons/refresh.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/settings(general).png", "sha256": "da070779137d109cbc175a0c8c64eecf4dac0277b01ae9fde90babdad20e04bf", "media_type": "image/png", "usage": ["settings tab icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/settings(general).png"], "linux": ["_internal/assets/icons/settings(general).png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/sound.png", "sha256": "d1b08687a69d0743fa1cfe39608e6931740fb2dd7d7469d4e24269a833b52b39", "media_type": "image/png", "usage": ["audio tab icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/sound.png"], "linux": ["_internal/assets/icons/sound.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/shutdown.png", "sha256": "964597788bd296f4843c7114b1e6af3899499c9eb3afa8da5a726180dca14bff", "media_type": "image/png", "usage": ["shutdown button icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/shutdown.png"], "linux": ["_internal/assets/icons/shutdown.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/updates.png", "sha256": "da8f7dadb9aa1ece5bfee82e1d5568e8506eef656153f591c4f33cb46b990032", "media_type": "image/png", "usage": ["updates and performance icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/updates.png"], "linux": ["_internal/assets/icons/updates.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/icons/visuals.png", "sha256": "e3176bb051eae62705e309248ca5320c037c0c218b9612dc2452c63fd3cbfd48", "media_type": "image/png", "usage": ["visuals tab icon"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/icons/visuals.png"], "linux": ["_internal/assets/icons/visuals.png"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/sounds/clip_captured.wav", "sha256": "e0da4dd3382d3e91347c59796e904a775afbfb81ef3752defffbb9769bf2863b", "media_type": "audio/wav", "usage": ["clip-captured notification"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/sounds/clip_captured.wav"], "linux": ["_internal/assets/sounds/clip_captured.wav"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/sounds/error.wav", "sha256": "4af4ae3d084043b0c3cb7bda6943ad3ff10444c67722ca48c616b3a0827297a0", "media_type": "audio/wav", "usage": ["error notification"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/sounds/error.wav"], "linux": ["_internal/assets/sounds/error.wav"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/sounds/screenshot_saved.wav", "sha256": "80a3e9e313d6b825177eb5a82513c5907a81550d0d4d16e744f49ffb42356efb", "media_type": "audio/wav", "usage": ["screenshot-saved notification"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/sounds/screenshot_saved.wav"], "linux": ["_internal/assets/sounds/screenshot_saved.wav"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/sounds/startup.wav", "sha256": "56a04ecc28578f8cd83adfb2f37f2fa7d68ad3a7d29cb0068b6ec4cc556d4152", "media_type": "audio/wav", "usage": ["startup notification"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/sounds/startup.wav"], "linux": ["_internal/assets/sounds/startup.wav"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/sounds/upload_failed.wav", "sha256": "8e99c82a31e66f85a86d97df68c5fc05b0601dafd566b3b15e29b84770b35f1c", "media_type": "audio/wav", "usage": ["upload-failed notification"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/sounds/upload_failed.wav"], "linux": ["_internal/assets/sounds/upload_failed.wav"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "FTHR_UI/assets/sounds/upload_successful.wav", "sha256": "9eb8a4605642b28663697bb8045434208aeb2198359d5c5ee2c236ed9bd62137", "media_type": "audio/wav", "usage": ["upload-success notification"], "distributions": ["windows", "linux"], "artifact_paths": {"windows": ["_internal/assets/sounds/upload_successful.wav"], "linux": ["_internal/assets/sounds/upload_successful.wav"]}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "installer_assets/wizard_banner.bmp", "sha256": "22c0a8a0d2687cb4fd903856988aca208487948c4f92b007d8b068947e95d45a", "media_type": "image/bmp", "usage": ["legacy installer artwork retained in source but not embedded"], "distributions": [], "artifact_paths": {}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"},
-    {"path": "installer_assets/wizard_small.bmp", "sha256": "55448c510e3562627239f18cd7ad4e384654dc8abcda7a319d44ef99794c0852", "media_type": "image/bmp", "usage": ["legacy installer artwork retained in source but not embedded"], "distributions": [], "artifact_paths": {}, "license": "MIT", "copyright": "Copyright (c) 2026 FTHR-Community", "origin": "fthr-generator-v1", "redistribution_status": "approved"}
+    {
+      "path": "FTHR_UI/assets/icons/folder.svg",
+      "sha256": "f1cedb48514b45d1222b28d14e990c2828104e763fc9b759d3606bb9d5f422a4",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "Library album sidebar folder icon via load_icon('folder.svg', 24) in FTHR_UI/ui/library_album_sidebar.py"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/folder.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/folder.svg"
+        ]
+      },
+      "packaging_references": [
+        "FTHR_UI/ui/library_album_sidebar.py"
+      ],
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-folder-geometry-20261031",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "plugins/gary_mode/assets/gatze.png",
+      "sha256": "cbbbdf11da3d21f1fe1710798396c3f21f9f35cb47ecda07d0b6540b8250799f",
+      "media_type": "image/png",
+      "usage": [
+        "Gary mode one-in-ten alternate image"
+      ],
+      "distributions": [
+        "plugin"
+      ],
+      "artifact_paths": {},
+      "packaging_references": [],
+      "license": "User-provided",
+      "copyright": "Workspace owner supplied image",
+      "origin": "user-provided-gary-cat",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "plugins/gary_mode/assets/gary.png",
+      "sha256": "4ccfb741b009977f0af444ba114c08340a070769d250dd163e279a28ccdc8571",
+      "media_type": "image/png",
+      "usage": [
+        "Gary mode default image"
+      ],
+      "distributions": [
+        "plugin"
+      ],
+      "artifact_paths": {},
+      "packaging_references": [],
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 Haakon Schaller, trading as FTHR-Software",
+      "origin": "fthr-original-gary",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": ".github/social_preview.png",
+      "sha256": "ea90be692d4c58f23cc70f139021938ca196b7039255d98e098820962cbefe14",
+      "media_type": "image/png",
+      "usage": [
+        "repository social preview"
+      ],
+      "distributions": [
+        "repository-only"
+      ],
+      "artifact_paths": {},
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/fonts/Oswald-Bold.ttf",
+      "sha256": "eb7d46f856dd57f18a8c03d033c57802692bf127f01dbd95ba8984338e6b5135",
+      "media_type": "font/ttf",
+      "usage": [
+        "application display font"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/fonts/Oswald-Bold.ttf"
+        ],
+        "linux": [
+          "_internal/assets/fonts/Oswald-Bold.ttf"
+        ]
+      },
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)",
+      "origin": "oswald-4.103",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/fthr_logo.ico",
+      "sha256": "026af246059efffd9bf899b62e898f74efb6bb6b3ae80f6a168376c42f4cc936",
+      "media_type": "image/vnd.microsoft.icon",
+      "usage": [
+        "Windows executable icon"
+      ],
+      "distributions": [
+        "windows-executable-embedded"
+      ],
+      "artifact_paths": {},
+      "packaging_references": [
+        "FTHR.spec"
+      ],
+      "license": "User-provided",
+      "copyright": "Workspace owner supplied brand icon",
+      "origin": "user-provided-brand-icon",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/favicon.ico",
+      "sha256": "026af246059efffd9bf899b62e898f74efb6bb6b3ae80f6a168376c42f4cc936",
+      "media_type": "image/vnd.microsoft.icon",
+      "usage": [
+        "window icon",
+        "system tray icon",
+        "watermark default",
+        "theme default",
+        "Windows installer icon and title-bar mark"
+      ],
+      "distributions": [
+        "windows",
+        "linux",
+        "windows-installer-embedded"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/favicon.ico"
+        ],
+        "linux": [
+          "_internal/assets/favicon.ico"
+        ]
+      },
+      "packaging_references": [
+        "installer_windows.iss"
+      ],
+      "license": "User-provided",
+      "copyright": "Workspace owner supplied brand icon",
+      "origin": "user-provided-brand-icon",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/fthr_logo.png",
+      "sha256": "1164d541d01f2b71ba2003892389152f0f0535954f44c020bda3f0412919e90e",
+      "media_type": "image/png",
+      "usage": [
+        "main window logo",
+        "theme default",
+        "Linux AppImage desktop icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/fthr_logo.png"
+        ],
+        "linux": [
+          "_internal/assets/fthr_logo.png",
+          "fthr-clips.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/preview_desktop.png",
+      "sha256": "4ba07a6b9b478f63d4897952a2bc02e9bc23ace1de18470da58cbdabe24cda55",
+      "media_type": "image/png",
+      "usage": [
+        "standard visual-overlays preview background"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/preview_desktop.png"
+        ],
+        "linux": [
+          "_internal/assets/preview_desktop.png"
+        ]
+      },
+      "license": "User-provided",
+      "copyright": "Workspace owner supplied image",
+      "origin": "user-provided-preview",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/clip.png",
+      "sha256": "7dc91171c1d16bc9edd58501058ca597fe7fb9932abb869f35466b3d267a83c2",
+      "media_type": "image/png",
+      "usage": [
+        "clip tab icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/clip.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/clip.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/close.png",
+      "sha256": "751d4c4b00852fa0fbd153e4f89360c51a22192a2fd3df51f864658b4403923f",
+      "media_type": "image/png",
+      "usage": [
+        "close button icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/close.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/close.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/dropdown.png",
+      "sha256": "8918f835bb6c8404932020d8d1f09ea420801a800ebd840f16d4ed0170b3b09f",
+      "media_type": "image/png",
+      "usage": [
+        "combo-box arrow"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/dropdown.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/dropdown.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/home.png",
+      "sha256": "e2d589bfab6e06e63cc676dc8dcb924808b9e7776230738678dde6364faae313",
+      "media_type": "image/png",
+      "usage": [
+        "home button icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/home.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/home.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/maximize.png",
+      "sha256": "ee2c602cbc8ca68d8b6e8e0a7e744544d4613695eb0e8ea5095a355078578809",
+      "media_type": "image/png",
+      "usage": [
+        "maximize button icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/maximize.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/maximize.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/minimize.png",
+      "sha256": "e7861bdc5ba185c22f295408bda8cbf588b325b3ffd69bac43852d31dc8c38c4",
+      "media_type": "image/png",
+      "usage": [
+        "minimize button icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/minimize.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/minimize.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/pause.png",
+      "sha256": "1c25e339c453542fb3159ab102e22d7302bcc8ae6a253cdd44f2c26a1dc1fef7",
+      "media_type": "image/png",
+      "usage": [
+        "media pause icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/pause.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/pause.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/personalize.png",
+      "sha256": "c3fea9fedd4f37f372f3dbe38928b4d7674709ae4cf9ef1451921b8457f1f983",
+      "media_type": "image/png",
+      "usage": [
+        "customization tab icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/personalize.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/personalize.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/play.png",
+      "sha256": "3c9c4ba3d8a9794005c9d31ddac7cb8a237c17f4939fdaadac935c8ff0b2f9f8",
+      "media_type": "image/png",
+      "usage": [
+        "media play icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/play.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/play.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/refresh.png",
+      "sha256": "101d18adaba7c478bcf65e6a39e27da545d6e4eb88a0aff43eda47d5f409c7c1",
+      "media_type": "image/png",
+      "usage": [
+        "refresh button icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/refresh.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/refresh.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/settings(general).png",
+      "sha256": "da070779137d109cbc175a0c8c64eecf4dac0277b01ae9fde90babdad20e04bf",
+      "media_type": "image/png",
+      "usage": [
+        "settings tab icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/settings(general).png"
+        ],
+        "linux": [
+          "_internal/assets/icons/settings(general).png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/sound.png",
+      "sha256": "d1b08687a69d0743fa1cfe39608e6931740fb2dd7d7469d4e24269a833b52b39",
+      "media_type": "image/png",
+      "usage": [
+        "audio tab icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/sound.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/sound.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/shutdown.png",
+      "sha256": "964597788bd296f4843c7114b1e6af3899499c9eb3afa8da5a726180dca14bff",
+      "media_type": "image/png",
+      "usage": [
+        "shutdown button icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/shutdown.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/shutdown.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/updates.png",
+      "sha256": "da8f7dadb9aa1ece5bfee82e1d5568e8506eef656153f591c4f33cb46b990032",
+      "media_type": "image/png",
+      "usage": [
+        "updates and performance icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/updates.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/updates.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/visuals.png",
+      "sha256": "e3176bb051eae62705e309248ca5320c037c0c218b9612dc2452c63fd3cbfd48",
+      "media_type": "image/png",
+      "usage": [
+        "visuals tab icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/visuals.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/visuals.png"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/sounds/clip_captured.wav",
+      "sha256": "e0da4dd3382d3e91347c59796e904a775afbfb81ef3752defffbb9769bf2863b",
+      "media_type": "audio/wav",
+      "usage": [
+        "clip-captured notification"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/sounds/clip_captured.wav"
+        ],
+        "linux": [
+          "_internal/assets/sounds/clip_captured.wav"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/sounds/error.wav",
+      "sha256": "4af4ae3d084043b0c3cb7bda6943ad3ff10444c67722ca48c616b3a0827297a0",
+      "media_type": "audio/wav",
+      "usage": [
+        "error notification"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/sounds/error.wav"
+        ],
+        "linux": [
+          "_internal/assets/sounds/error.wav"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/sounds/screenshot_saved.wav",
+      "sha256": "80a3e9e313d6b825177eb5a82513c5907a81550d0d4d16e744f49ffb42356efb",
+      "media_type": "audio/wav",
+      "usage": [
+        "screenshot-saved notification"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/sounds/screenshot_saved.wav"
+        ],
+        "linux": [
+          "_internal/assets/sounds/screenshot_saved.wav"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/sounds/startup.wav",
+      "sha256": "56a04ecc28578f8cd83adfb2f37f2fa7d68ad3a7d29cb0068b6ec4cc556d4152",
+      "media_type": "audio/wav",
+      "usage": [
+        "startup notification"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/sounds/startup.wav"
+        ],
+        "linux": [
+          "_internal/assets/sounds/startup.wav"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/sounds/upload_failed.wav",
+      "sha256": "8e99c82a31e66f85a86d97df68c5fc05b0601dafd566b3b15e29b84770b35f1c",
+      "media_type": "audio/wav",
+      "usage": [
+        "upload-failed notification"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/sounds/upload_failed.wav"
+        ],
+        "linux": [
+          "_internal/assets/sounds/upload_failed.wav"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/sounds/upload_successful.wav",
+      "sha256": "9eb8a4605642b28663697bb8045434208aeb2198359d5c5ee2c236ed9bd62137",
+      "media_type": "audio/wav",
+      "usage": [
+        "upload-success notification"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/sounds/upload_successful.wav"
+        ],
+        "linux": [
+          "_internal/assets/sounds/upload_successful.wav"
+        ]
+      },
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/wizard_banner.bmp",
+      "sha256": "22c0a8a0d2687cb4fd903856988aca208487948c4f92b007d8b068947e95d45a",
+      "media_type": "image/bmp",
+      "usage": [
+        "legacy installer artwork retained in source but not embedded"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/wizard_small.bmp",
+      "sha256": "55448c510e3562627239f18cd7ad4e384654dc8abcda7a319d44ef99794c0852",
+      "media_type": "image/bmp",
+      "usage": [
+        "legacy installer artwork retained in source but not embedded"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-generator-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/fonts/Oswald-Regular.ttf",
+      "sha256": "0d9980da817ee71ad9c34bb46950fcf15dd53e928031f39d2e11ae19178ab826",
+      "media_type": "font/ttf",
+      "usage": [
+        "application regular interface font"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/fonts/Oswald-Regular.ttf"
+        ],
+        "linux": [
+          "_internal/assets/fonts/Oswald-Regular.ttf"
+        ]
+      },
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)",
+      "origin": "oswald-4.103-regular",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/fonts/Oswald-SemiBold.ttf",
+      "sha256": "8c5e61737c100d0a1ca87a9a1608afc53246b8a77f8d73c56b03406adc2d9282",
+      "media_type": "font/ttf",
+      "usage": [
+        "application semibold interface font"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/fonts/Oswald-SemiBold.ttf"
+        ],
+        "linux": [
+          "_internal/assets/fonts/Oswald-SemiBold.ttf"
+        ]
+      },
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2016 The Oswald Project Authors (https://github.com/googlefonts/OswaldFont)",
+      "origin": "oswald-4.103-semibold",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/camera.svg",
+      "sha256": "852987633643a36ae2ac2ba75ae306b7a4af1bf12fc602b4053ce63de70a919e",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/camera.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/camera.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/chevronleft.svg",
+      "sha256": "eb36867087cf0074c67029c848c749ae7bf40d2a058efdc48a346a3780858dac",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/chevronleft.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/chevronleft.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/chevronright.svg",
+      "sha256": "3cb67583cf220d219a490db86ee209645866d0619db36f47be04ea18f12f137b",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/chevronright.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/chevronright.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/clips.svg",
+      "sha256": "1c4d1fe273ccaf209f31983a0f448f4800e95e88e6d5ffb1c3a695a1c1f607b5",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/clips.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/clips.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/close.svg",
+      "sha256": "026a61b97ae9c76662d1ae2ecd42029e0fa56cb61ce948bf4c2edc22c8b19103",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/close.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/close.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/copylink.svg",
+      "sha256": "04fa1ee1894b458e4f6575293c0fcbbf8dcffc908c74aec0594260af68192a07",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/copylink.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/copylink.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/customise.svg",
+      "sha256": "95610614af94201e590e22571763538440afa11a8c3fb5f067c531ef0fa9e530",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/customise.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/customise.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/delete.svg",
+      "sha256": "429b3f711367f4072e89cd670346471fc73b26e061283d114f17323cbc8f11ac",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/delete.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/delete.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/dropdown.svg",
+      "sha256": "e2e2b9bdea6cc43937d3894b98df0c7207344fc9530c02aa896e75dcadc0daec",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/dropdown.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/dropdown.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/home.svg",
+      "sha256": "1c4d1fe273ccaf209f31983a0f448f4800e95e88e6d5ffb1c3a695a1c1f607b5",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/home.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/home.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/maximise.svg",
+      "sha256": "f608bf3e31c5fca36ff472f95932928ed20e1f6a6d89dc3683c6b3398090f0d3",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/maximise.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/maximise.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/minimise.svg",
+      "sha256": "450dbeda48d38f703b4c1ecbd3b17a70c0dd2b5ec1738d0f076bc60c77bd4b90",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/minimise.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/minimise.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/pause.svg",
+      "sha256": "2a3c86dc08ba30efbd4b9f021c1dd9ee7318be41541137e7069e17fc425a6446",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/pause.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/pause.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/performance.svg",
+      "sha256": "d5e13ffdcf86e32d19e2c62db1b743aadaf50526378ee83034c1de6c24f70b97",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/performance.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/performance.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/play.svg",
+      "sha256": "99287ca034fc58d3eb984111c50fe2277505ba8e9f8e6b1aba8243b053dded1b",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/play.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/play.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/plus.svg",
+      "sha256": "3fb969804f21bf7e3746d9a845a7eaed49d3c0c45c19ef70cd0f5d51de26128d",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/plus.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/plus.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/refresh.svg",
+      "sha256": "aa3b373577d10c4e4a2e695bca8a21875e0c4dfed52660c0ed5d581d5544554a",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/refresh.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/refresh.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/settings.svg",
+      "sha256": "52ec0340493277455b1f2e6a7e05dfdf0b05f0211b2728b1a8ad4633dd3acc9b",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/settings.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/settings.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/shortcuts.svg",
+      "sha256": "f43ecb9b857fffc8cf2108f69e510f05e70910d63a448ffa849d453f981ffc8c",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/shortcuts.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/shortcuts.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/shutdown.svg",
+      "sha256": "2aac6a5fadad6a25e866d6b7d214541f50da45fdbcd3804bf8a8291e45d82dad",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/shutdown.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/shutdown.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/sound.svg",
+      "sha256": "21107ee03ba994ac0f9f26808eef1e3f28268e4f7e4d983dae5c68c04c53d1c8",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/sound.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/sound.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/update.svg",
+      "sha256": "1b3f9dd2f5741465d0790817f75f6ecec76815fc4f7e95df32f5590ad7f1a555",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/update.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/update.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/upload.svg",
+      "sha256": "2c6b59d1f061056228a1176766a8b71fabc7a52ccd2713dc6dbe0ca0a328619d",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/upload.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/upload.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/visuals.svg",
+      "sha256": "f0166a1ec71eb48db378114e2cbd57700f4f690dc1bea73909c3a94df55ee698",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "application interface icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/visuals.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/visuals.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Software (project-supplied source artwork)",
+      "origin": "fthr-ui-reference-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/close-current.png",
+      "sha256": "2c4d0d0528d14077516799c032f3c0a2205688e29018dc1e776ed660f48afdf8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "GPL-3.0-only",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-108.png",
+      "sha256": "6278873a7ce8a218772da2b6456454d1ff1fd48439e8676e64ca503e022e7633",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-122.png",
+      "sha256": "4b0d4b07184be1adbb9e9aac208339bf89eb8782f363f220215b89341f2e3e35",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-135.png",
+      "sha256": "5d8685c5299fb373762d9e57ef9a28304eaab6f0c9dfbd703472ee89a2500d2a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-162.png",
+      "sha256": "e5abb277168e4a749e95143b0787754ed2b9f8f0f102729b553d7703d9f1caaa",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-216.png",
+      "sha256": "1c2dca7306dcf3b95b18fc9c17946634717dbf6b19b09d1ac4de5bfbf1af90c9",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-54.png",
+      "sha256": "246d54ea75cd401e38f02dbd5563b90a343e2b82cc96d3db6e83b54765095a6a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-68.png",
+      "sha256": "f01d327fb7f57c540960a47f3d6d113da8e0f88d287ef67b4b811a5bf84a61a3",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-81.png",
+      "sha256": "d715e657a069a5f97cccfcd1cd6d6cdc901c046003ef5d5dcee37e2f7d340554",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-95.png",
+      "sha256": "d42df6c61b3e8e1e5db65409c84f9098f063277992bc53852014d9980f7c725a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-108.png",
+      "sha256": "ef4346b591fa768b20a7ef3c43c4c7ad573381ead8a464354b2e53612769b05c",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-122.png",
+      "sha256": "207c2bb66038628ef71db363a65898b4941d183e2df08796bdc60ceed635f8af",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-135.png",
+      "sha256": "4ef03321501fcc2277c5f8219d14f4c04cf5c2bf0aa948c19f86de4aef23af85",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-162.png",
+      "sha256": "86a727ba9aaf247113ba489c7915a10d5024aa11e6f2ac7291b69da6c2cef370",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-216.png",
+      "sha256": "e50a242ade227a885408232006c036b10d08115e559bf74618586aee9fdac69a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-54.png",
+      "sha256": "5b5fcd265f5ad4a5f60be05b1a796f651eb39eae224074709940508a52e6cebe",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-68.png",
+      "sha256": "5db5b1b1b9cf5a9a3ddb3a83a1a5a3e4cfa90b0867ba7293bcf7c55cf484c3b0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-81.png",
+      "sha256": "9c66073a7cb732c62aa4cb418f459ead252f778862f3fe2e602cfd0ec4a2d4b1",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-95.png",
+      "sha256": "5d501d6130fb270159f9cc050ffd7abe52c2f7fc5ba016326179ef70077cbdbe",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-108.png",
+      "sha256": "7b49102a3fe961a71e6055f17a268159e39143f0d225e026117024cc45d39e24",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-122.png",
+      "sha256": "2f0a59b1ecac69f31c6faa64ab6c67118a46f3d2eb587ff446a73e7a40af973f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-135.png",
+      "sha256": "00c34e8b1fbbf2bbe5e7719c8c6700e91777c22cf9086175d7268293fc77962c",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-162.png",
+      "sha256": "27f7514a9b04c338430ea403b5b69a5223e554e8e783e230d4d637c6a20ec87a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-216.png",
+      "sha256": "4607ea1a72ae1d88a6a44b82cb2ead674df54dd44d2891d22c199e3304fafff8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-54.png",
+      "sha256": "34b203cf74e2abccfc70d7ee4d19a87fd2b47fbfad11c7bd8b30089ae295daf0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-68.png",
+      "sha256": "46619f97f8434784bce787dfdbb73f26a8a42423cce7a1111d10cc59de229c5a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-81.png",
+      "sha256": "c8d0167640046091d60370758c00cf46392eaf806b5747981ba3e9036b7da0ba",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-95.png",
+      "sha256": "3ac1bd9f0a31762e93fbc117cc3e3b4c3eb346108e6ec55353c6843c69618d0d",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-108.png",
+      "sha256": "b2cc27b12da0875632bde63ac210380becc0936ed4b461f6466cd92fb8a8e367",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-122.png",
+      "sha256": "2213d648fe012fb6b9a9f4ab5a2f19f69d136b095ea9cb47eee6570f547712b2",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-135.png",
+      "sha256": "be98c53a70d37ac7dc264dbba0768b6fcd3507d62900fa91756b360bd9b7c621",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-162.png",
+      "sha256": "bc876b2f180a678fddb94d400c3b1d54e6d555a5e644bb4f71d2c31532c9a054",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-216.png",
+      "sha256": "c189fe81df6ae3efcf605c2f396e555b89e519f247576f497a3f409342f1d9d4",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-54.png",
+      "sha256": "53bd8e25e5d50701cb694b612fd403f28ff2561cfb41c0c6d0dd52d389ffcb37",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-68.png",
+      "sha256": "d5d091fb56814348397f40b37a442f3319a219cb9164f3d4f67e679307aa447c",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-81.png",
+      "sha256": "0d12657c460d2c88e434142ab50bb780f94be92756847d3baa6fd11b0ded3fd5",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-95.png",
+      "sha256": "3eee2c6e2f1f9082db7e804ec8e1f9769fcc9a50da260a1c3d7cbc05e2975b53",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-108.png",
+      "sha256": "ef4346b591fa768b20a7ef3c43c4c7ad573381ead8a464354b2e53612769b05c",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-122.png",
+      "sha256": "207c2bb66038628ef71db363a65898b4941d183e2df08796bdc60ceed635f8af",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-135.png",
+      "sha256": "4ef03321501fcc2277c5f8219d14f4c04cf5c2bf0aa948c19f86de4aef23af85",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-162.png",
+      "sha256": "86a727ba9aaf247113ba489c7915a10d5024aa11e6f2ac7291b69da6c2cef370",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-216.png",
+      "sha256": "e50a242ade227a885408232006c036b10d08115e559bf74618586aee9fdac69a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-54.png",
+      "sha256": "5b5fcd265f5ad4a5f60be05b1a796f651eb39eae224074709940508a52e6cebe",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-68.png",
+      "sha256": "5db5b1b1b9cf5a9a3ddb3a83a1a5a3e4cfa90b0867ba7293bcf7c55cf484c3b0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-81.png",
+      "sha256": "9c66073a7cb732c62aa4cb418f459ead252f778862f3fe2e602cfd0ec4a2d4b1",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-95.png",
+      "sha256": "5d501d6130fb270159f9cc050ffd7abe52c2f7fc5ba016326179ef70077cbdbe",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-108.png",
+      "sha256": "9fc3094887449f2ea6be25c94812cb39c50b8fd78de13b1ec85786b6c844c8a8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-122.png",
+      "sha256": "4caf399fa806196f3a678b179091efdba79c4db41413c3bbb2feb60314ec6433",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-135.png",
+      "sha256": "9431a559a84bbe9a4245b7e91d02db52302a9a350a19da0118012004d2648924",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-162.png",
+      "sha256": "91207997bbca32d50bee54064e2596fc804ff3a77f014100634dce5e8af3695a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-216.png",
+      "sha256": "2627016cf861f5f750159c35bcc689cce1cf1b6167cc2e870b6c5da984ea2ed8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-54.png",
+      "sha256": "ac9dc637177fbeb005472b57ea2574f4e0b58cc91f910ca0d80b22ce8c31fef0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-68.png",
+      "sha256": "8239845479c18729ec6de38c3d62995755ae103d68b208710684105241badd64",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-81.png",
+      "sha256": "8d94f63a90f013dbe0e732626a2f5d50c0058e8d88b3bca34ca32256e5e0f7f0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-95.png",
+      "sha256": "ddfd42118f1282f888e7eec9e493cb911d14668a8d738a1a02c4db87b77e23c8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-108.png",
+      "sha256": "660c4a970d432e411ffa2af8d94be3072e5a53af86eb9b296671628a4e12140d",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-122.png",
+      "sha256": "d0b26a5aa3e7c14a94f490a345fe75825dcd01090f822b2dcb7bf3dd71cb6e0c",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-135.png",
+      "sha256": "a366cc8cadd171276de95a116b6581a23ada4db816381e05a812331f3c588088",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-162.png",
+      "sha256": "ae8910fd51c3ffb0465ba3e60a3b63e8fab6e278bb015c293d8ced9d901c8ced",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-216.png",
+      "sha256": "ef45d48d4d6fb239c2a332d396a626a95a4d76033b04735f0a02e23b6ecf33ca",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-54.png",
+      "sha256": "49ed06bd3eb4d4d141be2b934a4b67a6a669bc45b83409e0a8222ba2517abb48",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-68.png",
+      "sha256": "0aa316d200c7491f76ff65965c081e079521ea86351ec8ae61e6231fae7323bb",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-81.png",
+      "sha256": "3a4468cd8448de923b5b5e2654f193cdd8aa3f344c21163841d204d544cc015f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-95.png",
+      "sha256": "ef9ea3259de3dcfa0afdee6f7251607e1e556b71e65054f50bd9a010d9b0ca9f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-108.png",
+      "sha256": "ef4346b591fa768b20a7ef3c43c4c7ad573381ead8a464354b2e53612769b05c",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-122.png",
+      "sha256": "207c2bb66038628ef71db363a65898b4941d183e2df08796bdc60ceed635f8af",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-135.png",
+      "sha256": "4ef03321501fcc2277c5f8219d14f4c04cf5c2bf0aa948c19f86de4aef23af85",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-162.png",
+      "sha256": "86a727ba9aaf247113ba489c7915a10d5024aa11e6f2ac7291b69da6c2cef370",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-216.png",
+      "sha256": "e50a242ade227a885408232006c036b10d08115e559bf74618586aee9fdac69a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-54.png",
+      "sha256": "5b5fcd265f5ad4a5f60be05b1a796f651eb39eae224074709940508a52e6cebe",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-68.png",
+      "sha256": "5db5b1b1b9cf5a9a3ddb3a83a1a5a3e4cfa90b0867ba7293bcf7c55cf484c3b0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-81.png",
+      "sha256": "9c66073a7cb732c62aa4cb418f459ead252f778862f3fe2e602cfd0ec4a2d4b1",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-95.png",
+      "sha256": "5d501d6130fb270159f9cc050ffd7abe52c2f7fc5ba016326179ef70077cbdbe",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-108.png",
+      "sha256": "53b07ff95aa5ff3e51be0931d312f61984990875b376f90eebe12ff420249a65",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-122.png",
+      "sha256": "e8942eda0393a5c76eaf79b89d054bd0241ac7f58e397bc3532813bafc8c2246",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-135.png",
+      "sha256": "dfe675300262c6e31f90013b806584632c97b6313d46da36bd857ac79bd99fa8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-162.png",
+      "sha256": "9165a8ad24a348e6976d039a896aaf1d0862c0b4469076d85bf8208647646c1b",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-216.png",
+      "sha256": "bd5ffd6d6a5294180e13062dcdf6ef9a90929f1f7fe30324be797ca20e95145f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-54.png",
+      "sha256": "b30d4452d9122cc5633e372aa838b3d2880b106c385f5a57e610a6fb26527870",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-68.png",
+      "sha256": "05422f4fef04b461923620e262e5656d0137ea200ab1e597d4570c48f140b9a4",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-81.png",
+      "sha256": "6b3b8ffbe748033599002662025283860eba28852a8c457f60e96de0ecb9c39d",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-95.png",
+      "sha256": "6d55701334aee413c01b2ce233e292914013a776ab92e9ebd58d2945dd5e6e43",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/kofi_symbol.png",
+      "sha256": "6b0f958d50f68c84e235473a151f9e365a02e5a9abae4de63048d5f1210c6637",
+      "media_type": "image/png",
+      "usage": [
+        "Donation button linking to the project Ko-fi page"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/kofi_symbol.png"
+        ],
+        "linux": [
+          "_internal/assets/icons/kofi_symbol.png"
+        ]
+      },
+      "packaging_references": [
+        "FTHR_UI/main.py"
+      ],
+      "license": "Ko-fi promotional brand-asset permission; subject to content guidelines",
+      "copyright": "Ko-fi / Ko-fi Labs Limited",
+      "origin": "kofi-promotional-symbol",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/plugins.svg",
+      "sha256": "d87ca02ce4a39dcb9d5acdadba0d1ff81996b8ce386578b5ec93aa64cf839746",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "Plugins navigation icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/plugins.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/plugins.svg"
+        ]
+      },
+      "license": "GPL-3.0-only",
+      "copyright": "FTHR project contributors",
+      "origin": "fthr-workspace-plugin-svg",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/icons/info.svg",
+      "sha256": "068dba2d006ab5b7551c4144b29cf82175c97ca60435b3556d5afbca3b496760",
+      "media_type": "image/svg+xml",
+      "usage": [
+        "Settings help icon"
+      ],
+      "distributions": [
+        "windows",
+        "linux"
+      ],
+      "artifact_paths": {
+        "windows": [
+          "_internal/assets/icons/info.svg"
+        ],
+        "linux": [
+          "_internal/assets/icons/info.svg"
+        ]
+      },
+      "packaging_references": [
+        "FTHR_UI/ui/settings_layout.py"
+      ],
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 FTHR-Community",
+      "origin": "fthr-info-geometry-20261107",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-24.png",
+      "sha256": "5f3ee1e111e567d815281026ae2edd67df90b908b8defc70d71a79c776a5ad82",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-30.png",
+      "sha256": "5191a35b926c3a0cfb4b447da759a4897226f2a6c68f1556e1f544f93d149e8d",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-36.png",
+      "sha256": "0e4376b7a46c29c26dc7893a28c19b090ce96fb9579661a8b0a4e750614c7f0e",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-48.png",
+      "sha256": "4f90a04c3cb3cc5bbe1d223c246e3b4450ecefb9e9e09dcce043e65d038cf80e",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-active-72.png",
+      "sha256": "6d7f30421322a63c1b50256043b8cb6987618c9ce8241cc725ed5a846da260e0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-24.png",
+      "sha256": "e07d3ed3b615b8ed6bb8c052f7b73aec92772a7515cd18690b68a5134dd3a759",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-30.png",
+      "sha256": "92cdd67e963cf5739c2649d2c0c6e502672d0d857cafc93c0622d12075f8f5dc",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-36.png",
+      "sha256": "84f4069715b707ab5b8d1f91f5d4a4551b74de1e5870b699a7f0a13ea735ce3f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-48.png",
+      "sha256": "89c2becbc15f2abb3cd1572ea4dccf7975c45b3ff02fc752be2897e932159b73",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-done-72.png",
+      "sha256": "513d792d2a99e7c699bf6d99e4d6763a89511d6583fc4b538f57ec83b7f47179",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-24.png",
+      "sha256": "42f73a77e51841ab156ec17785a4e9d876828f4ab3e190cf82ad37eaa496fa61",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-30.png",
+      "sha256": "2e808a4459ee9b4a95c792857ee1d414d2eb897afc5df2c1ebf2fcf3e6784bbc",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-36.png",
+      "sha256": "d9f7dbad768be69a653414fd3b37fa7c8523007f8d58512cfb1a3674703ae3ef",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-48.png",
+      "sha256": "7d31ea899db60634abe5718efd1405d67b98d033774a628a67e8d40767f6c5d0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-1-pending-72.png",
+      "sha256": "c41a868eb1c81f4fa5835c04864e40e40006716999230c89b230b8366bd40617",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-24.png",
+      "sha256": "5acec6fa749fba751f55aecb2fa843c679fe6d9792c2ccaa9b490391150e3429",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-30.png",
+      "sha256": "8e165eb426342ba0f3d61412b3e2034df3c86ceadb3ad47870b3e7c3cbc1fc66",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-36.png",
+      "sha256": "79f1bf2191b3755f1a65ee0cdf34505809167e47b931a825d564de8220d8f4e3",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-48.png",
+      "sha256": "1c500681b4e2f122cf587f7ac11c78aaec9f96320f51fe03c2edb1ba879323a8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-active-72.png",
+      "sha256": "2fcb64a4a19f668c50e805fe460307669746d692968051be6d1393f79fee2f8a",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-24.png",
+      "sha256": "e07d3ed3b615b8ed6bb8c052f7b73aec92772a7515cd18690b68a5134dd3a759",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-30.png",
+      "sha256": "92cdd67e963cf5739c2649d2c0c6e502672d0d857cafc93c0622d12075f8f5dc",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-36.png",
+      "sha256": "84f4069715b707ab5b8d1f91f5d4a4551b74de1e5870b699a7f0a13ea735ce3f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-48.png",
+      "sha256": "89c2becbc15f2abb3cd1572ea4dccf7975c45b3ff02fc752be2897e932159b73",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-done-72.png",
+      "sha256": "513d792d2a99e7c699bf6d99e4d6763a89511d6583fc4b538f57ec83b7f47179",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-24.png",
+      "sha256": "06d6dec017f5aae79d5bba70aaff69881aec109da7553539cbd73c3f5cfac996",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-30.png",
+      "sha256": "7645599109bbef6213fa69ae97aaf3755f826297c0630f9d99c862cff9659554",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-36.png",
+      "sha256": "3197cf381ffbb19a1ccf6105eb0fbeb60787e2b433c33c270caf8344f8ea61cf",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-48.png",
+      "sha256": "2b9ea6229b27625a32db775008250444a16d7d95f19a12a87b41c6694d2febb3",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-2-pending-72.png",
+      "sha256": "b90c920621fc66e84a9671bde0c3e1079a25638a99b96b9c8f1da8cf85e6ec5d",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-24.png",
+      "sha256": "98afd6930fdeee0c6c80ec7ebec64a1726cc853d430c205316364126123983b8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-30.png",
+      "sha256": "3e4b343efbebaac7291c60285e2e2c0f35917fe1c6be066af4b420330bedb466",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-36.png",
+      "sha256": "4509dd5bc7c4521533687db4f97d3cb3af6785b62dccca65fe65f98455d1a701",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-48.png",
+      "sha256": "17e2f2d82bc1a0752de434421b0ab8bcd5f4688de5c5a4bb781a53d783c1fcb5",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-active-72.png",
+      "sha256": "6495b217fc84ba805b0f5c117b9dece6a3b57a6d9550cc4d2fbd7e5abb014164",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-24.png",
+      "sha256": "e07d3ed3b615b8ed6bb8c052f7b73aec92772a7515cd18690b68a5134dd3a759",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-30.png",
+      "sha256": "92cdd67e963cf5739c2649d2c0c6e502672d0d857cafc93c0622d12075f8f5dc",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-36.png",
+      "sha256": "84f4069715b707ab5b8d1f91f5d4a4551b74de1e5870b699a7f0a13ea735ce3f",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-48.png",
+      "sha256": "89c2becbc15f2abb3cd1572ea4dccf7975c45b3ff02fc752be2897e932159b73",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-done-72.png",
+      "sha256": "513d792d2a99e7c699bf6d99e4d6763a89511d6583fc4b538f57ec83b7f47179",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-24.png",
+      "sha256": "725e30081c8775834848547a300987fa10a9bea4b3672292169d12e2bd4d3bd0",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-30.png",
+      "sha256": "243aaaf5de87c8717a38e5b4b2c02fb7e77f3f12a4a273683369c40592a4417d",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-36.png",
+      "sha256": "9eca0b66c73e1a94c9c79e274ed7c1e0a90c86be29942c836c1c4c6625f5b923",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-48.png",
+      "sha256": "656c4be6c8662c945517cea4a44ce6785933016b8b7cbe5fdaf064fe530687ef",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "installer_assets/polished/step-3-pending-72.png",
+      "sha256": "5d00158ae4e9e550eb9073e12614d30d98c752b9336d054fa0944b0c7d5946b8",
+      "media_type": "image/png",
+      "usage": [
+        "Windows installer artwork"
+      ],
+      "distributions": [],
+      "artifact_paths": {},
+      "license": "MIT; font rendering from OFL-1.1 Oswald",
+      "copyright": "Copyright (c) 2026 FTHR-Community; close artwork: FTHR-Software; font: The Oswald Project Authors",
+      "origin": "fthr-installer-polish-v1",
+      "redistribution_status": "approved"
+    },
+    {
+      "path": "FTHR_UI/assets/gary.png",
+      "sha256": "4ccfb741b009977f0af444ba114c08340a070769d250dd163e279a28ccdc8571",
+      "media_type": "image/png",
+      "usage": [
+        "Legacy upstream Gary image retained for source compatibility"
+      ],
+      "distributions": [
+        "source"
+      ],
+      "artifact_paths": {},
+      "packaging_references": [],
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 Haakon Schaller, trading as FTHR-Software",
+      "origin": "fthr-original-gary",
+      "redistribution_status": "approved"
+    }
   ]
 }

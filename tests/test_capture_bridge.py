@@ -1,9 +1,12 @@
-﻿import ctypes
+import ctypes
 import sys
+import threading
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent / 'FTHR_UI'))
 
+import core.capture_bridge as capture_bridge_module
 from core.capture_bridge import CaptureBridge, SharedMemoryLayout, CommandType, ResponseType
+from core.capture_health import CaptureHealthFlag
 
 
 def _make_fake_layout():
@@ -15,14 +18,27 @@ def _make_fake_layout():
 
 class _FakeBridge(CaptureBridge):
     """CaptureBridge subclass backed by in-process fake layout."""
+    def __new__(cls, layout):
+        return object.__new__(cls)
+
     def __init__(self, layout):
+        self._mapping_lock = threading.RLock()
         self._layout = layout
         self._initialized = True
 
 
-def test_set_encoder_config_writes_fields():
+def test_set_encoder_config_writes_fields(monkeypatch):
+    monkeypatch.setattr(CaptureBridge, '_instance', None)
+    cold_bridge = CaptureBridge()
+    assert type(cold_bridge) is CaptureBridge
+    assert cold_bridge._layout is None
+    assert cold_bridge._initialized is False
     layout, buf = _make_fake_layout()
     bridge = _FakeBridge(layout)
+    assert isinstance(bridge, _FakeBridge)
+    assert bridge._layout is layout
+    assert CaptureBridge._instance is cold_bridge
+    assert cold_bridge._layout is None
     result = bridge.set_encoder_config('hevc', 5)
     assert result is True
     assert layout.cfg_codec_pref == 2           # hevc = 2
@@ -73,13 +89,39 @@ def test_get_status_returns_stable_python_numeric_types():
     assert type(status['content_luma_mean']) is float
 
 
+def test_windows_save_error_is_not_exposed_as_capture_failure(monkeypatch):
+    layout, buf = _make_fake_layout()
+    bridge = _FakeBridge(layout)
+    layout.engine_string = _encode_engine_string('Save was declined')
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    layout.capture_health_flags = int(CaptureHealthFlag.BACKEND_FAILED)
+    assert bridge.get_status()['capture_failure_detail'] == ''
+
+
 def test_set_encoder_config_clamps_preset():
     layout, buf = _make_fake_layout()
     bridge = _FakeBridge(layout)
     bridge.set_encoder_config('h264', 0)    # below min
     assert layout.cfg_preset == 1
+    layout.ui_command = CommandType.NONE  # the engine consumed the command
     bridge.set_encoder_config('h264', 99)   # above max
     assert layout.cfg_preset == 7
+
+
+def test_anchored_save_requires_native_capability_and_transmits_full_boundary():
+    layout, _ = _make_fake_layout()
+    bridge = _FakeBridge(layout)
+    deadline = 0x0123_4567_89AB_CDEF
+
+    assert not bridge.supports_clip_boundary()
+    assert not bridge.save_clip('clip.mp4', 35, end_monotonic_ns=deadline)
+    assert layout.ui_command == CommandType.NONE
+    layout.capture_health_flags = bridge.CLIP_BOUNDARY_CAPABILITY
+    assert bridge.supports_clip_boundary()
+    assert bridge.save_clip('clip.mp4', 35, end_monotonic_ns=deadline)
+    assert layout.ui_command == CommandType.SAVE_CLIP_AT
+    assert (layout.ui_param3 << 32) | layout.ui_param2 == deadline
+    assert layout.ui_param1 == 35
 
 
 def test_save_clip_submits_without_blocking():
@@ -136,8 +178,30 @@ def test_save_clip_does_not_touch_engine_response():
 def test_save_clip_refuses_when_disconnected():
     layout, buf = _make_fake_layout()
     bridge = _FakeBridge(layout)
+    layout.ui_param1 = 30
+    layout.ui_param2 = 17
+    layout.ui_string = ('pending-marker' if sys.platform == 'win32'
+                        else b'pending-marker')
+    layout.engine_response = ResponseType.CLIP_SAVED
     layout.is_initialized = False
+    before = bytes(buf)
     assert bridge.save_clip(_a_path(), 30) is False
+    assert bytes(buf) == before
+
+
+def test_busy_command_preserves_existing_payload_and_command():
+    layout, buf = _make_fake_layout()
+    bridge = _FakeBridge(layout)
+    layout.ui_command = CommandType.MARK_HIGHLIGHT
+    layout.ui_param1 = 123
+    pending_string = ('pending-marker' if sys.platform == 'win32'
+                      else b'pending-marker')
+    layout.ui_string = pending_string
+
+    assert bridge.save_clip(_a_path(), 30) is False
+    assert layout.ui_command == CommandType.MARK_HIGHLIGHT
+    assert layout.ui_param1 == 123
+    assert layout.ui_string == pending_string
 
 
 def test_bridge_has_no_second_response_consumer():
@@ -145,6 +209,89 @@ def test_bridge_has_no_second_response_consumer():
     auto-consuming poller are gone and must not come back."""
     assert not hasattr(CaptureBridge, 'wait_for_clip_completion')
     assert not hasattr(CaptureBridge, 'poll_async_result')
+
+
+
+
+def test_shutdown_does_not_clear_a_replacement_singleton():
+    previous = CaptureBridge._instance
+    try:
+        CaptureBridge._instance = None
+        bridge = CaptureBridge()
+        replacement = object()
+        CaptureBridge._instance = replacement
+
+        bridge.shutdown()
+
+        assert CaptureBridge._instance is replacement
+    finally:
+        CaptureBridge._instance = previous
+
+
+def test_windows_initialize_and_shutdown_serialize_mapping_lifetime(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'win32')
+    import threading
+    from types import SimpleNamespace
+
+    previous = CaptureBridge._instance
+    entered_map = threading.Event()
+    release_map = threading.Event()
+    shutdown_finished = threading.Event()
+    unmaps = []
+    mapping = (ctypes.c_byte * ctypes.sizeof(SharedMemoryLayout))()
+    layout = SharedMemoryLayout.from_buffer(mapping)
+    layout.is_initialized = True
+    pointer = ctypes.addressof(mapping)
+
+    def open_mapping(*_args):
+        return 42
+
+    def map_view(*_args):
+        entered_map.set()
+        assert release_map.wait(2)
+        return pointer
+
+    def unmap_view(value):
+        unmaps.append(value.value)
+        return True
+
+    def close_handle(_handle):
+        return True
+
+    kernel32 = SimpleNamespace(
+        OpenFileMappingW=open_mapping,
+        MapViewOfFile=map_view,
+        UnmapViewOfFile=unmap_view,
+        CloseHandle=close_handle,
+    )
+    try:
+        CaptureBridge._instance = None
+        bridge = CaptureBridge()
+        monkeypatch.setattr(
+            capture_bridge_module.ctypes, 'windll',
+            SimpleNamespace(kernel32=kernel32), raising=False)
+        results = []
+        initializer = threading.Thread(
+            target=lambda: results.append(bridge.initialize()))
+        initializer.start()
+        assert entered_map.wait(1)
+
+        shutdown = threading.Thread(
+            target=lambda: (bridge.shutdown(), shutdown_finished.set()))
+        shutdown.start()
+        assert not shutdown_finished.wait(0.05)
+
+        release_map.set()
+        initializer.join(2)
+        shutdown.join(2)
+
+        assert results == [True]
+        assert shutdown_finished.is_set()
+        assert unmaps == [pointer]
+        assert bridge._initialized is False
+    finally:
+        release_map.set()
+        CaptureBridge._instance = previous
 
 
 def test_peek_does_not_consume():
@@ -198,6 +345,7 @@ def test_ack_is_delivered_once_and_rearmed_for_next_save():
     bridge = _FakeBridge(layout)
     for _ in range(3):
         assert bridge.save_clip(_a_path(), 5)
+        layout.ui_command = CommandType.NONE  # the engine consumed the command
         layout.engine_response = ResponseType.SAVE_STARTED
         assert bridge.peek_save_response() == ('started', '')
         assert bridge.consume_save_response('started')
@@ -229,6 +377,27 @@ def test_manual_recording_responses_have_an_independent_consumer():
     assert bridge.peek_manual_recording_response() == ('started', '')
     assert bridge.consume_manual_recording_response()
     assert layout.engine_response == ResponseType.NONE
+
+
+def test_linux_manual_recording_requires_capability_and_a_complete_utf8_path():
+    if sys.platform == 'win32':
+        import pytest
+        pytest.skip('Linux wire layout')
+    layout, _ = _make_fake_layout()
+    bridge = _FakeBridge(layout)
+    assert not bridge.start_manual_recording('/tmp/test.mp4')
+    assert not bridge.stop_manual_recording()
+    layout.capture_health_flags = CaptureBridge.MANUAL_RECORDING_CAPABILITY
+    assert not bridge.start_manual_recording('é' * 512)
+    assert not bridge.start_manual_recording('/tmp/test\x00.mp4')
+    assert layout.ui_command == CommandType.NONE
+    path = '/tmp/séance.mp4'
+    assert bridge.start_manual_recording(path)
+    assert layout.ui_command == CommandType.START_MANUAL_RECORDING
+    assert layout.ui_string == path.encode()
+    layout.ui_command = CommandType.NONE
+    assert bridge.stop_manual_recording()
+    assert layout.ui_command == CommandType.STOP_MANUAL_RECORDING
 
 
 def test_manual_recording_error_is_not_misread_as_save_failure():
@@ -279,57 +448,3 @@ def _a_path() -> str:
 def _encode_engine_string(text: str):
     """engine_string is wchar on Windows and raw bytes on Linux."""
     return text if sys.platform == 'win32' else text.encode('utf-8')
-
-
-def test_get_status_exposes_failure_detail_only_with_backend_failed():
-    from core.capture_health import CaptureHealthFlag
-
-    layout, buf = _make_fake_layout()
-    bridge = _FakeBridge(layout)
-    layout.engine_string = _encode_engine_string(
-        "Screen sharing was declined in the desktop's dialog.")
-
-    # engine_string also carries save results; it is only a capture failure
-    # detail while the engine publishes BACKEND_FAILED alongside it.
-    layout.capture_health_flags = CaptureHealthFlag.ACTIVE
-    assert bridge.get_status()['capture_failure_detail'] == ''
-
-    layout.capture_health_flags = CaptureHealthFlag.BACKEND_FAILED
-    # Only the Linux engine writes the reason there; on Windows the string
-    # still holds the last save error, so the bridge reports nothing.
-    expected = ('' if sys.platform == 'win32'
-                else "Screen sharing was declined in the desktop's dialog.")
-    assert bridge.get_status()['capture_failure_detail'] == expected
-
-
-def test_linux_connect_before_engine_ready_returns_false_without_buffererror():
-    import os
-    import uuid
-
-    import pytest
-
-    if not sys.platform.startswith('linux') or not os.path.isdir('/dev/shm'):
-        pytest.skip('POSIX shared memory in /dev/shm is Linux-only')
-
-    # A private segment shaped like the engine's, still marked uninitialised:
-    # the window between the engine creating the mapping and finishing
-    # startup, which the UI's connect loop polls through.
-    name = f'FTHR_SharedMemory_test_{uuid.uuid4().hex}'
-    path = f'/dev/shm/{name}'
-    with open(path, 'wb') as handle:
-        handle.write(b'\0' * ctypes.sizeof(SharedMemoryLayout))
-    try:
-        # Bypass the process-wide singleton so no real bridge state leaks.
-        bridge = object.__new__(CaptureBridge)
-        bridge._initialized = False
-        bridge._linux_mmap = None
-        bridge._layout = None
-        bridge._logged_read_errors = set()
-        bridge.SHARED_MEM_NAME = name
-
-        assert bridge._initialize_linux() is False   # used to raise BufferError
-        assert bridge._layout is None
-        assert bridge._linux_mmap is None
-        assert bridge._initialize_linux() is False   # and stays retryable
-    finally:
-        os.unlink(path)

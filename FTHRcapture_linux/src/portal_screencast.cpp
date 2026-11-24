@@ -33,9 +33,8 @@ constexpr int kPollSliceMs = 50;
 // without user interaction.
 constexpr int kMethodReplyTimeoutMs = 5000;
 
-// SelectSources `types`: 1 = MONITOR. Window and virtual sources are not
-// offered because the engine encodes one desktop output.
 constexpr uint32_t kSourceTypeMonitor = 1;
+constexpr uint32_t kSourceTypeWindow = 2;
 
 struct DictWriter {
     const DBusApi& api;
@@ -639,7 +638,7 @@ PortalOutcome PortalScreenCastSession::Open(const PortalScreenCastOptions& optio
                 return false;
             DictWriter dict(api_, &it);
             dict.AddString("handle_token", pending_token_);
-            dict.AddUint32("types", kSourceTypeMonitor);
+            dict.AddUint32("types", options.window_only ? kSourceTypeWindow : kSourceTypeMonitor);
             dict.AddBool("multiple", false);
             dict.AddUint32("cursor_mode", options.cursor_mode);
             dict.AddUint32("persist_mode", options.persist_mode);
@@ -677,6 +676,10 @@ PortalOutcome PortalScreenCastSession::Open(const PortalScreenCastOptions& optio
     }
     if (response.streams.empty()) {
         if (error) *error = "Start succeeded without any stream";
+        return PortalOutcome::Failed;
+    }
+    if (options.window_only && !IsSinglePortalWindow(response.streams)) {
+        if (error) *error = "The portal did not confirm a single window; no capture stream was opened.";
         return PortalOutcome::Failed;
     }
     streams_ = std::move(response.streams);
@@ -745,3 +748,4 @@ void PortalScreenCastSession::CloseSession() {
 }
 
 } // namespace fthr
+

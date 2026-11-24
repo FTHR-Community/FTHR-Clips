@@ -7,11 +7,6 @@ import sys as _sys
 ROOT       = Path(SPECPATH)
 UI_DIR     = ROOT / 'FTHR_UI'
 ASSETS_DIR = UI_DIR / 'assets'
-PLUGIN_BUNDLE = ROOT / 'plugin-packages' / 'FTHR-Uploader-linux.fthrplugin'
-if not PLUGIN_BUNDLE.is_file():
-    raise SystemExit(
-        f'FTHR_linux.spec: missing {PLUGIN_BUNDLE}. '
-        'Run tools/build_linux_uploader.py first.')
 ENGINE_BIN = ROOT / 'FTHRcapture_linux' / 'build' / 'FTHRclips'
 PLAYBACK_MIXER = ROOT / 'FTHRcapture_linux' / 'build' / 'libFTHRPlaybackMixer.so'
 
@@ -39,7 +34,7 @@ _QT6_PLUGIN_DEST = Path('PySide6') / _QT6_PLUG_REL
 
 _SKIPPED_QT_PLUGINS = {
     # The wheel plugin targets libtiff.so.5, which is not shipped by the wheel
-    # and is unavailable on the Ubuntu 22.04 build baseline. FTHR
+    # and is unavailable on the supported Ubuntu 24.04 build baseline. FTHR
     # does not load TIFF assets, so carrying a plugin that cannot load is worse
     # than omitting that optional format handler.
     'libqtiff.so',
@@ -122,18 +117,6 @@ if len(_FFMPEG_LIBS) < 7:
         f'found {len(_FFMPEG_LIBS)}. Re-run '
         f'`python tools/fetch_third_party.py --ffmpeg-linux --force`.')
 
-# The CLI tools the exporter and watermarking shell out to. RPATH
-# `$ORIGIN/../lib:$ORIGIN` (patched by fetch_third_party.py) resolves the
-# libraries beside them in _internal/. Verified by banner/NEEDED/RPATH in the
-# licence gate; strip=True is fine because they are not hash-pinned.
-_FFMPEG_TOOLS = [_FFMPEG_ROOT / 'bin' / n for n in ('ffmpeg', 'ffprobe')]
-_missing_tools = [p.name for p in _FFMPEG_TOOLS if not p.is_file()]
-if _missing_tools:
-    raise SystemExit(
-        'FTHR_linux.spec: the pinned FFmpeg CLI tools are missing: '
-        f'{", ".join(_missing_tools)} (expected in {_FFMPEG_ROOT / "bin"}).\n'
-        '  Re-run `python tools/fetch_third_party.py --ffmpeg-linux --force`.')
-
 a = Analysis(
     [str(UI_DIR / 'main.py')],
     pathex=[str(UI_DIR)],
@@ -143,7 +126,6 @@ a = Analysis(
         (_PORTAUDIO, '.'),
         # The verified LGPL FFmpeg the engine was built against.
         *[(str(p), '.') for p in _FFMPEG_LIBS],
-        *[(str(p), '.') for p in _FFMPEG_TOOLS],
         *_so('platforms'),
         *_so('wayland-decoration-client'),
         *_so('wayland-shell-integration'),
@@ -154,8 +136,6 @@ a = Analysis(
         (str(ASSETS_DIR / 'favicon.ico'),    'assets'),
         (str(ASSETS_DIR / 'fthr_logo.png'),  'assets'),
         (str(ASSETS_DIR / 'preview_desktop.png'), 'assets'),
-        (str(ASSETS_DIR / 'gary.png'), 'assets'),
-        (str(PLUGIN_BUNDLE), 'plugin-packages'),
         # Licence paperwork must travel INSIDE the bundle (AUDIT-005), so a
         # portable copy is as complete as an installed one.
         (str(ROOT / 'LICENSE'), '.'),
@@ -170,18 +150,21 @@ a = Analysis(
         *_asset_tree(ASSETS_DIR / 'fonts',   'assets/fonts'),
         *_asset_tree(ASSETS_DIR / 'icons',   'assets/icons'),
         *_asset_tree(ASSETS_DIR / 'sounds',  'assets/sounds'),
+        (str(UI_DIR / 'ui' / 'qml'), 'ui/qml'),
     ],
     hiddenimports=[
         'PySide6.QtDBus',
         'PySide6.QtMultimedia',
         'PySide6.QtMultimediaWidgets',
-        'sounddevice',
-        'numpy',
-        'cv2',
+        'PySide6.QtQml',
+        'PySide6.QtQuick',
+        'PySide6.QtQuickWidgets',
         'jeepney',
         'jeepney.io.blocking',
         'jeepney.io.threading',
-        'core.portal_shortcuts',
+        'sounddevice',
+        'numpy',
+        'cv2',
         # UI submodules
         'ui.capture_card',
         'ui.capture_card_client',
@@ -214,8 +197,9 @@ a = Analysis(
         # Exclude imageio_ffmpeg; use the project-pinned FFmpeg runtime beside
         # the engine. See core/ffmpeg_tools.py.
         'imageio_ffmpeg',
-        # Qt modules we don't use (Widgets-only app)
-        'PySide6.QtQuick', 'PySide6.QtQml', 'PySide6.QtWebEngine',
+        # Quick/QML power the shared video preview; keep their runtime.
+        'PySide6.QtWebEngine',
+        'PySide6.QtWebEngineWidgets', 'core.keyboard_browser_source',
         'PySide6.QtWebEngineCore', 'PySide6.QtBluetooth', 'PySide6.QtPositioning',
         'PySide6.QtSensors', 'PySide6.QtLocation', 'PySide6.Qt3D',
         'PySide6.QtPdf', 'PySide6.QtPdfWidgets', 'PySide6.QtNfc',
@@ -226,7 +210,7 @@ a = Analysis(
         'PySide6.QtQuick3D', 'PySide6.QtVirtualKeyboard',
         'PySide6.QtWaylandCompositor',
         # Standard library bloat
-        'tkinter', 'unittest', 'html', 'xmlrpc',
+        'tkinter', 'unittest', 'xmlrpc',
         'xml', 'pydoc', 'doctest', 'difflib', 'ftplib', 'imaplib',
         'poplib', 'smtplib', 'telnetlib', 'nntplib',
         # Scientific stack not used
@@ -237,28 +221,28 @@ a = Analysis(
 )
 
 # QtGui's generic hook also sees the optional Virtual Keyboard plugin. It is a
-# GPL-only Qt module and drags in unused QML/Quick libraries. Excludes stop
+# GPL-only Qt module. Excludes stop
 # Python imports but not hook-added binaries, so filter the actual artifact
 # TOCs as a second, deterministic boundary.
-# The compiler runtime stays on the host. PyInstaller puts _internal first on
-# LD_LIBRARY_PATH, so a bundled libstdc++/libgcc_s built on the Ubuntu 22.04
-# baseline shadows the host's newer copy for every library the process or its
-# children dlopen; Mesa's VA-API driver (radeonsi_drv_video.so via
-# libSPIRV-Tools) then fails with "GLIBCXX_3.4.32 not found" and the engine
-# silently falls back to software encoding. Every supported host (glibc 2.35
-# baseline and newer) ships a libstdc++ at least as new as the one the bundle
-# was built against.
-_HOST_TOOLCHAIN_LIBS = {'libstdc++.so.6', 'libgcc_s.so.1'}
+import json as _json
+_REVIEWED_QT = _json.loads((ROOT / 'tools' / 'qt_runtime_manifest.json').read_text())
+_APPROVED_QT_LIBS = {f'libqt6{module.lower()}'
+                     for module in _REVIEWED_QT['approved_runtime_qt_modules']['linux']}
 
 
 def _keep_reviewed_qt_runtime(entry):
     dest = str(entry[0]).replace('\\', '/').casefold()
     name = dest.rsplit('/', 1)[-1]
-    forbidden_prefixes = ('libqt6virtualkeyboard',)
+    if dest.startswith('pyside6/') and '/qml/' in dest:
+        qml_parent = dest.split('/qml/', 1)[1].rsplit('/', 1)[0]
+        if qml_parent not in ('qtqml', 'qtqml/models', 'qtqml/workerscript',
+                              'qtquick', 'qtmultimedia'):
+            return False
+    if (name.startswith('libqt6') and '.so' in name
+            and name.split('.so', 1)[0] not in _APPROVED_QT_LIBS):
+        return False
     return (name not in _SKIPPED_QT_PLUGINS
-            and name not in _HOST_TOOLCHAIN_LIBS
-            and 'virtualkeyboard' not in dest
-            and not name.startswith(forbidden_prefixes))
+            and 'virtualkeyboard' not in dest)
 
 
 a.binaries = [entry for entry in a.binaries
@@ -285,7 +269,8 @@ coll = COLLECT(
     a.binaries,
     a.zipfiles,
     a.datas,
-    strip=True,
+    # Jammy strip corrupts already-linked auditwheel libraries such as OpenBLAS.
+    strip=False,
     upx=False,
     name=APP_ID,
 )

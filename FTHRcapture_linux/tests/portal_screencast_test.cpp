@@ -403,6 +403,14 @@ void TestPixelFormats() {
 } // namespace
 
 int main() {
+    fthr::PortalStream window{}, monitor{}, unspecified{};
+    window.source_type = 2;
+    monitor.source_type = 1;
+    assert(fthr::IsSinglePortalWindow({window}));
+    assert(!fthr::IsSinglePortalWindow({monitor}));
+    assert(!fthr::IsSinglePortalWindow({unspecified}));
+    assert(!fthr::IsSinglePortalWindow({window, monitor}));
+    assert(!fthr::IsSinglePortalWindow({}));
     TestPaths();
     TestRestoreTokenPersistence();
     TestStartupRestoreToken();

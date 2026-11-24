@@ -6,11 +6,13 @@
 
 #include "encoded_video_config.h"
 #include "video_encoder.h"
+#include "capture_stage_timing.h"
 
 #include <cstdint>
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +53,7 @@ enum class ReplayStartupError : uint32_t {
     CrossAdapterPathUnavailable,
     ReplayCapacityLimited,
     EncoderInitFailed,
+    CaptureTargetUnavailable,
 };
 
 struct WindowsReplaySelection {
@@ -124,6 +127,12 @@ struct ReplayEncoderDiagnostics {
     uint64_t resources_unmapped = 0;
     uint64_t packets_produced = 0;
     uint64_t slots_recycled = 0;
+    // Backend-neutral aggregate failure evidence.  NVENC-specific slot and
+    // status fields below remain unchanged; other backends populate only
+    // these bounded counters when the corresponding condition is observed.
+    uint64_t backpressure_events = 0;
+    uint64_t backend_errors = 0;
+    uint64_t device_removed_errors = 0;
     uint32_t registered_resources = 0;
     uint32_t pool_capacity = 0;
     uint32_t pending_resources = 0;
@@ -154,11 +163,25 @@ constexpr ReplayEncoderBackend SelectProductionReplayBackend(
     return ReplayEncoderBackend::Software;
 }
 
+// Probe this candidate on the real device before committing the replay format.
+constexpr std::optional<VideoCodec> SelectHdrReplayCodec(
+    ReplayEncoderBackend backend, VideoCodec requested_codec,
+    bool codec_auto) noexcept {
+    const auto codec = codec_auto ? VideoCodec::HEVC : requested_codec;
+    if ((backend == ReplayEncoderBackend::NativeNvenc
+            && (codec == VideoCodec::HEVC || codec == VideoCodec::AV1))
+        || (backend == ReplayEncoderBackend::FfmpegQsv && codec == VideoCodec::HEVC)) {
+        return codec;
+    }
+    return std::nullopt;
+}
+
 constexpr bool IsProductionReplayBackendEnabled(
     EncoderVendor vendor,
     VideoCodec codec) noexcept {
-    return SelectProductionReplayBackend(vendor, codec)
-        != ReplayEncoderBackend::Software;
+    return (vendor == EncoderVendor::Software && codec == VideoCodec::H264)
+        || SelectProductionReplayBackend(vendor, codec)
+            != ReplayEncoderBackend::Software;
 }
 
 constexpr EncoderVendor EncoderVendorFromPciVendorId(
@@ -172,9 +195,9 @@ constexpr EncoderVendor EncoderVendorFromPciVendorId(
 }
 
 constexpr bool ShouldAllocateRawReplayPool(
-    ReplayEncoderBackend backend,
+    ReplayEncoderBackend,
     bool initialized) noexcept {
-    return !initialized || backend == ReplayEncoderBackend::Software;
+    return !initialized;
 }
 
 constexpr bool IsAutomaticCrossAdapterReplayAllowed() noexcept {
@@ -220,6 +243,14 @@ constexpr WindowsReplaySelection SelectWindowsReplayPolicy(
     result.same_adapter = result.encoder_vendor == capture_vendor
         && capture_vendor != EncoderVendor::Software;
 
+    if (preference == EncoderPreference::Software) {
+        if (requested_codec != VideoCodec::H264) {
+            result.error = ReplayStartupError::RequestedCodecUnsupported;
+            return result;
+        }
+        result.allowed = true;
+        return result;
+    }
     if (result.encoder_vendor == EncoderVendor::Software
         || result.backend == ReplayEncoderBackend::Software) {
         result.error = ReplayStartupError::HardwareEncoderUnavailable;
@@ -315,6 +346,7 @@ public:
     virtual bool IsVideoConfigReady() const { return true; }
     virtual ActiveEncoderInfo GetActiveEncoderInfo() const = 0;
     virtual std::string GetLastError() const { return {}; }
+    virtual CaptureStagePercentiles TakeDrainTimings() noexcept { return {}; }
     virtual ReplayEncoderDiagnostics GetDiagnostics() const noexcept {
         return {};
     }
@@ -343,6 +375,9 @@ private:
 const char* EncoderVendorName(EncoderVendor vendor) noexcept;
 const char* ReplayEncoderBackendName(ReplayEncoderBackend backend) noexcept;
 const char* ReplayStartupErrorName(ReplayStartupError error) noexcept;
+bool CreateD3D11DeviceForVendor(
+    EncoderVendor vendor, ID3D11Device** device, ID3D11DeviceContext** context,
+    std::string& diagnostic);
 EncoderVendor QueryD3D11DeviceVendor(ID3D11Device* device) noexcept;
 ReplayStartupError ClassifyReplayInitializationFailure(
     std::string_view detail) noexcept;

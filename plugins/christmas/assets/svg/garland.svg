@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="90" viewBox="0 0 420 90">
+  <title>Evergreen garland with warm lights</title>
+  <desc>Original editable Christmas Lodge artwork; evergreen needles, berries and lights are separate groups.</desc>
+  <path id="cord" d="M10 16Q210 120 410 16" fill="none" stroke="#36664E" stroke-width="7" stroke-linecap="round"/>
+  <g id="needles" fill="none" stroke="#4E8261" stroke-width="5" stroke-linecap="round">
+    <path d="M35 28L27 12M35 28L14 34M68 42L60 22M68 42L45 48M102 52L95 31M102 52L78 60M137 60L131 39M137 60L113 70M174 66L169 44M174 66L149 77M210 68L210 46M210 68L185 80M246 66L251 44M246 66L271 77M283 60L289 39M283 60L307 70M318 52L325 31M318 52L342 60M352 42L360 22M352 42L375 48M385 28L393 12M385 28L406 34"/>
+  </g>
+  <g id="berries" fill="#D56C68"><circle cx="66" cy="43" r="5"/><circle cx="137" cy="61" r="5"/><circle cx="283" cy="61" r="5"/><circle cx="353" cy="43" r="5"/></g>
+  <g id="lights" fill="#FFE0A0"><circle cx="35" cy="33" r="4"/><circle cx="103" cy="58" r="4"/><circle cx="174" cy="72" r="4"/><circle cx="246" cy="72" r="4"/><circle cx="318" cy="58" r="4"/><circle cx="385" cy="33" r="4"/></g>
+</svg>

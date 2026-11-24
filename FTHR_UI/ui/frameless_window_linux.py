@@ -1,20 +1,17 @@
-"""Window-manager driven move and resize for the frameless main window on Linux.
+"""Compositor-driven move and resize support for the Linux frameless window.
 
-Windows gets resize and Aero snap through WS_THICKFRAME/WM_NCHITTEST in
-main.py. Linux has no equivalent frame style, so a frameless window there
-could only be dragged through ``QWidget.move()`` — invisible to the
-compositor, hence no quick tiling — and not resized at all. Qt exposes the
-compositor's own interactive move/resize (``_NET_WM_MOVERESIZE`` on X11,
-``xdg_toplevel`` move/resize on Wayland) as ``QWindow.startSystemMove()`` and
-``startSystemResize()``; this module wires those to the title bar and to a
-thin border around the window.
+The Windows main window uses native frame styles and hit testing.  On Linux a
+plain ``QWidget.move()`` bypasses the compositor, so tiling and interactive
+resize do not work for the frameless window.  Qt exposes the compositor's
+interactive move/resize APIs through ``QWindow``; this module keeps that
+platform-specific behavior out of the main application class.
 """
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QCursor, QGuiApplication, QMouseEvent, QWindow
 
-#: Width of the invisible resize border, in device-independent pixels.
+
 RESIZE_MARGIN = 8
 
 _CURSORS = {
@@ -31,7 +28,7 @@ _CURSORS = {
 
 def edges_at(x: float, y: float, width: int, height: int,
              margin: int = RESIZE_MARGIN) -> Qt.Edge:
-    """Which window edges a point inside the window is close enough to grab."""
+    """Return the window edges within ``margin`` of an interior point."""
     edges = Qt.Edge(0)
     if width <= 0 or height <= 0:
         return edges
@@ -51,8 +48,7 @@ def cursor_for_edges(edges: Qt.Edge) -> Qt.CursorShape | None:
 
 
 def start_system_move(window: QWindow | None) -> bool:
-    """Hand the drag to the compositor. False when unsupported, so the caller
-    can fall back to moving the widget itself."""
+    """Ask the compositor to begin a move, returning False if unsupported."""
     if window is None:
         return False
     try:
@@ -61,14 +57,11 @@ def start_system_move(window: QWindow | None) -> bool:
         return False
 
 
-def install_resize_filter(window: QWindow | None,
-                          margin: int = RESIZE_MARGIN) -> FramelessResizeFilter | None:
-    """Attach one FramelessResizeFilter to a window, reusing an existing one.
-
-    showEvent() runs on every show, and windowHandle() can still be None on
-    the very first one, so callers retry from each showEvent and rely on
-    this to never stack a second filter on the same window.
-    """
+def install_resize_filter(
+        window: QWindow | None,
+        margin: int = RESIZE_MARGIN,
+) -> FramelessResizeFilter | None:
+    """Install one border filter per window, reusing it across repeated shows."""
     if window is None:
         return None
     existing = window.findChild(FramelessResizeFilter)
@@ -78,13 +71,7 @@ def install_resize_filter(window: QWindow | None,
 
 
 class FramelessResizeFilter(QObject):
-    """Event filter for the top-level QWindow that starts a compositor resize
-    from the window border and shows the matching cursor while hovering it.
-
-    It filters the QWindow rather than the widgets because the platform
-    delivers every mouse move to the window, whereas child widgets only see
-    moves when they enable mouse tracking.
-    """
+    """Start compositor resize operations from the top-level window border."""
 
     def __init__(self, window: QWindow, margin: int = RESIZE_MARGIN) -> None:
         super().__init__(window)
@@ -98,8 +85,9 @@ class FramelessResizeFilter(QObject):
         if state & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen):
             return Qt.Edge(0)
         pos = event.position()
-        return edges_at(pos.x(), pos.y(), self._window.width(),
-                        self._window.height(), self._margin)
+        return edges_at(
+            pos.x(), pos.y(), self._window.width(), self._window.height(),
+            self._margin)
 
     def _set_cursor(self, edges: Qt.Edge) -> None:
         shape = cursor_for_edges(edges)
@@ -126,7 +114,11 @@ class FramelessResizeFilter(QObject):
                 edges = self._edges(event)
                 if edges:
                     self._set_cursor(Qt.Edge(0))
-                    if self._window.startSystemResize(edges):
+                    try:
+                        started = bool(self._window.startSystemResize(edges))
+                    except Exception:
+                        started = False
+                    if started:
                         return True
         elif kind == QEvent.Type.Leave:
             self._set_cursor(Qt.Edge(0))

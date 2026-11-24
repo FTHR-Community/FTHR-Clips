@@ -225,6 +225,7 @@ bool WlrBackend::Roundtrip(WaylandDeadline deadline, const char* operation) {
 
 
 bool WlrBackend::Initialize(const CaptureConfig& cfg) {
+    capture_cursor_ = cfg.capture_cursor;
     target_output_ = cfg.target_output;
     const auto deadline = std::chrono::steady_clock::now() + kInitializationTimeout;
 
@@ -313,7 +314,7 @@ bool WlrBackend::Initialize(const CaptureConfig& cfg) {
         fb_ = FrameBuffer{};
         fb_.fd = -1;
 
-        sc_frame_ = zwlr_screencopy_manager_v1_capture_output(sc_mgr_, 0, output_);
+        sc_frame_ = zwlr_screencopy_manager_v1_capture_output(sc_mgr_, capture_cursor_ ? 1 : 0, output_);
         if (!sc_frame_) {
             std::cerr << "[WlrBackend] Failed to create resolution probe" << std::endl;
             Shutdown();
@@ -375,7 +376,7 @@ bool WlrBackend::CaptureFrame(RawFrame& out) {
     buffer_done_  = false;
     y_invert_     = false;
 
-    sc_frame_ = zwlr_screencopy_manager_v1_capture_output(sc_mgr_, 0, output_);
+    sc_frame_ = zwlr_screencopy_manager_v1_capture_output(sc_mgr_, capture_cursor_ ? 1 : 0, output_);
     if (!sc_frame_) {
         std::cerr << "[WlrBackend] Failed to create frame request" << std::endl;
         return false;

@@ -36,7 +36,7 @@ bool X11Backend::Initialize(const CaptureConfig& cfg) {
 
     AVDictionary* opts = nullptr;
     av_dict_set(&opts, "framerate", std::to_string(cfg.fps).c_str(), 0);
-    av_dict_set(&opts, "draw_mouse", "0", 0);
+    av_dict_set(&opts, "draw_mouse", cfg.capture_cursor ? "1" : "0", 0);
 
     X11CaptureTarget target{};
     if (!ParseX11CaptureTarget(cfg.target_output, target)) {

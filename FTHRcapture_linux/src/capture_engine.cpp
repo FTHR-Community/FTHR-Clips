@@ -2,16 +2,42 @@
 #include "capture_backend.h"
 #include "recovery_policy.h"
 #include "save_clip.h"
+#include "encoded_video_config_ffmpeg.h"
 #include <chrono>
+#include <fstream>
 #include <iostream>
 #include <cstring>
 #include <cstdio>
 #include <thread>
 #include <mutex>
 #include <algorithm>
+#include <limits>
 #include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <cerrno>
 
 namespace fthr {
+
+static uint64_t available_memory_bytes() {
+    // MemAvailable includes cache the kernel can reclaim for the replay buffer.
+    std::ifstream meminfo("/proc/meminfo");
+    std::string key;
+    while (meminfo >> key) {
+        if (key == "MemAvailable:") {
+            uint64_t kib = 0;
+            std::string unit;
+            if (meminfo >> kib >> unit && unit == "kB" &&
+                    kib <= std::numeric_limits<uint64_t>::max() / 1024)
+                return kib * 1024;
+            break;
+        }
+        meminfo.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    }
+    const long pages = sysconf(_SC_AVPHYS_PAGES);
+    const long page_size = sysconf(_SC_PAGESIZE);
+    return pages > 0 && page_size > 0 ? static_cast<uint64_t>(pages) * page_size : 0;
+}
 
 // CaptureEngine constructor/destructor — defined here so ICaptureBackend is complete
 
@@ -22,21 +48,75 @@ CaptureEngine::~CaptureEngine() { Shutdown(); }
 
 bool CaptureEngine::Initialize(const CaptureConfig& cfg) {
     cfg_ = cfg;
+    const auto& replay = cfg.replay_storage;
+    if (replay.mode != ReplayStorageMode::Legacy && cfg.multiband_enabled) {
+        std::cerr << "FTHR_STARTUP_ERROR: Replay storage requires PulseAudio monitor capture." << std::endl;
+        return false;
+    }
+    // The old Linux positional budget was reserved and ignored. Legacy
+    // callers keep automatic admission based on their capture settings.
+    const uint32_t mb = replay.memory_mb ? replay.memory_mb : cfg.max_buffer_mb;
+    uint64_t memory_ceiling_bytes = replay.mode == ReplayStorageMode::Legacy || replay.automatic_budget
+        ? std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(mb) * kReplayMiB;
+    const uint64_t available = available_memory_bytes();
+    if (available)
+        memory_ceiling_bytes = std::min(memory_ceiling_bytes, ReplayAvailableMemoryBudget(available));
+    else if (replay.automatic_budget)
+        memory_ceiling_bytes = 0;
+    else if (replay.mode == ReplayStorageMode::Legacy)
+        memory_ceiling_bytes = static_cast<uint64_t>(cfg.max_buffer_mb) * kReplayMiB;
+    std::string error;
+    const uint32_t audio_tracks = cfg.audio_enabled ? 1 : 0;
+    effective_buffer_seconds_ = EffectiveAutomaticReplaySeconds(replay, memory_ceiling_bytes,
+        cfg.buffer_seconds, cfg.fps, cfg.bitrate_kbps, audio_tracks);
+    if (replay.automatic_budget && memory_ceiling_bytes == 0) {
+        error = "Could not query available memory for replay admission. Restart capture.";
+    } else {
+        replay_storage_ = CreateCaptureReplayStorage(replay, memory_ceiling_bytes,
+            effective_buffer_seconds_, cfg.fps, cfg.bitrate_kbps, audio_tracks, error);
+    }
+    if (!replay_storage_) {
+        std::cerr << "FTHR_STARTUP_ERROR: " << error << std::endl;
+        SetCaptureFailureReason(error);
+        capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED);
+        return false;
+    }
+    if (replay.automatic_budget)
+        std::cout << DescribeAutomaticReplayBudget(*replay_storage_) << std::endl;
+    if (effective_buffer_seconds_ < cfg.buffer_seconds) {
+        std::cout << "FTHR_STARTUP_WARNING: REPLAY_DURATION_REDUCED: "
+                  << "Replay history temporarily reduced from " << cfg.buffer_seconds
+                  << "s to " << effective_buffer_seconds_ << "s to fit available memory."
+                  << std::endl;
+    }
+    std::cout << R"(FTHR_DIAGNOSTIC_EVENT {"subsystem":"replay_memory","event":"duration_confirmed","requested_seconds":)"
+              << cfg.buffer_seconds << R"(,"effective_seconds":)" << effective_buffer_seconds_
+              << '}' << std::endl;
 
     // Allocate ring buffer (buffer_seconds + small margin)
-    size_t ring_ms = (static_cast<size_t>(cfg.buffer_seconds) + 5) * 1000;
-    ring_ = new EncodedRingBuffer(ring_ms, cfg.fps);
+    size_t ring_ms = (static_cast<size_t>(effective_buffer_seconds_) + 5) * 1000;
+    ring_ = new EncodedRingBuffer(ring_ms, cfg.fps, replay_storage_);
 
     // Start audio capture (loopback via PulseAudio monitor)
     if (cfg.audio_enabled) {
         if (cfg.multiband_enabled && !cfg.audio_categories.empty()) {
             multi_audio_.Start(cfg.audio_categories);
         } else {
-            audio_.Start("", cfg.buffer_seconds);
-            if (!audio_.IsStreamOpen()) {
+            auto on_audio = [this](const float* samples, uint32_t frames, int64_t pts) {
+                if (auto writer = std::atomic_load(&manual_writer_))
+                    writer->PushAudio(reinterpret_cast<const uint8_t*>(samples),
+                        frames * AudioCapture::kChannels * sizeof(float), pts, frames);
+            };
+            if (!audio_.Start(cfg.playback_sink, replay_storage_, effective_buffer_seconds_ + 5, on_audio)) {
+                if (!cfg.playback_sink.empty()) {
+                    std::cerr << "FTHR_STARTUP_ERROR: Selected playback device is unavailable. Choose an available output or System default." << std::endl;
+                    return false;
+                }
+            }
+            if (cfg.playback_sink.empty() && !audio_.HasStream()) {
                 std::cerr << "FTHR_STARTUP_WARNING: DESKTOP_AUDIO_UNAVAILABLE: "
                           << "Default output monitor could not be opened; "
-                          << "audio will attach when it becomes available." << std::endl;
+                          << "capture continues video-only until the output becomes available." << std::endl;
             }
         }
     }
@@ -57,15 +137,18 @@ void CaptureEngine::Shutdown() {
         audio_.Stop();
         multi_audio_.Stop();
     }
-    { std::lock_guard<std::mutex> lk(codec_mutex_); encoder_snapshot_ = EncoderSnapshot{}; }
+    if (auto writer = std::atomic_exchange(&manual_writer_, std::shared_ptr<ContinuousRecordingWriter>{})) writer->Stop();
     encoder_.Close();
     delete ring_;
     ring_ = nullptr;
+    replay_storage_.reset();
 }
 
 // CaptureEngine::CaptureLoop — backend-agnostic main loop
 
 void CaptureEngine::CaptureLoop() {
+    have_last_good_backend_ = false;
+    strict_recovery_output_ = false;
     CaptureRecoveryPolicy recovery(static_cast<uint64_t>(cfg_.fps) * 10);
 
     while (running_.load()) {
@@ -113,6 +196,12 @@ void CaptureEngine::CaptureLoop() {
         if (!continue_recovery) break;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        stream_generation_ = 0;
+        encoder_.Close();
+        nvenc_active_.store(false);
+    }
     if (capture_health_flags_.load() != CAPTURE_HEALTH_BACKEND_FAILED)
         capture_health_flags_.store(CAPTURE_HEALTH_NONE);
 }
@@ -204,56 +293,84 @@ CaptureEngine::GenerationEnd CaptureEngine::RunCaptureGeneration(
     enc_cfg.preset       = cfg_.preset;
 
     std::string codec_used;
-    const bool reuse_encoder = encoder_.IsOpen() && !last_generation_encoder_failed_
-        && enc_w == encoder_.GetWidth() && enc_h == encoder_.GetHeight();
-    if (reuse_encoder) {
-        // Only the backend restarted. The encoder rescales a changed source
-        // size itself, and keeping it open keeps the replay history; the
-        // monotonic PTS scheme renders the outage as a gap.
-        codec_used = GetActiveCodec();
-        std::cout << "[Capture] Backend restarted; keeping encoder and replay history"
-                  << std::endl;
-    } else {
-        if (encoder_.IsOpen()) {
-            // The output geometry changed, so the encoder (and the history
-            // encoded at the old size) cannot be carried over.
-            { std::lock_guard<std::mutex> lk(codec_mutex_); encoder_snapshot_ = EncoderSnapshot{}; }
-            encoder_.Close();
-        }
-        if (!encoder_.Open(enc_cfg, codec_used)) {
-            std::cerr << "[Capture] Encoder open failed" << std::endl;
-            SetCaptureFailureReason("No video encoder could be opened");
-            backend_->Shutdown();
-            backend_.reset();
-            return GenerationEnd::Failed;
-        }
-        nvenc_active_.store(codec_used.find("nvenc") != std::string::npos);
-        ++encoder_generation_;
-        encoder_.SetGeneration(encoder_generation_);
+    const bool reuse = encoder_.IsOpen() && enc_w == encoder_.GetWidth() && enc_h == encoder_.GetHeight();
+    if (!reuse) {
         {
-            std::lock_guard<std::mutex> lk(codec_mutex_);
-            active_codec_ = codec_used;
-            encoder_snapshot_ = EncoderSnapshot{
-                encoder_.GetExtradata(), encoder_.GetWidth(), encoder_.GetHeight(),
-                encoder_.GetCodecID(), encoder_generation_, true};
+            std::lock_guard<std::mutex> lock(codec_mutex_);
+            stream_generation_ = 0;
         }
-        if (ring_) ring_->Clear();
+        encoder_.Close();
     }
+    if (!reuse && !encoder_.Open(enc_cfg, codec_used)) {
+        std::cerr << "[Capture] Encoder open failed" << std::endl;
+        SetCaptureFailureReason("No video encoder could be opened");
+        backend_->Shutdown();
+        backend_.reset();
+        return GenerationEnd::Failed;
+    }
+    if (reuse) codec_used = GetActiveCodec();
     SetCaptureFailureReason("");
+    nvenc_active_.store(codec_used.find("nvenc") != std::string::npos);
     capture_generation_.fetch_add(1);
-    capture_health_flags_.store(CAPTURE_HEALTH_ACTIVE);
+    if (!reuse && ring_) ring_->Clear();
     content_suspicious_streak_.store(0);
+    const uint64_t generation_token = ring_ ? ring_->GetGeneration() : 0;
 
-    int64_t frame_ns       = 1'000'000'000LL / cfg_.fps;
+    encoder_.SetGeneration(generation_token);
+    if (!reuse) {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        active_codec_ = codec_used;
+        stream_generation_ = generation_token;
+        stream_config_ = {};
+        stream_config_.codec_extradata = encoder_.GetExtradata();
+        stream_config_.width = enc_w;
+        stream_config_.height = enc_h;
+        stream_config_.bitrate_kbps = cfg_.bitrate_kbps;
+        stream_config_.frame_rate = {static_cast<int32_t>(cfg_.fps), 1};
+        stream_config_.time_base = {1, static_cast<int32_t>(cfg_.fps)};
+        switch (encoder_.GetCodecID()) {
+        case AV_CODEC_ID_HEVC:
+            stream_config_.codec = VideoCodec::HEVC;
+            stream_config_.packet_format = EncodedPacketFormat::AnnexBNalUnits;
+            break;
+        case AV_CODEC_ID_AV1:
+            stream_config_.codec = VideoCodec::AV1;
+            stream_config_.packet_format = EncodedPacketFormat::LowOverheadObu;
+            break;
+        default:
+            stream_config_.codec = VideoCodec::H264;
+            stream_config_.packet_format = !stream_config_.codec_extradata.empty()
+                && stream_config_.codec_extradata.front() == 1
+                ? EncodedPacketFormat::LengthPrefixedNalUnits
+                : EncodedPacketFormat::AnnexBNalUnits;
+        }
+    }
+    capture_health_flags_.store(CAPTURE_HEALTH_ACTIVE);
+    const uint32_t safe_fps = std::max<uint32_t>(cfg_.fps, 1);
+    int64_t frame_ns       = 1'000'000'000LL / safe_fps;
     int64_t next_encode_ns = 0;
-    EncodeFailurePolicy encode_policy(cfg_.fps);
     bool encoder_failed = false;
+    EncodeFailurePolicy encode_failures(cfg_.fps);
 
     std::cout << "[Capture] Loop started: "
               << enc_w << "x" << enc_h
               << " @ " << cfg_.fps << "fps  codec=" << codec_used << std::endl;
 
     while (running_.load()) {
+        if (cfg_.audio_enabled && !cfg_.playback_sink.empty() && !audio_.IsRunning()) {
+            const std::string reason = "The selected playback device disconnected. Choose an available output or System default.";
+            std::cerr << "[Capture] " << reason << std::endl;
+            SetCaptureFailureReason(reason);
+            capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED);
+            running_.store(false);
+            break;
+        }
+        if (!replay_storage_->healthy()) {
+            SetCaptureFailureReason(replay_storage_->failure());
+            capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED);
+            running_.store(false);
+            break;
+        }
         if (paused_.load()) {
             capture_health_flags_.store(
                 CAPTURE_HEALTH_ACTIVE | CAPTURE_HEALTH_PAUSED);
@@ -281,16 +398,17 @@ CaptureEngine::GenerationEnd CaptureEngine::RunCaptureGeneration(
 
         const uint64_t produced = frame_count_.load() + 1;
         SampleContent(raw, produced);
-        const bool encoded = encoder_.EncodeFrame(raw.data, raw.stride,
-            raw.width, raw.height, raw.timestamp_ns,
-            [this](EncodedPacket pkt) { ring_->Push(std::move(pkt)); });
-        if (encode_policy.OnEncodeResult(encoded)) {
-            std::cerr << "[Capture] Encoder stopped accepting frames after "
-                      << encode_policy.ConsecutiveFailures()
-                      << " consecutive failures" << std::endl;
-            SetCaptureFailureReason(
-                "The video encoder (" + codec_used + ") stopped accepting frames");
+        const bool encoded = encoder_.EncodeFrame(raw.data, raw.stride, raw.width, raw.height, raw.timestamp_ns,
+            [this](EncodedPacket pkt) {
+                if (auto writer = std::atomic_load(&manual_writer_))
+                    writer->PushVideo(pkt.data.data(), pkt.data.size(), pkt.pts,
+                        pkt.is_keyframe, pkt.generation, pkt.wall_time_ns / 100);
+                ring_->Push(std::move(pkt));
+            });
+
+        if (encode_failures.OnEncodeResult(encoded)) {
             encoder_failed = true;
+            SetCaptureFailureReason("The video encoder stopped accepting frames.");
             break;
         }
         if (encoded) frame_count_.fetch_add(1);
@@ -298,15 +416,84 @@ CaptureEngine::GenerationEnd CaptureEngine::RunCaptureGeneration(
 
     backend_->Shutdown();
     backend_.reset();
-    last_generation_encoder_failed_ = encoder_failed;
-    if (encoder_failed || !running_.load()) {
-        { std::lock_guard<std::mutex> lk(codec_mutex_); encoder_snapshot_ = EncoderSnapshot{}; }
+    if (encoder_failed || !running_.load() || cfg_.portal_window) {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        stream_generation_ = 0;
         encoder_.Close();
         nvenc_active_.store(false);
     }
+    if (running_.load() && cfg_.portal_window) return GenerationEnd::FailedForGood;
     std::cout << "[Capture] Loop exited. Frames: " << frame_count_.load() << std::endl;
-    if (!running_.load()) return GenerationEnd::Stopped;
-    return encoder_failed ? GenerationEnd::FailedEncoder : GenerationEnd::Failed;
+    return running_.load() ? GenerationEnd::Failed : GenerationEnd::Stopped;
+}
+
+bool CaptureEngine::MarkHighlight(
+    const std::string& marker_id, int64_t out_point_ns) {
+    if (!ring_ || !running_.load(std::memory_order_acquire)) return false;
+    CapturedHighlightMark mark;
+    if (!ring_->MarkHighlight(marker_id, out_point_ns, &mark)) return false;
+    if (auto writer = std::atomic_load(&manual_writer_))
+        writer->PushHighlight(marker_id, mark.pts, mark.generation);
+    return true;
+}
+
+bool CaptureEngine::StartManualRecording(const std::string& path, std::string& error) {
+    std::lock_guard<std::mutex> lock(codec_mutex_);
+    if (std::atomic_load(&manual_writer_)) {
+        error = "A recording is already running.";
+        return false;
+    }
+    if (!(capture_health_flags_.load() & CAPTURE_HEALTH_ACTIVE) || !stream_generation_ || stream_config_.codec_extradata.empty() || paused_.load()) {
+        error = "The capture stream is not ready for recording.";
+        return false;
+    }
+    const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        error = std::string("Could not create recording: ") + std::strerror(errno);
+        return false;
+    }
+    close(fd);
+    ContinuousRecordingAudioConfig audio;
+    if (audio_.HasStream())
+        audio = {AudioCapture::kSampleRate, AudioCapture::kChannels, {}, "pcm_f32le"};
+    auto writer = std::make_shared<ContinuousRecordingWriter>();
+    if (!writer->Start(path, stream_config_, audio, stream_generation_)) {
+        error = writer->LastError();
+        unlink(path.c_str()); // Start failed before accepting media.
+        return false;
+    }
+    manual_generation_ = stream_generation_;
+    std::atomic_store(&manual_writer_, std::move(writer));
+    encoder_.RequestKeyframe();
+    return true;
+}
+
+bool CaptureEngine::StopManualRecording(std::string& error) {
+    auto writer = std::atomic_exchange(&manual_writer_, std::shared_ptr<ContinuousRecordingWriter>{});
+    if (!writer) {
+        error = "No recording is running.";
+        return false;
+    }
+    const bool ok = writer->Stop();
+    if (!ok) {
+        error = writer->LastError();
+        if (error.empty()) error = "The recording ended before its first keyframe.";
+    }
+    return ok;
+}
+
+bool CaptureEngine::PollManualRecordingFailure(std::string& error) {
+    auto writer = std::atomic_load(&manual_writer_);
+    if (!writer) return false;
+    {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        if (stream_generation_ == manual_generation_ && !writer->HasFailed())
+            return false;
+    }
+    StopManualRecording(error);
+    if (error.empty()) error = GetCaptureFailureReason();
+    if (error.empty()) error = "The capture stream changed. Completed recording fragments remain on disk.";
+    return true;
 }
 
 void CaptureEngine::SampleContent(const RawFrame& frame, uint64_t produced_frame) {
@@ -401,7 +588,12 @@ static void write_pcm_wav(const std::string& path,
 
 bool CaptureEngine::SaveClip(const std::string& path, uint32_t duration_sec,
                                SharedMemoryLayout* shm,
-                               std::string* error_message) {
+                               std::string* error_message,
+                               uint64_t end_monotonic_ns) try {
+    if (replay_storage_ && !replay_storage_->healthy()) {
+        if (error_message) *error_message = replay_storage_->failure();
+        return false;
+    }
     const uint32_t health = capture_health_flags_.load();
     if (!ring_ || !running_.load() || paused_.load() ||
             (health & (CAPTURE_HEALTH_BACKEND_FAILED |
@@ -414,48 +606,109 @@ bool CaptureEngine::SaveClip(const std::string& path, uint32_t duration_sec,
         return false;
     }
 
-    // Copy the codec parameters once. The capture thread may close and
-    // reopen the encoder during recovery while this save runs; muxing one
-    // generation's packets against another's extradata yields a broken file.
-    const EncoderSnapshot enc = TakeEncoderSnapshot();
-    if (!enc.valid) {
-        std::cerr << "[SaveClip] Refused: no open encoder generation" << std::endl;
-        if (error_message)
-            *error_message = "Capture restarted; the replay buffer is still rebuilding";
+    auto save_lease = replay_storage_->BeginSave();
+    if (!save_lease) {
+        if (error_message) *error_message = "Another replay clip is being saved. Wait for it to finish before saving again.";
         return false;
     }
-
+    if (duration_sec > std::numeric_limits<uint32_t>::max() / 1000u) {
+        if (error_message) *error_message = "Requested save duration is too large";
+        return false;
+    }
+    const bool anchored = end_monotonic_ns != 0;
+    if (anchored && (duration_sec == 0 || duration_sec > effective_buffer_seconds_)) {
+        if (error_message)
+            *error_message = "The replay buffer cannot retain the requested clip length "
+                             "plus additional seconds. Choose a shorter clip.";
+        return false;
+    }
+    if (effective_buffer_seconds_ < cfg_.buffer_seconds)
+        duration_sec = std::min(duration_sec, effective_buffer_seconds_);
     const uint32_t duration_ms = duration_sec * 1000;
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    const int64_t save_end_ns =
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+        if (error_message) *error_message = "Capture clock is unavailable";
+        return false;
+    }
+    if (ts.tv_sec < 0
+        || static_cast<uint64_t>(ts.tv_sec)
+            > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / 1'000'000'000ULL) {
+        if (error_message) *error_message = "Capture clock value is out of range";
+        return false;
+    }
+    const int64_t now_ns =
         static_cast<int64_t>(ts.tv_sec) * 1'000'000'000LL + ts.tv_nsec;
+    if (anchored && end_monotonic_ns > static_cast<uint64_t>(now_ns)) {
+        if (error_message) *error_message = "The requested clip time is invalid.";
+        return false;
+    }
+    const int64_t save_end_ns = anchored ? static_cast<int64_t>(end_monotonic_ns) : now_ns;
     const auto publish_timeout = std::chrono::milliseconds(
         std::max<uint32_t>(100, 3000 / std::max<uint32_t>(cfg_.fps, 1)));
-    ring_->WaitUntilPublished(save_end_ns, publish_timeout);
-    auto video_snapshot = ring_->TakeSnapshot(duration_ms, save_end_ns, enc.generation);
+    if (!ring_->WaitUntilPublished(save_end_ns, publish_timeout) && anchored) {
+        if (error_message)
+            *error_message = "Capture did not reach the requested end of the additional seconds.";
+        return false;
+    }
+    auto video_snapshot = ring_->TakeSnapshot(duration_ms, save_end_ns, anchored);
     const auto& video_packets = video_snapshot.packets;
 
     if (video_packets.empty()) {
-        const bool ring_empty = ring_->PacketCount() == 0;
-        std::cerr << (ring_empty
-            ? "[SaveClip] No video packets in buffer"
-            : "[SaveClip] Buffer holds only packets of an earlier encoder generation")
-            << std::endl;
+        std::cerr << "[SaveClip] No video packets in buffer" << std::endl;
         if (error_message)
-            *error_message = ring_empty
-                ? "Nothing to save: the replay buffer contains no video packets"
-                : "Capture restarted; the replay buffer is still rebuilding";
+            *error_message = "Nothing to save: the replay buffer contains no video packets";
         return false;
+    }
+    if (anchored) {
+        const int64_t boundary_tolerance_ns = std::max<int64_t>(
+            250'000'000, 2'000'000'000LL / std::max<uint32_t>(cfg_.fps, 1));
+        const int64_t start_ns = save_end_ns - static_cast<int64_t>(duration_ms) * 1'000'000;
+        if (!video_snapshot.full_history
+            || video_snapshot.presentation_start_ns > start_ns + boundary_tolerance_ns
+            || video_snapshot.presentation_end_ns < save_end_ns - boundary_tolerance_ns) {
+            if (error_message)
+                *error_message = "The full requested time range is no longer available. "
+                                 "Wait for the replay buffer to fill or choose a shorter clip.";
+            return false;
+        }
+    }
+
+    EncodedVideoConfig config;
+    {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        if (!stream_generation_ || stream_generation_ != video_packets.front().generation) {
+            if (error_message) *error_message = "The capture stream changed while saving the replay.";
+            return false;
+        }
+        config = stream_config_;
     }
 
     // Get audio segment
-    const uint32_t audio_duration_ms = static_cast<uint32_t>(std::max<int64_t>(
-        1,
-        (video_snapshot.presentation_end_ns
-            - video_snapshot.presentation_start_ns + 999'999) / 1'000'000));
-    std::vector<float> audio_pcm = audio_.ExtractSegment(
+    int64_t presentation_span_ns = 0;
+    if (!CheckedSignedSubtract(
+            video_snapshot.presentation_end_ns,
+            video_snapshot.presentation_start_ns,
+            presentation_span_ns)
+        || presentation_span_ns < 0
+        || presentation_span_ns > std::numeric_limits<int64_t>::max() - 999'999) {
+        if (error_message) *error_message = "Video presentation interval is invalid";
+        return false;
+    }
+    const uint64_t audio_duration_ms_u = static_cast<uint64_t>(
+        std::max<int64_t>(1, (presentation_span_ns + 999'999) / 1'000'000));
+    if (audio_duration_ms_u > std::numeric_limits<uint32_t>::max()) {
+        if (error_message) *error_message = "Video presentation interval is too long";
+        return false;
+    }
+    const uint32_t audio_duration_ms = static_cast<uint32_t>(audio_duration_ms_u);
+    auto audio_snapshot = audio_.TakeSnapshot(
         video_snapshot.presentation_end_ns, audio_duration_ms);
+    size_t largest_packet = 0;
+    for (const auto& packet : video_packets)
+        largest_packet = std::max(largest_packet, packet.byte_size());
+    ReplayMemoryReservation mux_memory(replay_storage_->memory_budget(), ReplayMemoryUse::Save);
+    // One video payload and possible format conversion, plus AAC workspace.
+    if (!mux_memory.Grow(2 * largest_packet + kReplayMiB)) throw std::bad_alloc();
 
     // Write per-category WAVs when multiband is active.
     // Python reads these, mixes with preset volumes, and deletes them.
@@ -484,56 +737,39 @@ bool CaptureEngine::SaveClip(const std::string& path, uint32_t duration_sec,
         path,
         video_packets,
         video_snapshot.presentation_start_pts,
-        audio_pcm,
+        {},
         AudioCapture::kSampleRate,
         AudioCapture::kChannels,
-        enc.extradata,
+        config.codec_extradata,
         cfg_.fps,
-        enc.width,
-        enc.height,
-        enc.codec_id,
+        config.width,
+        config.height,
+        ToAvCodecId(config.codec),
         shm,
         error_message,
         cfg_.separate_audio_enabled,
-        cfg_.bitrate_kbps
+        cfg_.bitrate_kbps,
+        video_snapshot.highlights,
+        &audio_snapshot,
+        video_snapshot.capture_timeline
     );
+} catch (const std::bad_alloc&) {
+    if (error_message) *error_message = "The replay RAM budget cannot accommodate this save.";
+    return false;
 }
 
 // CaptureEngine::Reconfigure — hot-swap codec/preset without full reinit
 
 void CaptureEngine::Reconfigure(uint32_t codec_pref, int preset) {
     Shutdown();   // stops thread, deletes ring_, stops audio
-    have_last_good_backend_ = false;
-    strict_recovery_output_ = false;
-    last_generation_encoder_failed_ = false;
     cfg_.codec_pref = static_cast<CodecPref>(codec_pref);
     cfg_.preset     = preset;
     if (cfg_.preset < 1) cfg_.preset = 1;
     if (cfg_.preset > 7) cfg_.preset = 7;
-    // Re-allocate ring (Shutdown() freed it)
-    size_t ring_ms = (static_cast<size_t>(cfg_.buffer_seconds) + 5) * 1000;
-    ring_ = new EncodedRingBuffer(ring_ms, cfg_.fps);
-    // Restart audio (Shutdown() stopped it)
-    if (cfg_.audio_enabled) {
-        if (cfg_.multiband_enabled && !cfg_.audio_categories.empty()) {
-            multi_audio_.Start(cfg_.audio_categories);
-        } else {
-            audio_.Start("", cfg_.buffer_seconds);
-            if (!audio_.IsStreamOpen()) {
-                // No startup warning here: the UI already received one, and
-                // the capture thread keeps retrying.
-                std::cerr << "[Audio] Desktop audio not yet available after "
-                          << "reconfigure; will attach when it appears."
-                          << std::endl;
-            }
-        }
-    }
-    // Reset stale state
     nvenc_active_.store(false);
     { std::lock_guard<std::mutex> lk(codec_mutex_); active_codec_.clear(); }
-    // Restart capture thread
-    running_.store(true);
-    cap_thread_ = std::thread(&CaptureEngine::CaptureLoop, this);
+    const auto config = cfg_;
+    Initialize(config);
 }
 
 // CaptureEngine::GetAudioMappingsJson

@@ -1,111 +1,164 @@
-# Unreleased (Linux)
+# FTHR Clips 2.1.4
 
-- A launch that fails before the window appears now explains itself:
-  Qt's warnings and fatal errors are written to `~/.fthr/logs/fthr.log` and
-  native crash tracebacks to `~/.fthr/logs/fthr-crash.log`, and on Wayland the AppImage falls back to XWayland
-  when Qt's Wayland plugin cannot load instead of exiting (#77).
-- KDE Plasma and GNOME identify FTHR Clips to the desktop portal even when the
-  AppImage is started from a terminal or a file manager: the app registers the
-  `fthr-clips` id with xdg-desktop-portal 1.19+ and installs its desktop entry
-  before Qt starts, so global shortcuts are not filed under Konsole or
-  Dolphin.
+## 24 November 2026 — Linux candidate
 
-# FTHR Clips 1.1.3-alpha
+- Record the desktop and save replays while a manual recording is active.
+- The x86-64 AppImage targets Ubuntu 22.04 and glibc 2.35. Qualification covered FUSE and extract-and-run startup in WSLg and overlapping recording and replay in a controlled X11 session.
+- Physical GPU, audio, compositor, and distribution qualification remains open.
 
-Linux hardening release before the UI overhaul. Windows artifacts are unchanged apart from shared test and packaging fixes.
+## 23 November 2026 — Windows update
 
-## Linux capture engine
+- Adds Minecraft Java game capture and the Ultra Performance mode.
 
-- Capture survives a compositor stall. Recovery retries the backend that last
-  delivered frames instead of re-running first-time selection (which could
-  reach the ScreenCast portal dialog and end capture), waits out an
-  unreachable compositor or a missing output every two seconds, and keeps the
-  replay history when only the backend restarts. Reproduced and verified on
-  Hyprland with a frozen compositor.
-- Encoder failures are visible. A failing encoder ends the capture generation
-  with a reason instead of reporting healthy frames into an empty buffer.
-- Saving no longer races recovery; clips are muxed from a per-generation
-  snapshot of the encoder parameters.
-- ext-image-copy-capture keeps capturing on a static screen at the configured
-  frame rate.
-- Desktop audio attaches when PulseAudio/PipeWire-Pulse appears after startup;
-  the audio buffer is sized to the replay window.
-- Clips are fsynced before they are published; AAC setup failures fall back to
-  video-only instead of failing the save.
-- VA-API on older libva (Ubuntu 22.04) no longer aborts the engine: the
-  `vaMapBuffer2` symbol is probed first (from #42 by @Victor7996).
-- `FTHR_CAPTURE_BACKEND=wlr|ext|portal|x11` forces one backend for
-  diagnostics.
-- Known limitation: the encoder preset is not applied to VA-API encoders
-  (driver semantics differ between radeonsi and Intel).
+## 21 November 2026 — Windows update
 
-## Linux app
+- Drag the setup and uninstall windows by their headers.
+- Capture audio from Windows endpoints with up to 16 channels and sample rates up to 384 kHz. Audio settings now identify separate playback and communications defaults.
+- Export clips with long filenames using shorter temporary paths.
+- Click or drag sliders throughout the desktop app. Microphone gain applies when you release the slider.
 
-- Global hotkeys through the XDG GlobalShortcuts portal on desktops with a
-  backend (KDE Plasma 6, GNOME 48+); the `keyboard` library and `/dev/input`
-  access are gone, so the `input` group is no longer needed (from #16 by
-  @NorkelL). Hyprland keeps the generated socket binds, which now cover every
-  action and reload only when they change.
-- Wayland screenshots on KDE Plasma and GNOME through the Screenshot portal;
-  microphone selection by name; camera refresh fixes (#57; addresses #52 and
-  #56, field validation welcome).
-- The engine connection no longer races the status poll during startup.
-- Compositor detection follows the session, not installed binaries (a machine
-  with Plasma packages in a GNOME or Sway session is no longer treated as KDE).
-- Uploader settings are written owner-only.
-- Desktop identity and launcher categories fixed (from #19 by @Vaspyyy).
+## 16 November 2026 — FFmpeg maintenance and export diagnostics
 
-## Linux packaging and docs
+- Update the Windows LGPL shared FFmpeg runtime, development headers, and import libraries to 8.1.3-35, including upstream decoder security fixes.
+- Preserve validation and finalization failure reasons in export errors and diagnostics instead of replacing them with normal FFmpeg output.
 
-- The AppImage ships the pinned LGPL `ffmpeg` and `ffprobe`, so exports and
-  watermarking no longer use the distribution's GPL build.
-- `BUILDING.md` and `docs/linux.md` describe the real build steps, the glibc
-  2.35 baseline, backends and diagnostics; the licence gate's `--all` mode
-  inspects the real AppDir; the third-party notices record the Linux FFmpeg
-  build.
+## 15 November 2026 — capture recovery and AMD scaling
 
-## Known limitations
+- Correct GPU texture preparation for AMD video scaling while preserving the native-resolution fast path.
+- Recover from transient monitor geometry changes and serialize bounded retries after persistent display/device changes; prevent heartbeat polling from bypassing retry limits.
+- Protect active saves and manual recordings, and cancel queued recovery when capture intent changes.
+- In automatic RAM mode, reduce replay duration to fit available memory without changing recording quality or saved preferences. Show the effective duration and keep audio/video presentation aligned.
+- Include validated, bounded previous-session engine logs in diagnostic exports and report the confirmed replay duration after each restart.
+- Native regression checks and Intel/NVIDIA window-capture fixtures pass. Radeon 780M encoding and protected Fortnite mode transitions still require qualification on that hardware.
 
-- NVIDIA and Intel hardware encoding are unqualified on Linux.
-- Window-specific capture is not available on Linux; the whole output is
-  captured.
+## 11 November 2026 — opt-in update checks
 
-# Previous release: FTHR Clips 1.1.2-alpha
+- Disable automatic update checks by default, including older preferences without privacy consent.
+- Explain internet access and request metadata before enabling background checks.
+- Keep update downloads and installer launch under user control.
 
-This is the Linux compatibility rebuild of the alpha release. Linux packaging is
-built on Ubuntu 22.04 and rejects bundled ELF objects requiring GLIBC newer than
-2.35, preventing the GLIBC_2.44 launch failure in the previous AppImage.
+## 7 November 2026 — settings and capture interface
 
-This is the first patched alpha release.
+- Organize settings into consistent folded sections, including game profiles and allowed games inside Clip.
+- Move Save clips with gaps and Save low-FPS clips into Video encoding.
+- Refine dropdown menus, top-bar panel attachment, scroll areas, and compact numeric steppers.
+- Show app icons in Allowed Games and use a switch for its capture restriction.
+- Keep one animated capture card and remove the extra saved-duration notification.
 
-This release includes a Linux audio/video synchronization fix. Desktop audio
-capture now compensates for measured PulseAudio delivery latency and uses a
-bounded recording buffer before extracting replay audio.
+## Next update — working source, 19 October 2026
 
-## Linux fixes in this build
+- Mark favorites from library cards or the editor and filter the library to favorites. New favorites are protected by default; favoriting and deletion protection remain independent, with explicit unprotection available.
+- Release automatically added favorite protection when the favorite is removed, restoring the active red delete button. Preserve separately chosen protection and older protection whose origin is unknown. Place the card's favorite button in the upper-right corner of its thumbnail.
+- Check current protection and file identity before library/editor deletion, post-upload auto-delete and orphan audio-manifest cleanup. Keep protected files and retain local files when the deletion context cannot be verified.
+- Preserve editor drafts when deletion cannot proceed. Refuse teardown after a failed save and restore the existing editor session if protection changes before the file can be removed.
+- Give clips stable IDs in the existing SQLite metadata store. Back up databases and legacy metadata before an explicit, versioned migration; retain tags, editor drafts and unknown metadata fields.
+- Journal same-folder renames and associated audio-manifest updates so interrupted operations can be recovered before library scanning and background services start. Reserve source and destination paths against uploads, exports and active recordings.
+- Save active and parked editor drafts before renaming their media; keep edits and the original file available when saving or closing fails.
+- Define a versioned editor-project contract with multiple media references and a lossless adapter for existing drafts. The expanded editor and remaining library features remain planned work.
+- Keep ordinary metadata reads on a validated in-memory schema snapshot while retaining file-identity checks and fresh database validation for writes.
+- Restore library scroll updates after initial scanning and attach them only once when the grid enters its scroll area.
+- Explain the system-mix fallback for an empty playback-device selection; distinguish missing devices from an unchecked or failed scan and allow retrying in multi-device mode.
+- Mark the manual recording timer as approximate and report measured video duration after the closed file is validated. Missing timing information does not prevent saving a valid recording.
+- Keep clip metadata in memory unchanged when its database transaction fails, including editor-draft pruning; reject metadata rename collisions instead of overwriting the destination.
+- Bind new editor drafts to the source file's device/file identity as well as size and modification time, while retaining existing draft compatibility.
+- Upload the current editor result after a separate validated export, including cuts, crop, effects, speed and audio mix. Preserve the original file and refuse uploads when export or media inspection fails.
+- Keep upload exports running across editor navigation/close, prevent repeated export jobs for the same source and reuse unchanged completed output through the existing uploader's duplicate checks.
+- Hardware qualification and release-package acceptance remain open. This later source change is not included in the previously built installer.
 
-- **Launches on stable distributions again.** Built on Ubuntu 22.04 with a
-  GLIBC 2.35 ceiling over every bundled binary (fixes the `GLIBC_2.44` error
-  on Fedora, Ubuntu and similar, #28).
-- **numpy and Qt Multimedia load inside the AppImage.** Packaging left four
-  stripped wheel libraries unloadable, which broke playback mixing, the clip
-  editor, microphone recording and the webcam overlay (#53).
-- **Capture survives resolution, scale and HDR changes** without corrupting
-  frames or clearing the replay buffer. Compositors offering RGB-order or
-  10-bit buffers, or y-inverted frames, now record with correct colours and
-  orientation (#51).
-- **Desktop audio reconnects** after the audio server drops and follows the
-  default output when you switch to headphones or Bluetooth. Audio gaps are
-  saved as silence, so sound stays in sync with video (#51).
-- **The app no longer fails to connect** to a running engine when it polls
-  during engine startup (#50).
-- **Game detection toggle** no longer errors when changed at runtime, and
-  reports when the tools it needs are missing (#49).
-- A capture failure now reports its reason after a focus pause (#49).
+## 19 October 2026 — vxnsin pull request integration
 
-Known Linux limitations: screenshots on KDE Plasma and GNOME Wayland (#52),
-automatic hotkeys outside Hyprland (#16), and window/game-specific capture
-(the whole output is captured).
+- PR #87 is already covered by the adapted AMF single-texture pool; retain the current AMD stabilization.
+- Integrate PR #88: real CANCEL/CONTINUE installer navigation while applications use files, plus distinct finished/pending step artwork.
+- Integrate PR #89: Windows replay clips can record one playback device, per-program tracks or up to four named playback-device tracks. Preserve legacy settings and route the active generation through finalization without merging the new separate tracks away. Manual continuous recordings retain the existing system-mix path.
+- Integrate PR #90: window size changes request a restart of the same selected HWND. Keep existing identity, generation and retry-budget guards; show terminal errors when recovery is unavailable.
+- The earlier audio-sync fixes remain included. Parser/UI/build checks do not replace multi-endpoint or supported-Windows per-program hardware qualification.
+
+## 19 October 2026 — Windows audio/video synchronization
+
+- Correct the reproduced Windows MP4 video-edit and AAC-priming interpretation with a lossless, timing-neutral container workaround. Apply it before new Windows MP4 saves/exports are published and to eligible older clips through an asynchronous playback copy. Original library files remain intact.
+- Preserve the complete video tail when the combined AAC track ends earlier, without changing relative audio start times.
+- Use the shared overflow-safe QPC conversion in the optional process-loopback fallback.
+- The local Warzone decoder comparison and generated WGC/system-loopback marker test pass. Physical microphone/speaker latency, long gameplay and Radeon qualification remain pending.
+
+## 18 October 2026 — AMD source stabilization and verification
+
+- Keep AMF production input on the bounded pool of separate BGRA textures;
+  matching geometry uses a direct GPU copy. GPU NV12 remains an explicit
+  diagnostic comparison, with separate production and comparison results.
+- Bound compressed replay video and live save snapshots by a shared byte
+  budget. Reject settings or saves that cannot fit instead of silently
+  shortening configured history.
+- Bind window capture to its HWND/process/thread identity and replace
+  blocking diagnostic readbacks with bounded asynchronous sampling.
+- Qualify Windows encoders through the actual native GPU path and decode all
+  48 changing testframes. Cache identity includes engine/runtime content and
+  current monitor, adapter, driver and encoding parameters.
+- Correct the WinAPI primary-monitor flag used for first-run monitor selection.
+- Add a repeatable video-only WGC window lifecycle qualification helper and
+  compile it in Windows CI alongside the AMD helper.
+- The full local MSVC Release/x64 build and NVIDIA GPU-input regressions now
+  pass in the historical development environment. Physical Radeon qualification
+  remains pending; these results do not qualify the complete release matrix.
+
+## 17 October 2026 — partial replay saves
+
+- Replay saves during startup or after capture restarts now save the available
+  decodable history once at least 0.5 seconds is buffered, even when the selected
+  clip length is longer. Timeline, freshness, cadence and generation checks
+  remain enforced. The output duration reflects the actual available footage.
+- Added a Desktop/Start menu shortcut helper for the latest local packaged build:
+  `tools/update_latest_build_shortcut.ps1`.
+
+## 17 October 2026 — qualification status
+
+- Local RC01 qualification on Windows 10 with an RTX 4060 Ti covered
+  WGC_MONITOR/H.264 NVENC at 1920×1080/60 FPS. Moving and paused-reference F9
+  saves succeeded; both native recordings and the production-finalizer outputs
+  created from byte-identical input copies passed strict FFmpeg full-decode validation
+  (exit 0). This is local evidence, not public-release approval.
+- In the moving run, ten uniquely matched markers measured native system-audio
+  deltas from -25.00 to +25.33 ms and combined-audio deltas from -20.00 to
+  +30.33 ms; the finalizer changed the measured value by +5 ms. Physical
+  uncertainty remains at least one 60 Hz frame plus an audio hop (about ±18
+  ms), and microphone synchronization is **UNVERIFIED**.
+- A new Qt Windows backend probe reports an approximately 300 ms
+  content-versus-PTS mismatch in the combined physical file. A third F9 save
+  re-recorded Windows Media Player playback of that exact file: seven common
+  markers show about 304 ms additional audio lead (conservative ±36 ms
+  difference uncertainty), and the new recording fully decodes. This narrows
+  the playback-output/second-capture boundary; it is not a production fix. The historical
+  1.3 s Warzone playback issue therefore remains open; this single run did not
+  prove a universal 1–2 s native offset or a complete playback fix. DXGI,
+  120/144 FPS, recovery/soak, AMD physical validation, and Kaspersky/unsigned
+  artifact qualification remain open; external reports remain **FIELD
+  VALIDATION PENDING**. Local candidate bundles were frozen before this documentation
+  update; no sealed bundle was modified.
+- Stable game-folder grouping applies to future saves only; it does not rewrite
+  existing library history.
+- AMD/NVIDIA core parity remains a **P0 release requirement**. AMD validation is
+  **BLOCKED — AMD HARDWARE REQUIRED**, not optional or best-effort. The local
+  NVIDIA path above is qualified only for its stated configuration; the full
+  Windows matrix, Intel and hybrid-GPU paths remain unverified. External
+  reports remain **FIELD VALIDATION PENDING**.
+- Local Windows artifacts are unsigned and are not publishable under the
+  current release gate. The Linux/AppImage qualification baseline is unchanged
+  and remains out of scope for this Windows candidate.
+
+## 16 October 2026
+
+- Add hardware-accelerated clip exports with Very fast, High quality and Lossless choices for export and sharing.
+- Keep exports running while browsing clips, with optional simultaneous exports and a progress window.
+- Fix the Discord share window opening behind the editor.
+- Match export window controls to the app and correct the editor's maximize button.
+- Simplify the interface performance descriptions.
+
+## 13 October 2026
+
+- Add interface performance presets and individual controls with estimated impact labels, including a lightweight clip viewer.
+- Support trusted SSH known_hosts entries for SFTP when the fingerprint field is blank, and remember keys after successful fingerprint verification.
+- Rebuild the Upload Extension as version 1.3.1 with the updated SFTP verification.
+
+This alpha release includes the current editor performance and SFTP updates.
 
 ## What is in here
 
@@ -118,37 +171,10 @@ automatic hotkeys outside Hyprland (#16), and window/game-specific capture
 - Overlay previews, webcam and click burn-ins
 - Installer and Linux AppImage build definitions with release checks in place
 
-## Changes since 1.0.0-alpha (Linux ScreenCast portal capture)
-
-- Compositors that advertise neither `wlr-screencopy` nor
-  `ext-image-copy-capture` — KDE Plasma/KWin in particular — are now captured
-  through the `org.freedesktop.portal.ScreenCast` portal and PipeWire. The
-  desktop's screen picker appears once; the restore token is kept in
-  `~/.fthr/portal_screencast_token` so later starts are silent.
-- `libpipewire-0.3` and `libdbus-1` are loaded at runtime only when that path
-  is used. Systems without them keep the existing backends.
-- When no capture path works, or the screen picker is declined, the app's
-  CAPTURE FAILED message now carries the engine's reason instead of a generic
-  text, and a declined picker is not retried.
-
-## Changes since 1.0.0-alpha (Linux hotkeys)
-
-- Global hotkeys now go through the XDG Desktop Portal
-  (`org.freedesktop.portal.GlobalShortcuts`) on KDE Plasma 6, GNOME 48+ and
-  other desktops with a portal backend. The desktop owns the key grab and lists
-  FTHR's actions in its own shortcut settings.
-- The `keyboard` library and its `/dev/input` access are gone. Membership in the
-  `input` group is no longer required and the app can no longer observe
-  keystrokes it did not register.
-- The AppImage installs `fthr-clips.desktop` on first run so the portal can
-  identify it. Hyprland keeps the Unix-socket path with generated binds;
-  other desktops without a portal backend keep the socket fallback.
-- Once the desktop knows a shortcut it keeps that key; changing it happens in the
-  desktop's shortcut settings (Settings → Hotkeys → Edit in desktop settings).
-
 ## Current status
 
-This build is ready for public testing.
+This is a release-candidate qualification build for controlled testing only;
+it is not approved for public distribution.
 
 - NVIDIA H.264/HEVC/AV1 stall fixes are integrated and covered by automated
   lifecycle tests. A complete physical Windows qualification after those fixes
@@ -162,5 +188,3 @@ This build is ready for public testing.
   passes construction, licence, and extraction checks there, but native
   Wayland/X11 capture, audio, hotkeys, and multi-monitor behaviour remain
   physically unverified.
-
-

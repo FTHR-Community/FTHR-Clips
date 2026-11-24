@@ -70,3 +70,4 @@ void CopyFrameRows(uint8_t* dst, size_t dst_stride,
 }
 
 } // namespace fthr
+

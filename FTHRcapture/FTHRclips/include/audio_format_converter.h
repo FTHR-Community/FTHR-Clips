@@ -18,6 +18,8 @@
 #include <windows.h>
 #include <mmreg.h>
 
+#include "audio_signal_metrics.h"
+
 namespace fthr {
 
 // Converts one generation's native WASAPI format to the single format shared
@@ -34,7 +36,7 @@ public:
 
     // Accepts PCM/IEEE_FLOAT WAVEFORMATEX, including WAVEFORMATEXTENSIBLE.
     // Supported input samples are float32, signed 16-bit, packed signed
-    // 24-bit and signed 32-bit, with 1..8 channels and rates up to 192 kHz.
+    // 24-bit and signed 32-bit, with up to 16 channels and rates up to 384 kHz.
     bool Initialize(const WAVEFORMATEX* format);
 
     // Converts input_frames of interleaved native PCM. output is appended to;
@@ -49,6 +51,11 @@ public:
                               uint32_t compensation_distance_samples);
 
     void Reset();
+
+    // Bounded lifetime signal health for the decoded native stage and the
+    // canonical post-resampler stage.  These snapshots never retain PCM.
+    AudioSignalMetricsSnapshot GetInputSignalMetrics() const;
+    AudioSignalMetricsSnapshot GetOutputSignalMetrics() const;
 
     uint32_t input_sample_rate() const { return input_sample_rate_; }
     uint32_t input_channels() const { return input_channels_; }

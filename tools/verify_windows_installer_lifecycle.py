@@ -102,13 +102,13 @@ def check_source(report: Report) -> None:
             'upgrades retain the previous Start Menu group')
     require(report, source, 'DisableWelcomePage=yes',
             'the policy acknowledgement is the first interactive page')
-    require(report, source, 'DisableFinishedPage=yes',
-            'the stock Windows finish page is replaced by the branded close page')
+    require(report, source, 'DisableFinishedPage=no',
+            'the native finish lifecycle retains postinstall and restart behavior')
     require(report, source, 'WizardForm.BorderStyle := bsNone;',
             'the installer uses the app-style frameless popup shell')
     require(report, source, 'SetupIconFile=FTHR_UI\\assets\\favicon.ico',
             'the installer uses the supplied application favicon')
-    require(report, source, 'Source: "FTHR_UI\\assets\\icons\\close.png"',
+    require(report, source, 'Source: "installer_assets\\polished\\close-current.png"',
             'the popup close control uses the existing application icon')
     require(report, source, 'policies.fthrclips.com',
             'installer links to the hosted Privacy Policy')
@@ -132,6 +132,17 @@ def check_source(report: Report) -> None:
             'selected clip-library directory is handed to the app settings')
     require(report, source, 'CreateFinishPage',
             'installer has a branded completion page')
+    require(report, source, 'Flags: postinstall nowait skipifsilent runasoriginaluser',
+            'completion launches once on Finish with original-user privileges, never silently')
+    launch_entries = re.findall(r'(?m)^Filename: "\{app\}\\\{#MyAppExeName\}".*(?:\n[ \t]+.*)?', source)
+    if len(launch_entries) == 1 and 'unchecked' not in launch_entries[0]:
+        report.ok('Open FTHR Clips is a single checked-by-default native postinstall option')
+    else:
+        report.fail('completion must have one checked-by-default application launch entry')
+    for color in ('#242629', '#202326', '#2C2F33', '#00FFAA'):
+        require(report, source, color, 'guided installer palette includes ' + color)
+    require(report, source, 'SidebarPanel := TPanel.Create(WizardForm);',
+            'guided setup uses the approved left step sidebar')
     if re.search(r'(?m)^Wizard(?:Image|SmallImage)File=', source):
         report.fail('installer still embeds unrelated wizard banner artwork')
     else:
@@ -149,6 +160,14 @@ def check_source(report: Report) -> None:
             'in-use closure is limited to FTHR executables')
     require(report, source, 'RestartApplications=no',
             'installer never silently relaunches a capture session')
+    require(report, source, "NavNextLabel.Caption := 'CONTINUE';",
+            'applications-in-use page labels the continue button CONTINUE')
+    require(report, source,
+            'if (WizardForm.CurPageID = wpPreparing) and '
+            'WizardForm.NextButton.Enabled then',
+            'applications-in-use page cancels through its own CANCEL button')
+    require(report, source, "NavBackLabel.Caption := 'CANCEL';",
+            'applications-in-use page shows CANCEL where BACK normally is')
     require(report, source, 'function PrepareToInstall(var NeedsRestart: Boolean): String;',
             'downgrade decision is explicit')
     require(report, source, "'/ALLOWDOWNGRADE'", 'explicit downgrade override is documented in code')
@@ -177,12 +196,18 @@ def check_source(report: Report) -> None:
             'headless legacy removal requires an explicit maintenance switch')
     require(report, source, 'if DelTree(LegacyDir, True, True, True) then begin',
             'legacy removal is limited to the verified legacy install directory')
-    require(report, source,
-            'Name: "{code:UserProfilePath}\\.fthr"; Check: ShouldRemoveSettingsAndCache',
-            'settings/cache removal is opt-in')
-    require(report, source,
-            'Name: "{localappdata}\\FTHR Clips\\plugins"',
-            'uninstall removes separately activated optional packages')
+    require(report, source, 'Source: "tools\\uninstall_cleanup.ps1"',
+            'installer includes the bounded cleanup helper')
+    require(report, source, "RunUninstallCleanup('Shutdown')",
+            'uninstall requests recording-safe app shutdown first')
+    require(report, source, "RunUninstallCleanup('Cleanup')",
+            'uninstall automatically removes app data with media protection')
+    require(report, source, 'Abort;',
+            'uninstall can stop before deleting files when shutdown or cleanup fails')
+    if 'ShouldRemoveSettingsAndCache' in source:
+        report.fail('obsolete opt-in settings cleanup remains')
+    else:
+        report.ok('silent and interactive uninstall both clean app data')
 
     delete_sections = '\n'.join(re.findall(
         r'(?ms)^\[(?:InstallDelete|UninstallDelete)\]\s*(.*?)(?=^\[|\Z)', source))
@@ -265,6 +290,36 @@ def check_authenticode(report: Report, path: Path, *, microsoft: bool,
             f'ProductVersion={details.get("product_version")!r}')
 
 
+def optional_package_valid(package: Path, plugin_id: str, entrypoint: str) -> bool:
+    """Require the executable and the exact reviewed licence inventory."""
+    license_root = ROOT / 'licenses' / 'optional-uploader'
+    license_paths = (
+        {'payload/' + path.relative_to(ROOT).as_posix()
+         for path in license_root.rglob('*') if path.is_file()}
+        if entrypoint == 'FTHR Uploader.exe' else set())
+    payload_paths = {f'payload/{entrypoint}', *license_paths}
+    with zipfile.ZipFile(package) as archive:
+        manifest = json.loads(archive.read('manifest.json'))
+        expected_names = {
+            'manifest.json', 'TERMS_OF_SERVICE.txt', 'PRIVACY_POLICY.txt',
+            *payload_paths,
+        }
+        entries = manifest.get('files') or []
+        if (manifest.get('plugin_id') != plugin_id
+                or manifest.get('entrypoint') != entrypoint
+                or set(archive.namelist()) != expected_names
+                or len(archive.namelist()) != len(expected_names)
+                or len(entries) != len(payload_paths)
+                or {entry.get('path') for entry in entries} != payload_paths):
+            return False
+        for entry in entries:
+            data = archive.read(entry['path'])
+            if (len(data) != entry.get('size')
+                    or hashlib.sha256(data).hexdigest() != entry.get('sha256')):
+                return False
+    return True
+
+
 def check_bundle(report: Report, bundle: Path, *, require_signed: bool) -> None:
     if not bundle.is_dir():
         report.fail(f'PyInstaller bundle missing: {bundle}')
@@ -292,16 +347,12 @@ def check_bundle(report: Report, bundle: Path, *, require_signed: bool) -> None:
 
     sys.path.insert(0, str(ROOT / 'FTHR_UI'))
     from core.uploader_bundle_manifest import (  # noqa: PLC0415
-        EXPECTED_HARDWARE_BUNDLE_SHA256,
         EXPECTED_UPLOADER_BUNDLE_SHA256,
-        HARDWARE_PLUGIN_ID,
         UPLOADER_PLUGIN_ID,
     )
     optional_packages = (
         ('FTHR-Uploader.fthrplugin', EXPECTED_UPLOADER_BUNDLE_SHA256,
          UPLOADER_PLUGIN_ID, 'FTHR Uploader.exe'),
-        ('FTHR-Hardware-Identity.fthrplugin', EXPECTED_HARDWARE_BUNDLE_SHA256,
-         HARDWARE_PLUGIN_ID, 'FTHR Hardware Identity.exe'),
     )
     package_root = bundle / '_internal' / 'plugin-packages'
     for name, expected_hash, plugin_id, entrypoint in optional_packages:
@@ -313,19 +364,11 @@ def check_bundle(report: Report, bundle: Path, *, require_signed: bool) -> None:
             report.fail(f'{name}: hash does not match the Core release binding')
             continue
         try:
-            with zipfile.ZipFile(package) as archive:
-                manifest = json.loads(archive.read('manifest.json'))
-                names = set(archive.namelist())
-        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+            valid = optional_package_valid(package, plugin_id, entrypoint)
+        except (OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
             report.fail(f'{name}: invalid dormant package ({exc})')
             continue
-        expected_names = {
-            'manifest.json', 'TERMS_OF_SERVICE.txt', 'PRIVACY_POLICY.txt',
-            f'payload/{entrypoint}',
-        }
-        if (manifest.get('plugin_id') != plugin_id
-                or manifest.get('entrypoint') != entrypoint
-                or names != expected_names):
+        if not valid:
             report.fail(f'{name}: manifest or exact-content boundary is invalid')
         else:
             report.ok(f'bundle contains verified dormant package {name}')
@@ -333,7 +376,7 @@ def check_bundle(report: Report, bundle: Path, *, require_signed: bool) -> None:
     direct_optional_executables = [
         path for path in bundle.rglob('*')
         if path.is_file()
-        and path.name in {'FTHR Uploader.exe', 'FTHR Hardware Identity.exe'}
+        and path.name == 'FTHR Uploader.exe'
     ]
     if direct_optional_executables:
         report.fail('optional executables were extracted into the Core bundle')

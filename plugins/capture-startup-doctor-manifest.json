@@ -1,0 +1,10 @@
+{
+  "id": "fthr.capture-startup-doctor",
+  "name": "Capture Startup Doctor",
+  "version": "1.0.0",
+  "api_version": 1,
+  "author": "FTHR",
+  "description": "Local startup diagnostics for FTHRClips 2.1. Records startup checks, silent returns and exceptions. Optional experimental retries use the normal capture permission checks and never change your source or encoder settings. Retry is off by default. No automatic upload. Restart the app after installation to trace initial startup; leave Ultra Performance off.",
+  "type": "feature",
+  "contributes": {"feature": "feature.zip"}
+}

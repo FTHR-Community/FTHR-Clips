@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="340" viewBox="0 0 300 340">
+  <title>A Christmas tree by the hearth</title>
+  <desc>Original editable Christmas Lodge artwork: tree, lights, baubles, presents and woven rug in separate groups.</desc>
+  <g id="rug">
+    <ellipse cx="150" cy="313" rx="140" ry="22" fill="#723B3F"/>
+    <ellipse cx="150" cy="313" rx="127" ry="15" fill="none" stroke="#DAB58B" stroke-width="2"/>
+  </g>
+  <g id="tree">
+    <rect x="135" y="262" width="28" height="46" rx="3" fill="#B17E51"/>
+    <path d="M149 37L91 123H114L65 198H92L32 279Q148 312 265 279L207 198H233L183 123H207Z" fill="#24564A"/>
+    <path d="M149 37L91 123Q149 143 207 123Z" fill="#3A7560"/>
+    <path d="M114 123L65 198Q149 223 233 198L183 123Q148 145 114 123Z" fill="#2F6653"/>
+  </g>
+  <g id="ribbon" fill="none" stroke="#D9B576" stroke-width="4" stroke-linecap="round">
+    <path d="M104 108Q146 137 190 110M84 174Q147 210 211 177M56 252Q144 294 240 254"/>
+  </g>
+  <g id="baubles" fill="#D86B63" stroke="#F0B092" stroke-width="2">
+    <circle cx="146" cy="98" r="7"/><circle cx="118" cy="158" r="8"/>
+    <circle cx="179" cy="176" r="8"/><circle cx="96" cy="232" r="9"/>
+    <circle cx="162" cy="257" r="9"/><circle cx="210" cy="234" r="8"/>
+  </g>
+  <g id="lights" fill="#FFE1A1">
+    <circle cx="121" cy="120" r="3"/><circle cx="174" cy="121" r="3"/>
+    <circle cx="103" cy="184" r="3"/><circle cx="148" cy="195" r="3"/><circle cx="197" cy="186" r="3"/>
+    <circle cx="78" cy="262" r="3"/><circle cx="129" cy="276" r="3"/><circle cx="183" cy="276" r="3"/><circle cx="222" cy="263" r="3"/>
+  </g>
+  <g id="star"><path d="M149 12L157 29L176 32L162 45L165 64L149 55L132 64L135 45L122 32L141 29Z" fill="#F2C17B" stroke="#FFE2A9" stroke-width="2"/></g>
+  <g id="presents">
+    <rect x="44" y="286" width="60" height="35" rx="3" fill="#B84E57"/>
+    <path d="M74 287V321M44 297H104" stroke="#F3D69C" stroke-width="6"/>
+    <path d="M74 287C48 289 55 266 74 287C94 264 100 289 74 287" fill="none" stroke="#F3D69C" stroke-width="3"/>
+    <rect x="196" y="280" width="47" height="40" rx="3" fill="#E0B573"/>
+    <path d="M219 280V320M196 291H243" stroke="#85474C" stroke-width="6"/>
+    <path d="M219 281C200 279 204 260 219 281C237 258 240 282 219 281" fill="none" stroke="#85474C" stroke-width="3"/>
+  </g>
+</svg>

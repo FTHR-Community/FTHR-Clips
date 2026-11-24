@@ -462,6 +462,37 @@ def test_previous_unclean_session_is_reported_on_next_launch(tmp_path):
     assert summary['previous_session']['session_id'] == first.session_id
 
 
+def test_finished_archive_scrubs_profile_in_current_and_legacy_errors(tmp_path):
+    account = "Ticket André O'Brien"
+    path = rf"D:\Users\{account}\Videos\partial.mp4"
+    error = str(FileNotFoundError(2, 'No such file or directory', path))
+    legacy = json.dumps({'detail': error, 'output': path}) + '\n'
+    first = DiagnosticSession('test', root=tmp_path).start()
+    first.close(clean=False)
+    with first.events_path.open('a', encoding='utf-8') as events:
+        events.write(legacy)
+    first.engine_log_path.write_text(error, encoding='utf-8')
+    ui_log = tmp_path / 'ui.log'
+    ui_log.write_text(legacy, encoding='utf-8')
+    session = DiagnosticSession('test', root=tmp_path).start()
+    try:
+        session.emit('export', 'terminal', detail=error)
+        session.update_summary('failures', {path: error})
+        session.engine_log_path.write_text(error, encoding='utf-8')
+        destination = session.export_zip(tmp_path / 'report.zip', ui_log_path=ui_log)
+    finally:
+        session.close()
+    with zipfile.ZipFile(destination) as archive:
+        for name in archive.namelist():
+            content = archive.read(name).decode()
+            assert 'Ticket' not in content and "Brien" not in content
+            if name.endswith('.jsonl'):
+                assert any('%USERPROFILE%' in str(json.loads(line))
+                           for line in content.splitlines())
+        prior = archive.read('previous-session/events.jsonl').splitlines()
+        assert '%USERPROFILE%' in json.loads(prior[-1])['detail']
+
+
 def test_settings_troubleshooting_action_emits_export_request(
         qtbot, tmp_path, monkeypatch):
     qt_widgets = pytest.importorskip('PySide6.QtWidgets')
@@ -476,7 +507,7 @@ def test_settings_troubleshooting_action_emits_export_request(
     requests = []
     page.diagnostic_export_requested.connect(lambda: requests.append(True))
 
-    assert page.export_diagnostic_btn.text() == 'EXPORT DIAGNOSTIC REPORT'
+    assert page.export_diagnostic_btn.text() == 'Export diagnostic report'
     page.export_diagnostic_btn.click()
 
     assert requests == [True]
@@ -492,3 +523,87 @@ def test_session_ids_are_random_valid_uuids(tmp_path):
     finally:
         first.close(clean=False)
         second.close(clean=True)
+
+
+def test_export_preserves_previous_engine_failure_after_restart(tmp_path):
+    first = DiagnosticSession('test', root=tmp_path).start()
+    first.engine_log_path.write_text('AMF failure token=secret-value\n', encoding='utf-8')
+    first.emit('encoder', 'runtime_failed', detail='conversion failed')
+    first.close(clean=False)
+    second = DiagnosticSession('test', root=tmp_path).start()
+    try:
+        output = second.export_zip(tmp_path / 'report.zip', ui_log_path=tmp_path / 'missing')
+        with zipfile.ZipFile(output) as archive:
+            assert 'FileNotFoundError' in archive.read('engine.log').decode()
+            prior = archive.read('previous-session/engine.log').decode()
+            assert 'AMF failure' in prior and 'secret-value' not in prior
+            events = archive.read('previous-session/events.jsonl').decode()
+            assert first.session_id in events and 'runtime_failed' in events
+            summary = json.loads(archive.read('diagnostic-summary.json'))
+            assert 'previous-session/engine.log' in summary['export']['files']
+    finally:
+        second.close()
+
+
+def test_previous_export_ignores_arbitrary_files_and_linked_logs(tmp_path):
+    first = DiagnosticSession('test', root=tmp_path).start()
+    first.close()
+    (first.session_dir / 'private.txt').write_text('not diagnostics')
+    second = DiagnosticSession('test', root=tmp_path).start()
+    try:
+        files = second._previous_session_export()
+        assert 'previous-session/events.jsonl' in files
+        assert not any('private' in name for name in files)
+        outside = tmp_path.parent / (tmp_path.name + '-secret.log')
+        outside.write_text('private content')
+        try:
+            (first.session_dir / 'engine.log').symlink_to(outside)
+        except OSError:
+            pass  # Windows may disallow symlink creation for this test user.
+        else:
+            assert 'previous-session/engine.log' not in second._previous_session_export()
+        finally:
+            outside.unlink()
+    finally:
+        second.close()
+
+
+def test_adapted_duration_is_recorded_as_actual_not_requested(tmp_path):
+    session = DiagnosticSession('test', root=tmp_path).start()
+    try:
+        session.merge_summary('requested_configuration', replay_duration_seconds=47)
+        session.emit_native({'subsystem': 'replay_memory', 'event': 'duration_confirmed',
+                             'requested_seconds': 47, 'effective_seconds': 22})
+        summary = session.summary()
+        assert summary['requested_configuration']['replay_duration_seconds'] == 47
+        assert summary['actual_configuration']['replay_duration_seconds'] == 22
+        session.emit_native({'subsystem': 'replay_memory', 'event': 'duration_confirmed',
+                             'requested_seconds': 47, 'effective_seconds': 47})
+        assert session.summary()['actual_configuration']['replay_duration_seconds'] == 47
+    finally:
+        session.close()
+
+
+def test_previous_export_rejects_unowned_session_directory(tmp_path):
+    directory = tmp_path / 'session-private-name'
+    directory.mkdir()
+    (directory / 'engine.log').write_text('not app diagnostics')
+    session = DiagnosticSession('test', root=tmp_path).start()
+    try:
+        assert session._previous_session_export() == {}
+    finally:
+        session.close()
+
+
+def test_previous_export_rejects_hard_linked_log(tmp_path):
+    import os
+    first = DiagnosticSession('test', root=tmp_path).start()
+    first.close()
+    other = tmp_path / 'unrelated.txt'
+    other.write_text('not app diagnostics')
+    os.link(other, first.engine_log_path)
+    second = DiagnosticSession('test', root=tmp_path).start()
+    try:
+        assert 'previous-session/engine.log' not in second._previous_session_export()
+    finally:
+        second.close()

@@ -170,8 +170,8 @@ def test_invalid_appimage_manifest_values_fail_before_download(
 
 def test_linux_build_uses_verified_tool_and_explicit_runtime() -> None:
     build = (ROOT / "build_linux.sh").read_text(encoding="utf-8")
-    assert 'fetch_third_party.py" --appimagetool-linux' in build
-    assert '--runtime-file "$NATIVE_RUNTIME"' in build
+    assert "fetch_third_party.py\" --appimagetool-linux" in build
+    assert "--runtime-file \"$NATIVE_RUNTIME\"" in build
     assert 'rm -f "$NATIVE_OUTPUT" "$OUTPUT" "$OUTPUT.sha256"' in build
     assert "AppImageKit/releases/download/continuous" not in build
     assert "type2-runtime/releases/download/continuous" not in build
@@ -187,5 +187,8 @@ def test_runtime_license_is_required_and_documents_embedded_components() -> None
     assert "Copyright (c) 2004-23 probonopd" in license_path.read_text(
         encoding="utf-8"
     )
-    assert "licenses/AppImage-type2-runtime-LICENSE.txt" in vrl.REQUIRED_TREE_FILES
+    assert any(
+        path == "licenses/AppImage-type2-runtime-LICENSE.txt"
+        for path in vrl.REQUIRED_TREE_FILES
+    )
     assert "tools/appimage_tool_manifest.json" in vrl.REQUIRED_TREE_FILES

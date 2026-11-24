@@ -387,7 +387,7 @@ bool Encoder::EncodeFrame(const uint8_t* bgra, uint32_t stride,
     frame_pts = std::max(frame_pts, last_input_pts_ + 1);
     last_input_pts_ = frame_pts;
     yuv_frame_->pts = frame_pts;
-    const bool force_keyframe = last_forced_keyframe_pts_ < 0
+    const bool force_keyframe = request_keyframe_.exchange(false) || last_forced_keyframe_pts_ < 0
         || frame_pts - last_forced_keyframe_pts_
             >= static_cast<int64_t>(cfg_.fps) * 2;
     yuv_frame_->pict_type = force_keyframe

@@ -52,6 +52,9 @@ enum CaptureHealthFlags : uint32_t {
     CAPTURE_HEALTH_BACKEND_FAILED  = 1u << 2,
     CAPTURE_HEALTH_CONTENT_SUSPECT = 1u << 3,
     CAPTURE_HEALTH_PAUSED          = 1u << 4,
+    CAPTURE_HEALTH_HIGHLIGHTS      = 1u << 16,
+    CAPTURE_HEALTH_CLIP_BOUNDARY   = 1u << 17,
+    CAPTURE_HEALTH_MANUAL_RECORDING = 1u << 18,
 };
 
 // Publish engine_string/engine_param* before engine_response. The UI may
@@ -76,7 +79,8 @@ enum class CommandType : uint32_t {
     SET_RESOLUTION=4, SET_QUALITY=5, SET_FRAMERATE=6, SET_HOTKEY=7,
     SET_TARGET_WINDOW=8, GET_STATUS=9, RECONFIGURE_ENCODER=10,
     // Kept in lockstep with the Windows command enum; Linux does not issue it.
-    SHUTDOWN=11
+    SHUTDOWN=11, MARK_HIGHLIGHT=12, SAVE_CLIP_AT=13,
+    START_MANUAL_RECORDING=14, STOP_MANUAL_RECORDING=15
 };
 
 enum class ResponseType : uint32_t {

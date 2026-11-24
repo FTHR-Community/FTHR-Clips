@@ -41,8 +41,20 @@ namespace fthr {
         }
     };
 
+    struct AudioSourcePresentationRange;
+
+    // Assemble one persistent AAC track from the source timeline range used by
+    // the video presentation interval. The snapshot retains the source's
+    // signed presentation origin so the muxer can preserve leading silence
+    // and encoder pre-roll with its edit-list offset.
+    EncodedAudioTrack TakeEncodedAudioTrackForPresentationRange(
+        const AudioSourceMetadata& source,
+        const EncodedAudioPacketRing& ring,
+        const AudioSourcePresentationRange& range);
+
 
     struct SaveClipTask {
+        std::shared_ptr<const bool> replay_save_lease;
         std::wstring output_path;
         uint32_t     duration_seconds = 0;
 
@@ -78,6 +90,7 @@ namespace fthr {
         // above are converted to one Default Mix only while older callers
         // remain in the tree.
         std::vector<EncodedAudioTrack> encoded_audio_tracks;
+        std::vector<std::string> audio_warnings;
         // Native Windows saves are assembled from source packets first. The
         // UI's combined-mode finalizer collapses those streams after commit.
         bool separate_audio_enabled = false;
@@ -98,6 +111,8 @@ namespace fthr {
 
         SharedMemoryLayout* shared_memory = nullptr;
         uint32_t            task_id = 0;
+        int64_t trace_enqueued_qpc = 0;
+        int64_t trace_dequeued_qpc = 0;
     };
 
 

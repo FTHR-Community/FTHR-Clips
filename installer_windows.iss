@@ -1,10 +1,11 @@
-﻿; FTHR Clips — Windows Installer (Inno Setup 6)
-; Windows-only: bundles the DXGI capture engine. Does NOT include the Linux engine.
+; FTHR Clips — Windows Installer (Inno Setup 6)
+; Bundles the native Windows capture engine.
 ; Build: iscc installer_windows.iss
 ; Prerequisite: redist\vc_redist.x64.exe — https://aka.ms/vs/17/release/vc_redist.x64.exe
 
-#define MyAppName      "FTHR Clips"
-#define MyAppVersion   "1.1.3-alpha"
+#define MyAppName      "FTHRClips"
+#define MyAppLegacyName "FTHR Clips"
+#define MyAppVersion   "2.1.4"
 #define MyAppPublisher "FTHR Community"
 #define MyAppExeName   "FTHRClips.exe"
 #define MyAppURL       "https://github.com/fthr/clips"
@@ -34,7 +35,7 @@ AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
 AppCopyright=Copyright (c) 2026 FTHR Community
 DefaultDirName={autopf}\FTHRClips
-DefaultGroupName={#MyAppName}
+DefaultGroupName={#MyAppLegacyName}
 UsePreviousAppDir=yes
 UsePreviousGroup=yes
 OutputBaseFilename=FTHRClips-Setup-{#MyAppVersion}-x64
@@ -42,28 +43,27 @@ OutputDir=Output
 
 ; Keep Installer metadata visible and consistent with the frozen executable.
 VersionInfoCompany={#MyAppPublisher}
-VersionInfoDescription=FTHR Clips Windows Setup
+VersionInfoDescription=FTHRClips Windows Setup
 VersionInfoProductName={#MyAppName}
 ; PE ProductVersion is numeric; keep the alpha suffix in the textual field.
-VersionInfoProductVersion=1.1.3.0
+VersionInfoProductVersion=2.1.4.0
 VersionInfoTextVersion={#MyAppVersion}
-VersionInfoVersion=1.1.3.0
+VersionInfoVersion=2.1.4.0
 
 ; Compression — maximum, solid
 Compression=lzma2/max
 SolidCompression=yes
 LZMANumBlockThreads=2
 
-; The installer is rendered as the same square, black popup used by the app.
-; Pascal code supplies the frameless title bar and the only visible artwork.
+; Guided setup: neutral charcoal surfaces, left steps, mint primary actions.
 WizardStyle=modern dark hidebevels
-WizardSizePercent=100
+WizardSizePercent=140
 DisableWelcomePage=yes
-DisableFinishedPage=yes
+DisableFinishedPage=no
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
-WizardBackColor=#000000
+WizardBackColor=#242629
 
 ; Icon
 SetupIconFile=FTHR_UI\assets\favicon.ico
@@ -92,11 +92,11 @@ CreateUninstallRegKey=yes
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-english.WelcomeLabel1=Welcome to FTHR Clips Setup
-english.WelcomeLabel2=FTHR Clips is a lightweight game capture tool for Windows.%n%nThis will install or update version {#MyAppVersion} on your computer. An existing matching version is repaired in place.%n%nClose FTHR Clips before continuing so capture can shut down cleanly.
-english.FinishedHeadingLabel=FTHR Clips is installed!
-english.FinishedLabel=FTHR Clips has been installed on your computer. Use the desktop shortcut or Start Menu to launch it.%n%nFor global hotkeys to work, no additional setup is required on Windows.
-english.SelectDirLabel3=Choose where the FTHR Clips application files should live, then continue.
+english.WelcomeLabel1=Welcome to FTHRClips Setup
+english.WelcomeLabel2=FTHRClips is a lightweight game capture tool for Windows.%n%nThis will install or update version {#MyAppVersion} on your computer. An existing matching version is repaired in place.%n%nClose FTHRClips before continuing so capture can shut down cleanly.
+english.FinishedHeadingLabel=FTHRClips is installed!
+english.FinishedLabel=FTHRClips is ready. Choose Finish to complete setup.
+english.SelectDirLabel3=Choose where the FTHRClips application files should live, then continue.
 english.SelectTasksLabel2=Choose whether Setup should create a desktop shortcut.
 
 [Tasks]
@@ -110,27 +110,31 @@ Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-; Windows bundle — produced by: pyinstaller FTHR.spec --clean --noconfirm
-Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Setup loads these assets before showing the wizard. Put them first so opening
+; the installer does not decompress the application bundle in the background.
 ; The installer uses the same Oswald face as the application while it is open.
 Source: "FTHR_UI\assets\fonts\Oswald-Bold.ttf"; Flags: dontcopy noencryption
 ; The title bar uses only the exact application favicon and existing close icon.
 Source: "FTHR_UI\assets\favicon.ico"; Flags: dontcopy noencryption
-Source: "FTHR_UI\assets\icons\close.png"; Flags: dontcopy noencryption
+Source: "installer_assets\polished\close-current.png"; Flags: dontcopy noencryption
+Source: "installer_assets\polished\step-*.png"; Flags: dontcopy noencryption
+; Windows bundle — produced by: pyinstaller FTHR.spec --clean --noconfirm
+Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs solidbreak
 ; Licence paperwork (AUDIT-005/AUDIT-013). The installed app carries the
 ; project licence and all bundled third-party notices locally.
 Source: "LICENSE";                DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "tools\uninstall_cleanup.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "redist\vc_redist.x64.exe"; DestDir: "{tmp}"; Flags: deleteafterinstall
 
 [Icons]
-Name: "{group}\{#MyAppName}";           Filename: "{app}\{#MyAppExeName}"; \
-    Comment: "Launch FTHR Clips game capture"
-Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{group}\{#MyAppLegacyName}";           Filename: "{app}\{#MyAppExeName}"; \
+    Comment: "Launch FTHRClips game capture"
+Name: "{group}\Uninstall {#MyAppLegacyName}"; Filename: "{uninstallexe}"
 Name: "{group}\Licences and Third-Party Notices"; Filename: "{app}\THIRD_PARTY_NOTICES.md"
-Name: "{commondesktop}\{#MyAppName}";   Filename: "{app}\{#MyAppExeName}"; \
-    Tasks: desktopicon; Comment: "Launch FTHR Clips game capture"
+Name: "{commondesktop}\{#MyAppLegacyName}";   Filename: "{app}\{#MyAppExeName}"; \
+    Tasks: desktopicon; Comment: "Launch FTHRClips game capture"
 
 [Run]
 ; VC++ Runtime: only run when the installed 2015–2022 x64 runtime is missing
@@ -139,15 +143,14 @@ Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/quiet /norestart"; \
     StatusMsg: "Installing Visual C++ Runtime..."; Flags: waituntilterminated runhidden; \
     Check: NeedsVCRedist
 
-[UninstallDelete]
-; Optional packages are activated outside Program Files only after in-app
-; consent. Remove those executables on uninstall; uploader preferences remain
-; governed by the existing settings-cleanup prompt below.
-Type: filesandordirs; Name: "{localappdata}\FTHR Clips\plugins"
-; Clips, screenshots, exports, and sidecar manifests are deliberately outside
-; the installer tree at %USERPROFILE%\FTHR_Clips and are never an uninstall
-; target. The app-owned settings/cache directory is opt-in only.
-Type: filesandordirs; Name: "{code:UserProfilePath}\.fthr"; Check: ShouldRemoveSettingsAndCache
+; Inno owns the checked-by-default completion option and launches it only
+; after successful interactive setup when Finish is chosen. A pending restart
+; suppresses postinstall actions automatically; preserve that native behavior.
+Filename: "{app}\{#MyAppExeName}"; Description: "Open FTHRClips"; \
+    WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
+
+[Messages]
+ConfirmUninstall=Remove %1 and its settings, logs, caches, and installed FTHR plugins?%n%nFTHRClips will close first. Clips, recordings, screenshots, and exports will be kept.
 
 [Code]
 const
@@ -158,16 +161,28 @@ const
   LegacyInstallDir = '{localappdata}\Programs\FTHR Clips';
   LegacyProgramsDir = '{userprograms}\FTHR Clips';
   FTHRMutex = 'Local\FTHR_Clips_SingleInstance_v1';
+  WM_NCDESTROY = $0082;
+  WM_SYSCOMMAND = $0112;
+  WM_LBUTTONDOWN = $0201;
+  SC_MOVE = $F010;
+  HTCAPTION = 2;
 
 var
   InstalledVersion: String;
   PreserveAutostart: Boolean;
-  RemoveSettingsAndCache: Boolean;
   LegacyCleanupPage: TInputOptionWizardPage;
   ConsentPage: TWizardPage;
   LocationPage: TWizardPage;
-  FinishPage: TWizardPage;
+#ifdef PreviewBuild
+  PreviewInstallingPage: TWizardPage;
+  PreviewFinishedPage: TWizardPage;
+#endif
+  SidebarPanel: TPanel;
+  StepRows: array[1..3] of TPanel;
+  StepLabels: array[1..3] of TNewStaticText;
   ConsentCheck: TNewCheckBox;
+  DesktopShortcutCheck: TNewCheckBox;
+  StepImages: array[1..3] of TBitmapImage;
   ConsentError: TNewStaticText;
   InstallDirEdit: TNewEdit;
   ClipDirEdit: TNewEdit;
@@ -188,15 +203,77 @@ var
   NavNextBorder: TPanel;
   NavNextFill: TPanel;
   NavNextLabel: TNewStaticText;
+  ProgressTrack: TPanel;
+  ProgressFill: TPanel;
   InstallingTitle: TNewStaticText;
   InstallingCopy: TNewStaticText;
+  HeaderDragCallback: LongWord;
+  HeaderDragControls: array of HWND;
 
 function AddFontResourceEx(FileName: String; Flags: Cardinal; Reserved: Integer): Integer;
   external 'AddFontResourceExW@gdi32.dll stdcall';
 
-function SendMessage(hWnd: HWND; Msg: LongWord; wParam: Longint;
-  lParam: Longint): Longint;
+{ Inno Setup 6 uses a 32-bit process, including in 64-bit install mode. }
+function SetWindowSubclass(Window: HWND; Callback: LongWord;
+  SubclassId, FormHandle: LongWord): BOOL;
+  external 'SetWindowSubclass@comctl32.dll stdcall';
+
+function RemoveWindowSubclass(Window: HWND; Callback: LongWord;
+  SubclassId: LongWord): BOOL;
+  external 'RemoveWindowSubclass@comctl32.dll stdcall';
+
+function DefSubclassProc(Window: HWND; Msg, WParam: LongWord;
+  LParam: Longint): Longint;
+  external 'DefSubclassProc@comctl32.dll stdcall';
+
+function SendMessage(Window: HWND; Msg, WParam: LongWord;
+  LParam: Longint): Longint;
   external 'SendMessageW@user32.dll stdcall';
+
+function GetMessagePos: LongWord;
+  external 'GetMessagePos@user32.dll stdcall';
+
+function ReleaseCapture: BOOL;
+  external 'ReleaseCapture@user32.dll stdcall';
+
+function HeaderDragWindowProc(Window: HWND; Msg, WParam: LongWord;
+  LParam: Longint; SubclassId, FormHandle: LongWord): Longint;
+begin
+  if Msg = WM_LBUTTONDOWN then begin
+    { Enter the native move loop while the left button is still down. }
+    ReleaseCapture;
+    Result := SendMessage(HWND(FormHandle), WM_SYSCOMMAND, SC_MOVE or HTCAPTION,
+      Longint(GetMessagePos));
+    Exit;
+  end;
+  if Msg = WM_NCDESTROY then
+    RemoveWindowSubclass(Window, HeaderDragCallback, SubclassId);
+  Result := DefSubclassProc(Window, Msg, WParam, LParam);
+end;
+
+procedure EnableHeaderDrag(Header: TWinControl; FormHandle: HWND);
+var
+  Index: Integer;
+begin
+  if HeaderDragCallback = 0 then
+    HeaderDragCallback := CreateCallback(@HeaderDragWindowProc);
+  if SetWindowSubclass(Header.Handle, HeaderDragCallback, 0, FormHandle) then begin
+    Index := GetArrayLength(HeaderDragControls);
+    SetArrayLength(HeaderDragControls, Index + 1);
+    HeaderDragControls[Index] := Header.Handle;
+  end else
+    Log('Could not enable window dragging on a header control.');
+end;
+
+procedure DisableHeaderDrag;
+var
+  Index: Integer;
+begin
+  { Inno can destroy its script engine before releasing the form handles. }
+  for Index := 0 to GetArrayLength(HeaderDragControls) - 1 do
+    RemoveWindowSubclass(HeaderDragControls[Index], HeaderDragCallback, 0);
+  SetArrayLength(HeaderDragControls, 0);
+end;
 
 procedure LoadInstallerAssets;
 begin
@@ -204,7 +281,8 @@ begin
     ExtractTemporaryFile('Oswald-Bold.ttf');
     AddFontResourceEx(ExpandConstant('{tmp}\Oswald-Bold.ttf'), $10, 0);
     ExtractTemporaryFile('favicon.ico');
-    ExtractTemporaryFile('close.png');
+    ExtractTemporaryFile('close-current.png');
+    ExtractTemporaryFiles('{tmp}\step-*.png');
   except
     Log('One or more installer presentation assets could not be loaded.');
   end;
@@ -214,7 +292,7 @@ procedure ApplyTextStyle(Control: TNewStaticText; Size: Integer; Color: TColor;
   Bold: Boolean);
 begin
   Control.StyleElements := Control.StyleElements - [seFont];
-  Control.Font.Name := 'Oswald';
+  Control.Font.Name := 'Segoe UI';
   Control.Font.Size := Size;
   Control.Font.Color := Color;
   if Bold then
@@ -235,7 +313,7 @@ end;
 procedure ApplyCheckStyle(Control: TNewCheckBox; Size: Integer; Color: TColor);
 begin
   Control.StyleElements := Control.StyleElements - [seFont];
-  Control.Font.Name := 'Oswald';
+  Control.Font.Name := 'Segoe UI';
   Control.Font.Size := Size;
   Control.Font.Color := Color;
 end;
@@ -243,7 +321,7 @@ end;
 procedure StyleEdit(Control: TNewEdit);
 begin
   Control.StyleElements := Control.StyleElements - [seFont, seClient];
-  Control.Font.Name := 'Oswald';
+  Control.Font.Name := 'Segoe UI';
   Control.Font.Size := 10;
   Control.Font.Color := InstallerText;
   Control.Color := InstallerSurface;
@@ -275,20 +353,30 @@ end;
 
 procedure BackPanelClick(Sender: TObject);
 begin
-  if WizardForm.BackButton.Enabled then
+  // With applications in use the left button is CANCEL, not BACK.
+  if (WizardForm.CurPageID = wpPreparing) and WizardForm.NextButton.Enabled then
+    WizardForm.CancelButton.OnClick(WizardForm.CancelButton)
+  else if WizardForm.BackButton.Enabled then
     WizardForm.BackButton.OnClick(WizardForm.BackButton);
 end;
 
 procedure NextPanelClick(Sender: TObject);
 begin
-  if WizardForm.NextButton.Enabled then
+  if (WizardForm.CurPageID = wpPreparing) and
+     not WizardForm.NextButton.Enabled then
+    WizardForm.CancelButton.OnClick(WizardForm.CancelButton)
+  else if WizardForm.NextButton.Enabled then
     WizardForm.NextButton.OnClick(WizardForm.NextButton);
 end;
 
 procedure CloseSetupClick(Sender: TObject);
 begin
-  if (FinishPage <> nil) and (WizardForm.CurPageID = FinishPage.ID) then
-    WizardForm.NextButton.OnClick(WizardForm.NextButton)
+  if WizardForm.CurPageID = wpFinished then begin
+    { Closing the window is not an instruction to open the app. }
+    if WizardForm.RunList.Items.Count > 0 then
+      WizardForm.RunList.Checked[0] := False;
+    WizardForm.NextButton.OnClick(WizardForm.NextButton);
+  end
   else if WizardForm.CancelButton.Enabled then
     WizardForm.CancelButton.OnClick(WizardForm.CancelButton);
 end;
@@ -301,7 +389,7 @@ begin
   BorderPanel.Left := Left;
   BorderPanel.Top := Top;
   BorderPanel.Width := Width;
-  BorderPanel.Height := ScaleY(32);
+  BorderPanel.Height := ScaleY(38);
   BorderPanel.BevelOuter := bvNone;
   BorderPanel.ParentBackground := False;
   BorderPanel.StyleElements := [];
@@ -321,37 +409,36 @@ begin
 
   LabelControl := TNewStaticText.Create(Owner);
   LabelControl.Left := 0;
-  LabelControl.Top := ScaleY(6);
+  LabelControl.Top := ScaleY(5);
   LabelControl.Width := FillPanel.Width;
-  LabelControl.Height := ScaleY(20);
+  LabelControl.Height := ScaleY(28);
   LabelControl.AutoSize := False;
   LabelControl.Alignment := taCenter;
   LabelControl.Caption := Caption;
   LabelControl.Cursor := crHand;
-  ApplyDisplayStyle(LabelControl, 9, InstallerText);
+  ApplyDisplayStyle(LabelControl, 11, InstallerText);
   LabelControl.Parent := FillPanel;
   StyleBoxButton(BorderPanel, FillPanel, LabelControl, Primary, True);
 end;
 
 procedure CreateNavigation;
 var
-  Gap, BackWidth, NextWidth, RightEdge: Integer;
+  BackWidth, NextWidth, RightEdge: Integer;
 begin
   FooterPanel := TPanel.Create(WizardForm);
-  FooterPanel.Left := ScaleX(1);
-  FooterPanel.Top := WizardForm.ClientHeight - ScaleY(53);
-  FooterPanel.Width := WizardForm.ClientWidth - ScaleX(2);
-  FooterPanel.Height := ScaleY(52);
+  FooterPanel.Left := ScaleX(201);
+  FooterPanel.Top := WizardForm.ClientHeight - ScaleY(68);
+  FooterPanel.Width := WizardForm.ClientWidth - ScaleX(202);
+  FooterPanel.Height := ScaleY(67);
   FooterPanel.BevelOuter := bvNone;
   FooterPanel.Color := InstallerBackground;
   FooterPanel.ParentBackground := False;
   FooterPanel.StyleElements := [];
   FooterPanel.Parent := WizardForm;
 
-  Gap := ScaleX(8);
-  BackWidth := ScaleX(82);
-  NextWidth := ScaleX(112);
-  RightEdge := FooterPanel.Width - ScaleX(15);
+  BackWidth := ScaleX(100);
+  NextWidth := ScaleX(130);
+  RightEdge := FooterPanel.Width - ScaleX(36);
 
   CreateBoxButton(WizardForm, FooterPanel,
     NavNextBorder, NavNextFill, NavNextLabel,
@@ -359,77 +446,138 @@ begin
   NavNextBorder.OnClick := @NextPanelClick;
   NavNextFill.OnClick := @NextPanelClick;
   NavNextLabel.OnClick := @NextPanelClick;
-
   CreateBoxButton(WizardForm, FooterPanel,
     NavBackBorder, NavBackFill, NavBackLabel,
-    RightEdge - NextWidth - Gap - BackWidth, ScaleY(10),
-    BackWidth, 'BACK', False);
+    ScaleX(36), ScaleY(10), BackWidth, 'BACK', False);
   NavBackBorder.OnClick := @BackPanelClick;
   NavBackFill.OnClick := @BackPanelClick;
   NavBackLabel.OnClick := @BackPanelClick;
-
-  { Keep the native buttons active for validation and keyboard defaults, while
-    the visible controls stay inside the FTHR popup shell. }
   WizardForm.BackButton.Left := -ScaleX(300);
   WizardForm.NextButton.Left := -ScaleX(300);
   WizardForm.CancelButton.Left := -ScaleX(300);
 end;
 
+procedure UpdateSteps(CurrentStep: Integer);
+var
+  I, Size: Integer;
+  State: String;
+begin
+  Size := ScaleX(24);
+  if Size <= 24 then Size := 24
+  else if Size <= 30 then Size := 30
+  else if Size <= 36 then Size := 36
+  else if Size <= 48 then Size := 48
+  else Size := 72;
+  for I := 1 to 3 do begin
+    if I = CurrentStep then State := 'active'
+    else if I < CurrentStep then State := 'done'
+    else State := 'pending';
+    StepImages[I].PngImage.LoadFromFile(ExpandConstant('{tmp}\step-') +
+      IntToStr(I) + '-' + State + '-' + IntToStr(Size) + '.png');
+    if I = CurrentStep then begin
+      StepRows[I].Color := InstallerSurface;
+      StepLabels[I].Font.Color := InstallerText;
+    end else begin
+      StepRows[I].Color := InstallerHeader;
+      if I < CurrentStep then StepLabels[I].Font.Color := InstallerText
+      else StepLabels[I].Font.Color := InstallerTextDim;
+    end;
+  end;
+end;
+
+procedure CreateSteps;
+var
+  I: Integer;
+  Brand, VersionLabel: TNewStaticText;
+begin
+  SidebarPanel := TPanel.Create(WizardForm);
+  SidebarPanel.SetBounds(ScaleX(1), ScaleY(49), ScaleX(199),
+    WizardForm.ClientHeight - ScaleY(50));
+  SidebarPanel.BevelOuter := bvNone;
+  SidebarPanel.Color := InstallerHeader;
+  SidebarPanel.ParentBackground := False;
+  SidebarPanel.StyleElements := [];
+  SidebarPanel.Parent := WizardForm;
+
+  Brand := TNewStaticText.Create(WizardForm);
+  Brand.SetBounds(ScaleX(28), ScaleY(30), ScaleX(150), ScaleY(40));
+  Brand.AutoSize := False;
+  Brand.Caption := 'FTHRClips';
+  ApplyDisplayStyle(Brand, 20, InstallerText);
+  Brand.Parent := SidebarPanel;
+
+  for I := 1 to 3 do begin
+    StepRows[I] := TPanel.Create(WizardForm);
+    StepRows[I].SetBounds(ScaleX(12), ScaleY(106 + (I - 1) * 58),
+      ScaleX(175), ScaleY(46));
+    StepRows[I].BevelOuter := bvNone;
+    StepRows[I].ParentBackground := False;
+    StepRows[I].StyleElements := [];
+    StepRows[I].Parent := SidebarPanel;
+    StepImages[I] := TBitmapImage.Create(WizardForm);
+    StepImages[I].Parent := StepRows[I];
+    StepImages[I].SetBounds(ScaleX(14), ScaleY(11), ScaleX(24), ScaleX(24));
+    StepImages[I].Stretch := True;
+    StepLabels[I] := TNewStaticText.Create(WizardForm);
+    StepLabels[I].SetBounds(ScaleX(50), ScaleY(11), ScaleX(116), ScaleY(27));
+    StepLabels[I].AutoSize := False;
+    case I of
+      1: StepLabels[I].Caption := 'Privacy';
+      2: StepLabels[I].Caption := 'Folders';
+      3: StepLabels[I].Caption := 'Install';
+    end;
+    ApplyTextStyle(StepLabels[I], 11, InstallerText, True);
+    StepLabels[I].Parent := StepRows[I];
+  end;
+  VersionLabel := TNewStaticText.Create(WizardForm);
+  VersionLabel.SetBounds(ScaleX(28), SidebarPanel.Height - ScaleY(48),
+    ScaleX(150), ScaleY(24));
+  VersionLabel.AutoSize := False;
+  VersionLabel.Caption := 'Version {#MyAppVersion}';
+  ApplyTextStyle(VersionLabel, 9, InstallerTextDim, False);
+  VersionLabel.Parent := SidebarPanel;
+  UpdateSteps(1);
+end;
+
 procedure CreateTitleBar;
 var
-  AppIcon: TBitmapImage;
   TitleLabel: TNewStaticText;
   CloseButton: TBitmapButton;
 begin
   TitleBarPanel := TPanel.Create(WizardForm);
-  TitleBarPanel.Left := ScaleX(1);
-  TitleBarPanel.Top := ScaleY(1);
-  TitleBarPanel.Width := WizardForm.ClientWidth - ScaleX(2);
-  TitleBarPanel.Height := ScaleY(38);
+  TitleBarPanel.SetBounds(ScaleX(1), ScaleY(1),
+    WizardForm.ClientWidth - ScaleX(2), ScaleY(47));
   TitleBarPanel.BevelOuter := bvNone;
   TitleBarPanel.Color := InstallerHeader;
   TitleBarPanel.ParentBackground := False;
   TitleBarPanel.StyleElements := [];
   TitleBarPanel.Parent := WizardForm;
-
-  AppIcon := TBitmapImage.Create(WizardForm);
-  AppIcon.Left := ScaleX(12);
-  AppIcon.Top := ScaleY(11);
-  AppIcon.Width := ScaleX(16);
-  AppIcon.Height := ScaleY(16);
-  AppIcon.BackColor := InstallerHeader;
-  AppIcon.Parent := TitleBarPanel;
-  InitializeBitmapImageFromIcon(AppIcon,
-    ExpandConstant('{tmp}\favicon.ico'), InstallerHeader, [16, 24, 32]);
-
   TitleLabel := TNewStaticText.Create(WizardForm);
-  TitleLabel.Left := ScaleX(38);
-  TitleLabel.Top := ScaleY(10);
-  TitleLabel.Width := TitleBarPanel.Width - ScaleX(82);
-  TitleLabel.Height := ScaleY(20);
+  TitleLabel.SetBounds(ScaleX(20), ScaleY(10), ScaleX(260), ScaleY(28));
   TitleLabel.AutoSize := False;
-  TitleLabel.Caption := 'FTHR CLIPS SETUP';
-  ApplyDisplayStyle(TitleLabel, 9, InstallerText);
+  TitleLabel.Caption := 'FTHRClips Setup';
+  ApplyTextStyle(TitleLabel, 10, InstallerText, True);
   TitleLabel.Parent := TitleBarPanel;
-
   CloseButton := TBitmapButton.Create(WizardForm);
-  CloseButton.Left := TitleBarPanel.Width - ScaleX(34);
-  CloseButton.Top := ScaleY(7);
-  CloseButton.Width := ScaleX(24);
-  CloseButton.Height := ScaleY(24);
+  CloseButton.SetBounds(TitleBarPanel.Width - ScaleX(45), ScaleY(7),
+    ScaleX(32), ScaleX(32));
   CloseButton.BackColor := InstallerHeader;
   CloseButton.Caption := 'Close setup';
   CloseButton.Hint := 'Close setup';
   CloseButton.ShowHint := True;
   CloseButton.Cursor := crHand;
   CloseButton.Stretch := True;
-  CloseButton.PngImage.LoadFromFile(ExpandConstant('{tmp}\close.png'));
+  CloseButton.PngImage.LoadFromFile(ExpandConstant('{tmp}\close-current.png'));
   CloseButton.OnClick := @CloseSetupClick;
   CloseButton.Parent := TitleBarPanel;
+  EnableHeaderDrag(TitleBarPanel, WizardForm.Handle);
+  EnableHeaderDrag(TitleLabel, WizardForm.Handle);
 end;
 
 procedure ApplyPageSurface(Page: TWizardPage);
 begin
+  Page.Surface.SetBounds(0, 0, WizardForm.OuterNotebook.Width,
+    WizardForm.OuterNotebook.Height);
   Page.Surface.Color := InstallerBackground;
   Page.Surface.ParentBackground := False;
   Page.Surface.StyleElements := Page.Surface.StyleElements - [seClient];
@@ -441,16 +589,18 @@ var
 begin
   OldWidth := WizardForm.Width;
   OldHeight := WizardForm.Height;
-  WizardForm.ClientWidth := ScaleX(560);
-  WizardForm.ClientHeight := ScaleY(390);
+  WizardForm.ClientWidth := ScaleX(860);
+  WizardForm.ClientHeight := ScaleY(600);
   WizardForm.Left := WizardForm.Left + (OldWidth - WizardForm.Width) div 2;
   WizardForm.Top := WizardForm.Top + (OldHeight - WizardForm.Height) div 2;
   WizardForm.BorderStyle := bsNone;
   WizardForm.Color := InstallerBorder;
   WizardForm.StyleElements := [];
-  WizardForm.Font.Name := 'Oswald';
+  WizardForm.Font.Name := 'Segoe UI';
+  WizardForm.Font.Size := 10;
+  WizardForm.Font.Style := [];
   WizardForm.Font.Color := InstallerText;
-  WizardForm.Caption := 'FTHR Clips Setup';
+  WizardForm.Caption := 'FTHRClips Setup';
 
   WizardForm.MainPanel.Visible := False;
   WizardForm.Bevel.Visible := False;
@@ -460,15 +610,21 @@ begin
   WizardForm.WizardBitmapImage2.Visible := False;
   WizardForm.WizardSmallBitmapImage.Visible := False;
 
-  WizardForm.OuterNotebook.Left := ScaleX(1);
-  WizardForm.OuterNotebook.Top := ScaleY(39);
-  WizardForm.OuterNotebook.Width := WizardForm.ClientWidth - ScaleX(2);
-  WizardForm.OuterNotebook.Height := WizardForm.ClientHeight - ScaleY(92);
+  WizardForm.OuterNotebook.Left := ScaleX(201);
+  WizardForm.OuterNotebook.Top := ScaleY(49);
+  WizardForm.OuterNotebook.Width := WizardForm.ClientWidth - ScaleX(202);
+  WizardForm.OuterNotebook.Height := WizardForm.ClientHeight - ScaleY(117);
   WizardForm.OuterNotebook.StyleElements := [];
   WizardForm.InnerPage.Color := InstallerBackground;
   WizardForm.InnerPage.ParentBackground := False;
   WizardForm.InnerPage.StyleElements := [];
+  WizardForm.InnerPage.SetBounds(0, 0,
+    WizardForm.OuterNotebook.Width, WizardForm.OuterNotebook.Height);
   WizardForm.InnerNotebook.StyleElements := [];
+  WizardForm.InnerNotebook.SetBounds(0, 0,
+    WizardForm.OuterNotebook.Width, WizardForm.OuterNotebook.Height);
+  WizardForm.InstallingPage.SetBounds(0, 0,
+    WizardForm.OuterNotebook.Width, WizardForm.OuterNotebook.Height);
 end;
 
 procedure PolicyTextClick(Sender: TObject);
@@ -490,7 +646,7 @@ var
   Directory: String;
 begin
   Directory := Trim(InstallDirEdit.Text);
-  if BrowseForFolder('Choose where FTHR Clips will be installed',
+  if BrowseForFolder('Choose where FTHRClips will be installed',
       Directory, True) then
     InstallDirEdit.Text := Directory;
 end;
@@ -500,14 +656,14 @@ var
   Directory: String;
 begin
   Directory := Trim(ClipDirEdit.Text);
-  if BrowseForFolder('Choose where FTHR Clips will save clips',
+  if BrowseForFolder('Choose where FTHRClips will save clips',
       Directory, True) then
     ClipDirEdit.Text := Directory;
 end;
 
 procedure CreateConsentPage;
 var
-  AgreeText, PolicyText: TNewStaticText;
+  PolicyText: TNewStaticText;
   Title: TNewStaticText;
   Body: TNewStaticText;
 begin
@@ -515,12 +671,12 @@ begin
   ApplyPageSurface(ConsentPage);
 
   Title := TNewStaticText.Create(ConsentPage);
-  Title.Left := ScaleX(24);
+  Title.Left := ScaleX(36);
   Title.Top := ScaleY(34);
-  Title.Width := ConsentPage.SurfaceWidth - ScaleX(48);
-  Title.Height := ScaleY(36);
+  Title.Width := ConsentPage.SurfaceWidth - ScaleX(72);
+  Title.Height := ScaleY(48);
   Title.AutoSize := False;
-  Title.Caption := 'INSTALL FTHR CLIPS';
+  Title.Caption := 'Welcome to FTHRClips';
   ApplyDisplayStyle(Title, 22, InstallerText);
   Title.Parent := ConsentPage.Surface;
 
@@ -531,45 +687,38 @@ begin
   Body.Height := ScaleY(42);
   Body.AutoSize := False;
   Body.WordWrap := True;
-  Body.Caption := 'Choose your install locations on the next screen.';
+  Body.Caption := 'Review the Privacy Policy, then choose where to install the app and store your clips.';
   ApplyTextStyle(Body, 10, InstallerTextDim, False);
   Body.Parent := ConsentPage.Surface;
 
   ConsentCheck := TNewCheckBox.Create(ConsentPage);
   ConsentCheck.Left := Title.Left;
-  ConsentCheck.Top := Body.Top + ScaleY(58);
-  ConsentCheck.Width := ScaleX(20);
-  ConsentCheck.Height := ScaleY(20);
-  ConsentCheck.Caption := '';
+  ConsentCheck.Top := Body.Top + ScaleY(120);
+  ConsentCheck.Width := Title.Width;
+  ConsentCheck.Height := ScaleY(28);
+  ConsentCheck.Caption := 'I agree to the Privacy Policy';
   ConsentCheck.Checked := False;
   ConsentCheck.OnClick := @ConsentChanged;
   ApplyCheckStyle(ConsentCheck, 10, InstallerText);
   ConsentCheck.Parent := ConsentPage.Surface;
 
-  AgreeText := TNewStaticText.Create(ConsentPage);
-  AgreeText.Left := ConsentCheck.Left + ScaleX(28);
-  AgreeText.Top := ConsentCheck.Top + ScaleY(1);
-  AgreeText.Caption := 'I agree to the';
-  ApplyTextStyle(AgreeText, 10, InstallerText, False);
-  AgreeText.Parent := ConsentPage.Surface;
-
   PolicyText := TNewStaticText.Create(ConsentPage);
-  PolicyText.Left := AgreeText.Left + AgreeText.Width + ScaleX(4);
-  PolicyText.Top := AgreeText.Top;
-  PolicyText.Caption := 'PRIVACY POLICY.';
+  PolicyText.Left := ConsentCheck.Left;
+  PolicyText.Top := Body.Top + ScaleY(70);
+  PolicyText.Caption := 'Read the Privacy Policy';
   PolicyText.Cursor := crHand;
   PolicyText.OnClick := @PolicyTextClick;
-  ApplyTextStyle(PolicyText, 10, InstallerAccent, True);
-  PolicyText.Font.Style := [fsBold, fsUnderline];
+  ApplyTextStyle(PolicyText, 10, InstallerAccent, False);
+  PolicyText.Font.Style := [fsUnderline];
   PolicyText.Parent := ConsentPage.Surface;
 
   ConsentError := TNewStaticText.Create(ConsentPage);
   ConsentError.Left := ConsentCheck.Left;
   ConsentError.Top := ConsentCheck.Top + ConsentCheck.Height + ScaleY(10);
-  ConsentError.Width := ConsentPage.SurfaceWidth - ScaleX(48);
+  ConsentError.Width := ConsentPage.SurfaceWidth - ScaleX(72);
   ConsentError.AutoSize := False;
   ConsentError.Caption := 'Tick the Privacy Policy box to continue.';
-  ApplyTextStyle(ConsentError, 10, StrToColor('#CC0000'), False);
+  ApplyTextStyle(ConsentError, 10, StrToColor('#FFA49B'), False);
   ConsentError.Visible := False;
   ConsentError.Parent := ConsentPage.Surface;
 end;
@@ -587,18 +736,18 @@ begin
   ApplyPageSurface(LocationPage);
 
   Title := TNewStaticText.Create(LocationPage);
-  Title.Left := ScaleX(24);
-  Title.Top := ScaleY(22);
-  Title.Width := LocationPage.SurfaceWidth - ScaleX(48);
-  Title.Height := ScaleY(34);
+  Title.Left := ScaleX(36);
+  Title.Top := ScaleY(30);
+  Title.Width := LocationPage.SurfaceWidth - ScaleX(72);
+  Title.Height := ScaleY(44);
   Title.AutoSize := False;
-  Title.Caption := 'CHOOSE LOCATIONS';
+  Title.Caption := 'Set up FTHRClips';
   ApplyDisplayStyle(Title, 20, InstallerText);
   Title.Parent := LocationPage.Surface;
 
   InstallLabel := TNewStaticText.Create(LocationPage);
   InstallLabel.Left := Title.Left;
-  InstallLabel.Top := ScaleY(75);
+  InstallLabel.Top := ScaleY(100);
   InstallLabel.Width := Title.Width;
   InstallLabel.Height := ScaleY(20);
   InstallLabel.AutoSize := False;
@@ -606,11 +755,11 @@ begin
   ApplyDisplayStyle(InstallLabel, 9, InstallerText);
   InstallLabel.Parent := LocationPage.Surface;
 
-  FieldWidth := LocationPage.SurfaceWidth - ScaleX(138);
+  FieldWidth := LocationPage.SurfaceWidth - ScaleX(180);
   InstallDirEdit := WizardForm.DirEdit;
   InstallDirEdit.Parent := LocationPage.Surface;
   InstallDirEdit.Left := Title.Left;
-  InstallDirEdit.Top := ScaleY(98);
+  InstallDirEdit.Top := ScaleY(126);
   InstallDirEdit.Width := FieldWidth;
   InstallDirEdit.Height := ScaleY(32);
   StyleEdit(InstallDirEdit);
@@ -618,14 +767,14 @@ begin
   CreateBoxButton(LocationPage, LocationPage.Surface,
     InstallBrowseBorder, InstallBrowseFill, InstallBrowseLabel,
     InstallDirEdit.Left + InstallDirEdit.Width + ScaleX(8),
-    InstallDirEdit.Top, ScaleX(82), 'BROWSE', False);
+    InstallDirEdit.Top, ScaleX(100), 'BROWSE', False);
   InstallBrowseBorder.OnClick := @BrowseInstallClick;
   InstallBrowseFill.OnClick := @BrowseInstallClick;
   InstallBrowseLabel.OnClick := @BrowseInstallClick;
 
   ClipLabel := TNewStaticText.Create(LocationPage);
   ClipLabel.Left := Title.Left;
-  ClipLabel.Top := ScaleY(151);
+  ClipLabel.Top := ScaleY(190);
   ClipLabel.Width := Title.Width;
   ClipLabel.Height := ScaleY(20);
   ClipLabel.AutoSize := False;
@@ -635,7 +784,7 @@ begin
 
   ClipDirEdit := TNewEdit.Create(LocationPage);
   ClipDirEdit.Left := Title.Left;
-  ClipDirEdit.Top := ScaleY(174);
+  ClipDirEdit.Top := ScaleY(216);
   ClipDirEdit.Width := FieldWidth;
   ClipDirEdit.Height := ScaleY(32);
   StyleEdit(ClipDirEdit);
@@ -644,29 +793,38 @@ begin
   CreateBoxButton(LocationPage, LocationPage.Surface,
     ClipBrowseBorder, ClipBrowseFill, ClipBrowseLabel,
     ClipDirEdit.Left + ClipDirEdit.Width + ScaleX(8),
-    ClipDirEdit.Top, ScaleX(82), 'BROWSE', False);
+    ClipDirEdit.Top, ScaleX(100), 'BROWSE', False);
   ClipBrowseBorder.OnClick := @BrowseClipsClick;
   ClipBrowseFill.OnClick := @BrowseClipsClick;
   ClipBrowseLabel.OnClick := @BrowseClipsClick;
 
   Note := TNewStaticText.Create(LocationPage);
   Note.Left := Title.Left;
-  Note.Top := ScaleY(218);
+  Note.Top := ScaleY(258);
   Note.Width := Title.Width;
-  Note.Height := ScaleY(22);
+  Note.Height := ScaleY(40);
+  Note.WordWrap := True;
   Note.AutoSize := False;
-  Note.Caption := 'Clips, recordings, screenshots, and exports use the clip folder.';
+  Note.Caption := 'Clips, recordings, screenshots, and exports use this folder. You can change it later in app settings.';
   ApplyTextStyle(Note, 9, InstallerTextDim, False);
   Note.Parent := LocationPage.Surface;
 
+  DesktopShortcutCheck := TNewCheckBox.Create(LocationPage);
+  DesktopShortcutCheck.Parent := LocationPage.Surface;
+  DesktopShortcutCheck.SetBounds(Title.Left, ScaleY(300), Title.Width, ScaleY(28));
+  DesktopShortcutCheck.Caption := 'Add a desktop shortcut';
+  DesktopShortcutCheck.Checked := WizardIsTaskSelected('desktopicon');
+  ApplyCheckStyle(DesktopShortcutCheck, 10, InstallerText);
+
   LocationError := TNewStaticText.Create(LocationPage);
   LocationError.Left := Title.Left;
-  LocationError.Top := ScaleY(246);
+  LocationError.Top := ScaleY(342);
   LocationError.Width := Title.Width;
-  LocationError.Height := ScaleY(20);
+  LocationError.Height := ScaleY(30);
+  LocationError.WordWrap := True;
   LocationError.AutoSize := False;
   LocationError.Caption := 'Choose both folders to continue.';
-  ApplyTextStyle(LocationError, 9, StrToColor('#CC0000'), False);
+  ApplyTextStyle(LocationError, 9, StrToColor('#FFA49B'), False);
   LocationError.Visible := False;
   LocationError.Parent := LocationPage.Surface;
 end;
@@ -676,8 +834,8 @@ var
   Escaped: String;
 begin
   Escaped := Value;
-  StringChangeEx(Escaped, '\\', '\\\\', True);
-  StringChangeEx(Escaped, '"', '\\"', True);
+  StringChangeEx(Escaped, '\', '\\', True);
+  StringChangeEx(Escaped, '"', '\"', True);
   Result := Escaped;
 end;
 
@@ -709,7 +867,7 @@ begin
   while ValueEnd <= Length(Json) do begin
     if (Json[ValueEnd] = '"') and not Escaped then
       break;
-    if (Json[ValueEnd] = '\\') then
+    if (Json[ValueEnd] = '\') then
       Escaped := not Escaped
     else
       Escaped := False;
@@ -718,8 +876,8 @@ begin
   if ValueEnd > Length(Json) then
     exit;
   Remainder := Copy(Json, ValueStart, ValueEnd - ValueStart);
-  StringChangeEx(Remainder, '\\\\', '\\', True);
-  StringChangeEx(Remainder, '\\"', '"', True);
+  StringChangeEx(Remainder, '\\', '\', True);
+  StringChangeEx(Remainder, '\"', '"', True);
   Result := Remainder;
 end;
 
@@ -746,7 +904,7 @@ begin
       while ValueEnd <= Length(Json) do begin
         if (Json[ValueEnd] = '"') and not Escaped then
           break;
-        if (Json[ValueEnd] = '\\') then
+        if (Json[ValueEnd] = '\') then
           Escaped := not Escaped
         else
           Escaped := False;
@@ -811,22 +969,11 @@ begin
 end;
 
 function SaveSettingsJson(const FileName, Json: String): Boolean;
-var
-  Lines: TStringList;
 begin
-  Result := False;
-  Lines := TStringList.Create;
-  try
-    try
-      Lines.Text := Json;
-      Lines.SaveToFile(FileName);
-      Result := True;
-    except
-      Log('Could not write FTHR settings to ' + FileName);
-    end;
-  finally
-    Lines.Free;
-  end;
+  { SettingsManager reads JSON as Unicode; never use the system ANSI codepage. }
+  Result := SaveStringToFile(FileName, UTF8Encode(Json), False);
+  if not Result then
+    Log('Could not write FTHR settings to ' + FileName);
 end;
 
 function ExistingClipDirectory: String;
@@ -870,35 +1017,49 @@ begin
 end;
 
 procedure CreateFinishPage;
-var
-  Title: TNewStaticText;
-  Body: TNewStaticText;
 begin
-  FinishPage := CreateCustomPage(wpInstalling, '', '');
-  ApplyPageSurface(FinishPage);
+  { Retain Inno's real finish lifecycle: native postinstall selection runs once
+    on Finish, never on cancellation/failure/silent setup, and is withheld when
+    a restart is needed. Do not launch the application from a page event. }
+  WizardForm.FinishedPage.SetBounds(0, 0,
+    WizardForm.OuterNotebook.Width, WizardForm.OuterNotebook.Height);
+  WizardForm.FinishedPage.Color := InstallerBackground;
+  WizardForm.FinishedPage.StyleElements := [];
+  WizardForm.FinishedHeadingLabel.SetBounds(ScaleX(36), ScaleY(32),
+    WizardForm.OuterNotebook.Width - ScaleX(72), ScaleY(52));
+  ApplyDisplayStyle(WizardForm.FinishedHeadingLabel, 22, InstallerText);
+  WizardForm.FinishedLabel.SetBounds(ScaleX(36), ScaleY(98),
+    WizardForm.OuterNotebook.Width - ScaleX(72), ScaleY(112));
+  ApplyTextStyle(WizardForm.FinishedLabel, 10, InstallerTextDim, False);
+  FinishPathLabel := WizardForm.FinishedLabel;
+  WizardForm.RunList.SetBounds(ScaleX(36), ScaleY(234),
+    WizardForm.OuterNotebook.Width - ScaleX(72), ScaleY(52));
+  WizardForm.RunList.Color := InstallerBackground;
+  WizardForm.RunList.Font.Name := 'Segoe UI';
+  WizardForm.RunList.Font.Size := 11;
+  WizardForm.RunList.Font.Color := InstallerText;
+  WizardForm.RunList.StyleElements := [];
+  { Keep the platform restart choice and its keyboard behavior intact. }
+  WizardForm.YesRadio.Left := ScaleX(36);
+  WizardForm.YesRadio.Top := ScaleY(234);
+  WizardForm.NoRadio.Left := ScaleX(36);
+  WizardForm.NoRadio.Top := ScaleY(270);
+end;
 
-  Title := TNewStaticText.Create(FinishPage);
-  Title.Left := ScaleX(24);
-  Title.Top := ScaleY(58);
-  Title.Width := FinishPage.SurfaceWidth - ScaleX(48);
-  Title.Height := ScaleY(36);
-  Title.AutoSize := False;
-  Title.Caption := 'FTHR CLIPS IS READY';
-  ApplyDisplayStyle(Title, 22, InstallerText);
-  Title.Parent := FinishPage.Surface;
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  FillWidth: Integer;
+begin
+  if (ProgressFill = nil) or (MaxProgress <= 0) then
+    exit;
 
-  Body := TNewStaticText.Create(FinishPage);
-  Body.Left := Title.Left;
-  Body.Top := Title.Top + ScaleY(48);
-  Body.Width := Title.Width;
-  Body.AutoSize := False;
-  Body.WordWrap := True;
-  Body.Caption := 'The app is installed.' + #13#10 + #13#10 +
-    'Clips will be saved to ' + Trim(ClipDirEdit.Text);
-  ApplyTextStyle(Body, 10, InstallerTextDim, False);
-  Body.AdjustHeight;
-  Body.Parent := FinishPage.Surface;
-  FinishPathLabel := Body;
+  { Inno reports the native gauge's scaled progress during extraction. }
+  FillWidth := (CurProgress * ProgressTrack.Width + MaxProgress div 2) div MaxProgress;
+  if ProgressFill.Width <> FillWidth then begin
+    ProgressFill.Width := FillWidth;
+    ProgressTrack.Update;
+    ProgressFill.Update;
+  end;
 end;
 
 procedure CreateInstallingSurface;
@@ -907,10 +1068,10 @@ begin
   WizardForm.InstallingPage.StyleElements := [];
 
   InstallingTitle := TNewStaticText.Create(WizardForm);
-  InstallingTitle.Left := ScaleX(24);
-  InstallingTitle.Top := ScaleY(58);
-  InstallingTitle.Width := WizardForm.InstallingPage.Width - ScaleX(48);
-  InstallingTitle.Height := ScaleY(36);
+  InstallingTitle.Left := ScaleX(36);
+  InstallingTitle.Top := ScaleY(28);
+  InstallingTitle.Width := WizardForm.InstallingPage.Width - ScaleX(72);
+  InstallingTitle.Height := ScaleY(48);
   InstallingTitle.AutoSize := False;
   InstallingTitle.Caption := 'INSTALLING FTHR CLIPS';
   ApplyDisplayStyle(InstallingTitle, 22, InstallerText);
@@ -931,7 +1092,25 @@ begin
   WizardForm.ProgressGauge.Width := InstallingTitle.Width;
   WizardForm.ProgressGauge.Height := ScaleY(12);
   WizardForm.ProgressGauge.StyleElements := [];
-  SendMessage(WizardForm.ProgressGauge.Handle, $0409, 0, InstallerAccent);
+  { Keep the native progress control for its value/accessibility. A simple
+    foreground track gives consistent mint rendering under Windows themes. }
+  ProgressTrack := TPanel.Create(WizardForm);
+  ProgressTrack.SetBounds(WizardForm.ProgressGauge.Left,
+    WizardForm.ProgressGauge.Top, WizardForm.ProgressGauge.Width,
+    WizardForm.ProgressGauge.Height);
+  ProgressTrack.BevelOuter := bvNone;
+  ProgressTrack.Color := InstallerSurface;
+  ProgressTrack.ParentBackground := False;
+  ProgressTrack.StyleElements := [];
+  ProgressTrack.Parent := WizardForm.InstallingPage;
+  ProgressFill := TPanel.Create(WizardForm);
+  ProgressFill.SetBounds(0, 0, 0, ProgressTrack.Height);
+  ProgressFill.BevelOuter := bvNone;
+  ProgressFill.Color := InstallerAccent;
+  ProgressFill.ParentBackground := False;
+  ProgressFill.StyleElements := [];
+  ProgressFill.Parent := ProgressTrack;
+  ProgressTrack.BringToFront;
 
   WizardForm.StatusLabel.Left := InstallingTitle.Left;
   WizardForm.StatusLabel.Top := ScaleY(170);
@@ -941,6 +1120,45 @@ begin
   ApplyTextStyle(WizardForm.StatusLabel, 9, InstallerTextDim, False);
   WizardForm.FilenameLabel.Visible := False;
 end;
+
+#ifdef PreviewBuild
+procedure CreatePreviewScreens;
+var
+  PreviewCopy: TNewStaticText;
+begin
+  { These pages use the shipping controls but never enter installation. The
+    immutable PrepareToInstall barrier still prevents all filesystem changes. }
+  PreviewInstallingPage := CreateCustomPage(LocationPage.ID, '', '');
+  ApplyPageSurface(PreviewInstallingPage);
+  InstallingTitle.Parent := PreviewInstallingPage.Surface;
+  InstallingCopy.Parent := PreviewInstallingPage.Surface;
+  InstallingCopy.Caption := 'Visual preview only. No files are being installed.';
+  WizardForm.ProgressGauge.Parent := PreviewInstallingPage.Surface;
+  WizardForm.ProgressGauge.Position := 65;
+  ProgressTrack.Parent := PreviewInstallingPage.Surface;
+  ProgressTrack.BringToFront;
+  CurInstallProgressChanged(WizardForm.ProgressGauge.Position, WizardForm.ProgressGauge.Max);
+  WizardForm.StatusLabel.Parent := PreviewInstallingPage.Surface;
+  WizardForm.StatusLabel.Caption := 'Preview of installation progress';
+  PreviewFinishedPage := CreateCustomPage(PreviewInstallingPage.ID, '', '');
+  ApplyPageSurface(PreviewFinishedPage);
+  WizardForm.FinishedHeadingLabel.Parent := PreviewFinishedPage.Surface;
+  WizardForm.FinishedHeadingLabel.Caption := 'FTHRClips is ready';
+  WizardForm.FinishedLabel.Parent := PreviewFinishedPage.Surface;
+  WizardForm.FinishedLabel.Caption := 'Visual preview only. Nothing was installed.';
+  WizardForm.RunList.Parent := PreviewFinishedPage.Surface;
+  WizardForm.RunList.AddCheckBox('Open FTHRClips', '', 0, True, True, False, False, nil);
+  WizardForm.RunList.Visible := True;
+  PreviewCopy := TNewStaticText.Create(PreviewFinishedPage);
+  PreviewCopy.SetBounds(ScaleX(36), ScaleY(302),
+    PreviewFinishedPage.SurfaceWidth - ScaleX(72), ScaleY(48));
+  PreviewCopy.AutoSize := False;
+  PreviewCopy.WordWrap := True;
+  PreviewCopy.Caption := 'Completion option preview. This build never launches the app.';
+  ApplyTextStyle(PreviewCopy, 9, InstallerTextDim, False);
+  PreviewCopy.Parent := PreviewFinishedPage.Surface;
+end;
+#endif
 
 function NextVersionNumber(const Value: String; var Position: Integer): Integer;
 var
@@ -1040,10 +1258,22 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
+#ifdef PreviewBuild
+  Result := 'This is a visual preview build. Installation is disabled. ' +
+    'Close this window and use the normal installer to install FTHRClips.';
+  exit;
+#endif
+  { File-lock detection misses source builds and other install locations.
+    Never replace files or launch a successor while an old UI owns capture. }
+  if CheckForMutexes(FTHRMutex) then begin
+    Result := 'FTHRClips is still running. Use its power button to shut down ' +
+      'the app and background capture completely, then retry installation.';
+    exit;
+  end;
   if (InstalledVersion <> '') and
      (CompareDottedVersion(InstalledVersion, '{#MyAppVersion}') > 0) and
      not IsDowngradeAllowed then begin
-    Result := 'A newer FTHR Clips version (' + InstalledVersion +
+    Result := 'A newer FTHRClips version (' + InstalledVersion +
       ') is already installed. This installer will not downgrade it. ' +
       'Use a matching or newer installer, or explicitly pass /ALLOWDOWNGRADE.';
   end;
@@ -1051,13 +1281,13 @@ end;
 
 procedure InitializeWizard;
 begin
-  InstallerBackground := StrToColor('#000000');
-  InstallerSurface := StrToColor('#0A0A0A');
-  InstallerHeader := StrToColor('#111111');
+  InstallerBackground := StrToColor('#242629');
+  InstallerSurface := StrToColor('#2C2F33');
+  InstallerHeader := StrToColor('#202326');
   InstallerText := StrToColor('#FFFFFF');
-  InstallerTextDim := StrToColor('#888888');
+  InstallerTextDim := StrToColor('#BFC3C7');
   InstallerAccent := StrToColor('#00FFAA');
-  InstallerBorder := StrToColor('#222222');
+  InstallerBorder := StrToColor('#4C5055');
   LoadInstallerAssets;
   ApplyWizardShell;
   CreateConsentPage;
@@ -1078,7 +1308,9 @@ begin
     LegacyCleanupPage.Add('Remove the obsolete per-user FTHR test installation');
     LegacyCleanupPage.Values[0] := False;
     ApplyPageSurface(LegacyCleanupPage);
-    LegacyCleanupPage.CheckListBox.Font.Name := 'Oswald';
+    LegacyCleanupPage.CheckListBox.Font.Name := 'Segoe UI';
+    LegacyCleanupPage.CheckListBox.Font.Size := 10;
+    LegacyCleanupPage.CheckListBox.Font.Style := [];
     LegacyCleanupPage.CheckListBox.Font.Color := InstallerText;
     LegacyCleanupPage.CheckListBox.Color := InstallerBackground;
     LegacyCleanupPage.CheckListBox.ParentColor := False;
@@ -1086,8 +1318,17 @@ begin
 
   CreateFinishPage;
   CreateInstallingSurface;
+#ifdef PreviewBuild
+  CreatePreviewScreens;
+#endif
   CreateTitleBar;
+  CreateSteps;
   CreateNavigation;
+end;
+
+procedure DeinitializeSetup;
+begin
+  DisableHeaderDrag;
 end;
 
 procedure RemoveLegacyInstall;
@@ -1097,10 +1338,10 @@ begin
   if not LegacyCleanupRequested then
     exit;
   if CheckForMutexes(FTHRMutex) then begin
-    Log('Legacy cleanup skipped: FTHR Clips is still running.');
+      Log('Legacy cleanup skipped: FTHRClips is still running.');
     if not WizardSilent then
       MsgBox('The old FTHR installation is still running, so it was left in place. ' +
-        'Close FTHR Clips and run this installer again to remove it.',
+        'Close FTHRClips and run this installer again to remove it.',
         mbInformation, MB_OK);
     exit;
   end;
@@ -1131,9 +1372,14 @@ begin
     if PreserveAutostart then begin
       RegWriteStringValue(HKCU, RunKey, RunValueName,
         '"' + ExpandConstant('{app}\{#MyAppExeName}') + '" --background');
-      Log('Preserved FTHR Clips autostart with the current install path.');
+      Log('Preserved FTHRClips autostart with the current install path.');
     end;
     RemoveLegacyInstall;
+    { Inno's scaled progress may stop just below its maximum. The successful
+      post-install step confirms that the extraction and installation are done. }
+    WizardForm.ProgressGauge.Position := WizardForm.ProgressGauge.Max;
+    CurInstallProgressChanged(WizardForm.ProgressGauge.Position,
+      WizardForm.ProgressGauge.Max);
   end;
 end;
 
@@ -1141,7 +1387,6 @@ function InitializeSetup: Boolean;
 begin
   InstalledVersion := ReadInstalledVersion;
   PreserveAutostart := HasOwnedAutostart;
-  RemoveSettingsAndCache := False;
   Result := True;
 end;
 
@@ -1170,6 +1415,10 @@ begin
       Result := False;
     end else begin
       LocationError.Visible := False;
+      if DesktopShortcutCheck.Checked then
+        WizardSelectTasks('desktopicon')
+      else
+        WizardSelectTasks('');
       WizardForm.DirEdit.Text := Trim(InstallDirEdit.Text);
       ClipDirEdit.Text := Trim(ClipDirEdit.Text);
     end;
@@ -1178,9 +1427,23 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
+  if CurPageID = ConsentPage.ID then UpdateSteps(1)
+  else if (CurPageID = LocationPage.ID) or
+    ((LegacyCleanupPage <> nil) and (CurPageID = LegacyCleanupPage.ID)) then UpdateSteps(2)
+  else UpdateSteps(3);
   NavBackBorder.Visible := False;
   NavNextBorder.Visible := False;
+  NavBackLabel.Caption := 'BACK';
 
+#ifdef PreviewBuild
+  if (CurPageID = PreviewInstallingPage.ID) or (CurPageID = PreviewFinishedPage.ID) then begin
+    WizardForm.BackButton.Enabled := True;
+    NavBackBorder.Visible := True;
+    NavNextBorder.Visible := True;
+    NavNextLabel.Caption := 'NEXT PREVIEW';
+    exit;
+  end;
+#endif
   if CurPageID = ConsentPage.ID then begin
     WizardForm.BackButton.Enabled := False;
     NavNextLabel.Caption := 'NEXT';
@@ -1192,14 +1455,37 @@ begin
     NavNextBorder.Visible := True;
     NavNextLabel.Caption := 'INSTALL';
     WizardForm.ActiveControl := InstallDirEdit;
-  end else if CurPageID = FinishPage.ID then begin
-    FinishPathLabel.Caption := 'The app is installed.' + #13#10 + #13#10 +
+  end else if CurPageID = wpFinished then begin
+    CreateFinishPage;
+    if not WizardForm.YesRadio.Visible then
+      FinishPathLabel.Caption := 'The app is installed.' + #13#10 + #13#10 +
       'Clips will be saved to ' + Trim(ClipDirEdit.Text);
-    FinishPathLabel.AdjustHeight;
     WizardForm.BackButton.Enabled := False;
     WizardForm.CancelButton.Enabled := False;
-    NavNextLabel.Caption := 'CLOSE';
+    NavNextLabel.Caption := 'FINISH';
     NavNextBorder.Visible := True;
+  end else if CurPageID = wpPreparing then begin
+    WizardForm.PreparingErrorBitmapImage.Left := ScaleX(36);
+    WizardForm.PreparingErrorBitmapImage.Top := 0;
+    WizardForm.PreparingMemo.Left := ScaleX(60);
+    WizardForm.PreparingMemo.Width := WizardForm.InnerNotebook.Width - ScaleX(96);
+    WizardForm.PreparingMemo.Font.Name := 'Segoe UI';
+    WizardForm.PreparingMemo.Font.Size := 10;
+    WizardForm.PreparingMemo.Font.Style := [];
+    WizardForm.PreparingLabel.Left := ScaleX(60);
+    WizardForm.PreparingLabel.Width := WizardForm.InnerNotebook.Width - ScaleX(96);
+    ApplyTextStyle(WizardForm.PreparingLabel, 10, InstallerText, False);
+    WizardForm.PreparingLabel.AdjustHeight;
+    NavNextBorder.Visible := True;
+    if WizardForm.NextButton.Enabled then begin
+      // Applications are in use and Setup may close them: offer a real way out.
+      NavBackLabel.Caption := 'CANCEL';
+      NavBackBorder.Visible := True;
+      NavNextLabel.Caption := 'CONTINUE';
+    end else begin
+      NavBackBorder.Visible := WizardForm.BackButton.Enabled;
+      NavNextLabel.Caption := 'CANCEL';
+    end;
   end else if CurPageID = wpInstalling then begin
     WizardForm.BackButton.Enabled := False;
   end else begin
@@ -1210,9 +1496,11 @@ begin
   end;
 
   StyleBoxButton(NavBackBorder, NavBackFill, NavBackLabel, False,
-    WizardForm.BackButton.Enabled);
+    WizardForm.BackButton.Enabled or
+    ((CurPageID = wpPreparing) and WizardForm.NextButton.Enabled));
   StyleBoxButton(NavNextBorder, NavNextFill, NavNextLabel, True,
-    WizardForm.NextButton.Enabled);
+    WizardForm.NextButton.Enabled or
+    ((CurPageID = wpPreparing) and WizardForm.CancelButton.Enabled));
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -1220,34 +1508,55 @@ begin
   Result := PageID = wpSelectTasks;
 end;
 
-function ShouldRemoveSettingsAndCache: Boolean;
-begin
-  Result := RemoveSettingsAndCache;
-end;
-
-function UserProfilePath(Param: String): String;
-begin
-  Result := GetEnv('USERPROFILE');
-end;
-
 function InitializeUninstall: Boolean;
 begin
   Result := True;
-  RemoveSettingsAndCache := False;
-  if not UninstallSilent then
-    RemoveSettingsAndCache :=
-      SuppressibleMsgBox(
-        'Keep your clips, screenshots, exports, and sidecar files?' + #13#10 + #13#10 +
-        'Choose Yes only to also remove FTHR Clips settings, logs, hotkeys, ' +
-        'themes, and cache from %USERPROFILE%\\.fthr. Your clip folder is ' +
-        'never removed by this installer.',
-        mbConfirmation, MB_YESNO, IDNO) = IDYES;
+end;
+
+procedure InitializeUninstallProgressForm;
+begin
+  EnableHeaderDrag(UninstallProgressForm.MainPanel, UninstallProgressForm.Handle);
+  EnableHeaderDrag(UninstallProgressForm.PageNameLabel, UninstallProgressForm.Handle);
+  EnableHeaderDrag(UninstallProgressForm.PageDescriptionLabel, UninstallProgressForm.Handle);
+end;
+
+procedure DeinitializeUninstall;
+begin
+  DisableHeaderDrag;
+end;
+
+function RunUninstallCleanup(const Phase: String): Boolean;
+var
+  ExitCode: Integer;
+  ScriptPath, Arguments: String;
+begin
+  ScriptPath := ExpandConstant('{app}\uninstall_cleanup.ps1');
+  Arguments := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+    ScriptPath + '" -InstallRoot "' + ExpandConstant('{app}') + '" -Phase ' + Phase;
+  Result := FileExists(ScriptPath) and
+    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+      Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  if Result then Result := ExitCode = 0;
+  if not Result then
+    Log('FTHR uninstall ' + Phase + ' failed; uninstall stopped before removing application files.');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then begin
+    if not RunUninstallCleanup('Shutdown') or CheckForMutexes(FTHRMutex) then begin
+      SuppressibleMsgBox('FTHRClips could not finish shutting down. ' +
+        'Wait for recordings or exports to finish, close FTHRClips using its power button, ' +
+        'then run uninstall again. No application files were removed.', mbError, MB_OK, IDOK);
+      Abort;
+    end;
+    if not RunUninstallCleanup('Cleanup') then begin
+      SuppressibleMsgBox('Some FTHR data could not be cleaned up. ' +
+        'Close any programs using its files and run uninstall again. ' +
+        'The application remains installed so you can retry.', mbError, MB_OK, IDOK);
+      Abort;
+    end;
     RegDeleteValue(HKCU, RunKey, RunValueName);
-    Log('Removed the FTHR Clips per-user autostart value.');
+    Log('Removed the FTHRClips per-user autostart value.');
   end;
 end;

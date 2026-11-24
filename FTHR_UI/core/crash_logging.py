@@ -1,16 +1,4 @@
-"""Put native crashes and Qt's own messages into fthr.log.
-
-Python's stdout/stderr tee only sees text written through ``sys.stderr``.
-Qt writes its warnings and fatal errors (for example "could not load the Qt
-platform plugin") straight to file descriptor 2, and a segfault in native code
-prints nothing at all, so a launch that dies before the window appears left
-the log ending at the start banner.
-
-Qt messages go through the fthr.log tee. Crash tracebacks go to their own
-fthr-crash.log: faulthandler writes through a raw file descriptor, and fthr.log
-is renamed by the diagnostics RotatingFileHandler, after which that descriptor
-would point at fthr.log.1 or at an unlinked file.
-"""
+"""Route Qt messages and native crash tracebacks to the Linux startup logs."""
 
 from __future__ import annotations
 
@@ -28,18 +16,13 @@ _QT_LEVELS = {
     'QtFatalMsg': 'fatal',
 }
 
-# faulthandler writes through the file descriptor at crash time; keep the
-# file object alive for the life of the process.
+# Keep the crash descriptor open when the application log rotates.
 _fault_file = None
 _CRASH_LOG_MAX_BYTES = 1024 * 1024
 
 
 def enable_fault_handler(crash_log: Path | None) -> bool:
-    """Dump Python and C tracebacks for SIGSEGV/SIGABRT/SIGBUS/SIGFPE/SIGILL.
-
-    ``crash_log`` is owned by this module alone; it is rotated only here, at
-    startup, so the descriptor faulthandler holds never goes stale.
-    """
+    """Keep a separate crash log with one backup from the previous run."""
     global _fault_file
     if crash_log is None:
         return False
@@ -53,8 +36,7 @@ def enable_fault_handler(crash_log: Path | None) -> bool:
         handle.flush()
         faulthandler.enable(file=handle, all_threads=True)
     except (AttributeError, OSError, ValueError, RuntimeError):
-        # No writable log directory or no usable descriptor: crash
-        # tracebacks are a diagnostic extra, not required to run.
+        # A read-only profile can still run with stderr logging.
         return False
     _fault_file = handle
     return True
@@ -72,22 +54,17 @@ def _qt_message_handler(mode, context, message):
     try:
         sys.stderr.write(format_qt_message(mode, context, message) + '\n')
         sys.stderr.flush()
-    except Exception:
-        # A logging hook must never be the thing that crashes Qt.
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        # Qt can emit a final message after Python closes stderr.
         pass
 
 
 def install_qt_message_handler() -> bool:
-    """Route qDebug/qWarning/qFatal through sys.stderr (the fthr.log tee).
-
-    Install before QApplication so platform-plugin failures are captured; Qt
-    still aborts after a fatal message, but the reason is in the log first.
-    """
+    """Install before QApplication to log platform plugin failures."""
     try:
         from PySide6.QtCore import qInstallMessageHandler
     except ImportError:
-        # Tools that import main.py without Qt installed have no Qt messages
-        # to route.
+        # Command-line tools can initialize logging without Qt.
         return False
     qInstallMessageHandler(_qt_message_handler)
     return True

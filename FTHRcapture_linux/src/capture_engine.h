@@ -4,6 +4,7 @@
 #include "audio_capture.h"
 #include "audio_multi_capture.h"
 #include "shared_memory.h"
+#include "continuous_recording_writer.h"
 #include "capture_backend_policy.h"
 #include <string>
 #include <thread>
@@ -18,30 +19,24 @@ namespace fthr {
 class ICaptureBackend;
 struct RawFrame;
 
-// What SaveClip needs from the encoder, copied at open time so the save
-// thread never reads codec state the capture thread may be tearing down.
-struct EncoderSnapshot {
-    std::vector<uint8_t> extradata;
-    uint32_t  width = 0;
-    uint32_t  height = 0;
-    AVCodecID codec_id = AV_CODEC_ID_NONE;
-    uint32_t  generation = 0;
-    bool      valid = false;
-};
-
 struct CaptureConfig {
     uint32_t    fps;
     uint32_t    buffer_seconds;
     uint32_t    target_width;    // 0 = native
     uint32_t    target_height;   // 0 = native
     uint32_t    bitrate_kbps;
+    uint32_t    max_buffer_mb = 2048;
+    ReplayStorageConfig replay_storage;
     uint32_t    scaling_mode;    // 0 = stretch, 1 = fit (letterbox)
     std::string target_output;   // wl_output name, e.g. "HDMI-A-1" — empty = first
     bool      multiband_enabled = false;
     // Default mode is combined. When enabled, the UI may expose separate
     // system/microphone tracks when the post-processing path has both inputs.
     bool      separate_audio_enabled = false;
+    std::string playback_sink;
     bool      audio_enabled    = true;
+    bool      capture_cursor   = true;
+    bool      portal_window = false;
     std::vector<AudioCategoryConfig> audio_categories;
     CodecPref codec_pref = CodecPref::Auto;
     EncoderPref encoder_pref = EncoderPref::Auto;
@@ -59,8 +54,15 @@ public:
     // Captures a clip of duration_sec seconds and writes it to path.
     // Updates shm status fields during save. Blocking call.
     bool SaveClip(const std::string& path, uint32_t duration_sec,
-                  SharedMemoryLayout* shm, std::string* error_message);
+                  SharedMemoryLayout* shm, std::string* error_message,
+                  uint64_t end_monotonic_ns = 0);
+    bool MarkHighlight(const std::string& marker_id,
+                       int64_t out_point_ns = 0);
 
+    bool StartManualRecording(const std::string& path, std::string& error);
+    bool StopManualRecording(std::string& error);
+    bool PollManualRecordingFailure(std::string& error);
+    bool IsManualRecording() const { return static_cast<bool>(std::atomic_load(&manual_writer_)); }
     bool     IsNvencActive()  const { return nvenc_active_.load(); }
     bool     IsCapturing()    const { return running_.load(); }
     void SetPaused(bool p) { paused_.store(p); }
@@ -77,38 +79,35 @@ public:
         std::lock_guard<std::mutex> lk(codec_mutex_);
         return active_codec_;
     }
-    // What the UI should know about capture trouble: while recovering, what
-    // is being waited for; after a terminal failure, why. Set before the
-    // health flags publish RECOVERING or BACKEND_FAILED; empty while healthy.
+    // Why capture stopped for good, for the UI. Set before the health flags
+    // publish CAPTURE_HEALTH_BACKEND_FAILED; empty while capture is alive.
     std::string GetCaptureFailureReason() const {
         std::lock_guard<std::mutex> lk(codec_mutex_);
         return capture_failure_reason_;
     }
     std::string GetAudioMappingsJson() const;
-    EncoderSnapshot TakeEncoderSnapshot() const {
-        std::lock_guard<std::mutex> lk(codec_mutex_);
-        return encoder_snapshot_;
-    }
 
 private:
     enum class GenerationEnd {
         Stopped,          // running_ went false: normal shutdown
-        Failed,           // backend failure worth a bounded retry
-        FailedEncoder,    // encoder stopped accepting frames: reopen it
+        Failed,           // backend or encoder failure worth a bounded retry
         FailedForGood,    // only user action can help (declined portal dialog)
     };
 
     void CaptureLoop();
-    // transient_out is set when the generation could not start for a reason
-    // worth waiting out (compositor unreachable, output absent).
     GenerationEnd RunCaptureGeneration(bool& transient_out);
     void SetCaptureFailureReason(const std::string& reason);
     void SampleContent(const RawFrame& frame, uint64_t produced_frame);
 
     CaptureConfig                      cfg_{};
+    uint32_t effective_buffer_seconds_ = 0;
     std::unique_ptr<ICaptureBackend>   backend_;
+    BackendType last_good_backend_{};
+    bool have_last_good_backend_ = false;
+    bool strict_recovery_output_ = false;
     Encoder                 encoder_;
     EncodedRingBuffer*      ring_     = nullptr;
+    std::shared_ptr<ReplayStorage> replay_storage_;
     AudioCapture            audio_;
     std::thread             cap_thread_;
     std::atomic<bool>       running_{false};
@@ -121,19 +120,12 @@ private:
     std::atomic<uint32_t>   content_suspicious_streak_{0};
     std::atomic<float>      content_luma_mean_{0.0f};
     std::atomic<float>      content_luma_variance_{0.0f};
+    std::shared_ptr<ContinuousRecordingWriter> manual_writer_;
+    uint64_t manual_generation_ = 0; // command thread
+    uint64_t stream_generation_ = 0; // guarded by codec_mutex_
+    EncodedVideoConfig stream_config_;
     std::string active_codec_;
     std::string capture_failure_reason_;   // guarded by codec_mutex_
-    EncoderSnapshot encoder_snapshot_;     // guarded by codec_mutex_
-    uint32_t encoder_generation_ = 0;      // capture thread only
-    // Recovery retries the backend that last delivered frames and keeps the
-    // open encoder (and with it the replay ring) unless the encoder itself
-    // failed. Capture thread only.
-    BackendType last_good_backend_{};
-    bool have_last_good_backend_ = false;
-    // Insist on cfg_.target_output during recovery only when the backend
-    // actually captured it; a name that never matched keeps its fallback.
-    bool strict_recovery_output_ = false;
-    bool last_generation_encoder_failed_ = false;
     mutable std::mutex codec_mutex_;
     AudioMultiCapture   multi_audio_;
 };

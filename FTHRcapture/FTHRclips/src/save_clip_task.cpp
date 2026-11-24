@@ -1,10 +1,34 @@
 // FTHR Capture Engine - SaveClipQueue implementation
 
 #include "save_clip_task.h"
+#include "audio_timeline.h"
+#ifdef _WIN32
+#include "frame_pacing_trace.h"
+#endif
+
+#include <algorithm>
 #include <iostream>
 
 
 namespace fthr {
+
+
+EncodedAudioTrack TakeEncodedAudioTrackForPresentationRange(
+    const AudioSourceMetadata& source,
+    const EncodedAudioPacketRing& ring,
+    const AudioSourcePresentationRange& range) {
+    // Preserve the signed source origin. A negative start represents either
+    // leading silence before a late source or AAC encoder pre-roll.
+    const int64_t start_pts_samples = range.start_pts_samples;
+    const int64_t end_pts_samples = std::max<int64_t>(
+        start_pts_samples + 1, range.end_pts_samples);
+
+    EncodedAudioTrack track;
+    track.source = source;
+    track.snapshot = ring.TakeSnapshot(start_pts_samples, end_pts_samples);
+    track.presentation_start_pts_samples = start_pts_samples;
+    return track;
+}
 
 
 // SaveClipQueue construction
@@ -28,6 +52,9 @@ bool SaveClipQueue::Push(SaveClipTask&& task) {
     std::wstring log_path = task.output_path;
     uint32_t     log_id   = task.task_id;
     size_t       log_depth = 0;
+#ifdef _WIN32
+    const bool trace_enabled = frame_pacing_trace::Enabled();
+#endif
     {
         std::lock_guard<std::mutex> lock(mutex_);
 
@@ -43,6 +70,9 @@ bool SaveClipQueue::Push(SaveClipTask&& task) {
             return false;
         }
 
+#ifdef _WIN32
+        task.trace_enqueued_qpc = frame_pacing_trace::Now(trace_enabled);
+#endif
         queue_.push(std::move(task));
         log_depth = queue_.size();
     }
@@ -77,6 +107,9 @@ bool SaveClipQueue::Pop(SaveClipTask& out_task) {
     
     out_task = std::move(queue_.front());
     queue_.pop();
+#ifdef _WIN32
+    out_task.trace_dequeued_qpc = frame_pacing_trace::Now(out_task.trace_enqueued_qpc != 0);
+#endif
     
     return true;
 }

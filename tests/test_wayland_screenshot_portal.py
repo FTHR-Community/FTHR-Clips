@@ -530,7 +530,6 @@ def test_grim_failure_never_falls_back_to_qscreen(tmp_path):
     assert window.portal_detail == 'wlr-screencopy unsupported'
 
 
-@pytest.mark.linux_only
 @pytest.mark.skipif(
     sys.platform != 'linux' or os.environ.get('FTHR_TEST_PRIVATE_DBUS') != '1',
     reason='run explicitly inside dbus-run-session',

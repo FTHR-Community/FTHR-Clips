@@ -47,18 +47,13 @@ def _candidate_paths() -> list[Path]:
         out.append(Path(meipass) / 'engine' / _EXE_NAME)
         out.append(Path(meipass) / _EXE_NAME)
 
-    # PyInstaller layout: the engine, FFmpeg libraries and CLI tools sit in
-    # `_internal/` next to the executable.
+    # AppImage layout: the engine sits beside AppRun.
     out.append(Path(sys.executable).parent / _EXE_NAME)
     out.append(Path(sys.executable).parent / 'engine' / _EXE_NAME)
 
     # Development runtime beside the native engine; parents[2] is the repo root.
     root = here.parents[2]
-    for relative in (
-        ('FTHRcapture', 'FTHRclips', 'third_party', 'ffmpeg', 'bin'),
-        ('FTHRcapture_linux', 'third_party', 'ffmpeg', 'bin'),
-    ):
-        out.append(root.joinpath(*relative, _EXE_NAME))
+    out.append(root / 'FTHRcapture' / 'FTHRclips' / 'third_party' / 'ffmpeg' / 'bin' / _EXE_NAME)
 
     return out
 
@@ -96,7 +91,7 @@ def get_ffmpeg_exe() -> str:
         return _cached_exe
 
     raise FFmpegUnavailable(
-        'No ffmpeg binary found. FTHR Clips ships one next to the capture '
+        'No ffmpeg binary found. FTHRClips ships one next to the capture '
         'engine; if this is a source checkout, run the build script or install '
         'ffmpeg and make sure it is on your PATH. Watermark, webcam '
         'overlay and clip export need it.'
@@ -126,7 +121,7 @@ def get_ffprobe_exe() -> str:
         _cached_probe = found
         return _cached_probe
     raise FFmpegUnavailable(
-        'No ffprobe binary found. FTHR Clips ships one with its reviewed '
+        'No ffprobe binary found. FTHRClips ships one with its reviewed '
         'FFmpeg runtime; imported multi-track clips need it for honest track labels.'
     )
 

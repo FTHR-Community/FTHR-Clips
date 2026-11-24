@@ -12,10 +12,14 @@ import os
 from pathlib import Path
 import queue
 import inspect
+import sys
 import subprocess
 import threading
 import time
 from typing import Callable, Sequence
+
+from core.mp4_timing import normalize_mp4_presentation_in_place
+from core.field_diagnostics import redact_path
 
 
 class ExportState(str, Enum):
@@ -65,10 +69,26 @@ class ExportResult:
     returncode: int | None = None
     stderr_tail: str = ''
     elapsed_seconds: float = 0.0
+    finalization_target: Path | None = None
 
     @property
     def succeeded(self) -> bool:
         return self.state is ExportState.COMPLETED
+
+    def failure_message(self, *, full_stderr: bool = False) -> str:
+        if self.succeeded:
+            return ''
+        detail = self.detail or 'Export failed'
+        if self.finalization_target is not None:
+            message = f'Couldn’t finish saving the export to {redact_path(str(self.finalization_target))}.'
+            return f'{message}\n{redact_path(detail)}' if full_stderr else message
+        if self.state is not ExportState.FAILED or not self.returncode:
+            return detail
+
+        stderr = self.stderr_tail.strip()
+        if stderr and not full_stderr:
+            stderr = stderr.splitlines()[-1].strip()
+        return f'{detail}\n{stderr}' if stderr else detail
 
 
 class ExportJob:
@@ -159,13 +179,19 @@ class ExportJob:
         # Arbitration with COMPLETED/CANCELLED must happen under the same lock
         # used by _complete_after_commit.  Otherwise a cancel arriving between
         # the terminal check and Event.set() can be lost after publication.
-        with self._state_lock:
-            if self._state in _TERMINAL:
-                return
-            self._cancel_event.set()
+        if not self.request_cancel():
+            return
         process = self.process
         if process is not None and self._poll(process) is None:
             self._terminate_and_reap(process)
+
+    def request_cancel(self) -> bool:
+        """Let the export worker terminate and reap its child off the UI thread."""
+        with self._state_lock:
+            if self._state in _TERMINAL:
+                return False
+            self._cancel_event.set()
+        return True
 
     @staticmethod
     def _poll(process) -> int | None:
@@ -345,6 +371,7 @@ class ExportJob:
     def run(self, *, duration: float | None = None) -> ExportResult:
         started = self._clock()
         process = None
+        returncode = None
         readers: list[threading.Thread] = []
         reader_streams = []
         try:
@@ -421,6 +448,18 @@ class ExportJob:
             self._transition(ExportState.FINALIZING)
             if not self.staged_path.is_file() or self.staged_path.stat().st_size <= 0:
                 raise RuntimeError('Export produced no usable output')
+            # The staged path is still unpublished here, so the lossless
+            # Windows MP4 timing rewrite can atomically replace it before any
+            # caller validator or final commit observes the file. Unsupported
+            # formats and already-normalized MP4s deliberately remain intact.
+            if (sys.platform == 'win32'
+                    and self.staged_path.suffix.casefold() == '.mp4'):
+                normalize_mp4_presentation_in_place(
+                    self.staged_path, cancelled=self._cancel_event)
+            if self._cancel_event.is_set():
+                self._transition(ExportState.CANCELLED)
+                return self._result(ExportState.CANCELLED, 'Export cancelled', started,
+                                    returncode)
             self._validate_staged_output()
             if self._cancel_event.is_set():
                 self._transition(ExportState.CANCELLED)
@@ -448,13 +487,14 @@ class ExportJob:
                 return ExportResult(
                     ExportState.CANCELLED, 'Export cancelled', None,
                     self._stderr_tail(), max(0.0, self._clock() - started))
+            target = self.final_path if self.state is ExportState.FINALIZING else None
             if self.state not in _TERMINAL:
                 self._transition(ExportState.FAILED)
             self._discard_staged()
             self._discard_new_final()
             return ExportResult(
-                ExportState.FAILED, str(error), None, self._stderr_tail(),
-                max(0.0, self._clock() - started))
+                ExportState.FAILED, str(error), returncode, self._stderr_tail(),
+                max(0.0, self._clock() - started), finalization_target=target)
         finally:
             # Every return path, including cancellation and timeout, must
             # terminate the child before closing its pipes. Closing a live

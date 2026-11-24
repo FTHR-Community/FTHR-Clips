@@ -46,6 +46,11 @@ class DiagnosticError(str, Enum):
 
     ENGINE_START_FAILED = 'ENGINE_START_FAILED'
     ENGINE_HANDSHAKE_TIMEOUT = 'ENGINE_HANDSHAKE_TIMEOUT'
+    MONITOR_SELECTION_NOT_CONFIGURED = 'MONITOR_SELECTION_NOT_CONFIGURED'
+    MONITOR_SELECTION_STALE = 'MONITOR_SELECTION_STALE'
+    MONITOR_SELECTION_AMBIGUOUS = 'MONITOR_SELECTION_AMBIGUOUS'
+    MONITOR_SELECTION_NO_DISPLAYS = 'MONITOR_SELECTION_NO_DISPLAYS'
+    MONITOR_PERSIST_FAILED = 'MONITOR_PERSIST_FAILED'
     CAPTURE_OUTPUT_OPEN_FAILED = 'CAPTURE_OUTPUT_OPEN_FAILED'
     CAPTURE_DXGI_INIT_FAILED = 'CAPTURE_DXGI_INIT_FAILED'
     CAPTURE_WGC_INIT_FAILED = 'CAPTURE_WGC_INIT_FAILED'
@@ -121,18 +126,20 @@ def _replacement_roots() -> list[tuple[str, str]]:
 
 
 _WINDOWS_USER_ROOT = re.compile(
-    r'(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]Users[\\/][^\\/\s"\']+')
+    # Older JSONL may encode non-ASCII characters inside the account name.
+    r'(?i)[A-Z]:[\\/]+Users[\\/]+(?:\\+u[0-9a-f]{4}|[^\\/"\r\n<>|:*?])+')
 
 
 def redact_path(value: Any) -> str:
     """Redact the current profile/application/temp roots in arbitrary text."""
     text = redact_secret(value)
+    if '\\' not in text and '/' not in text:
+        return text
     for root, token in _replacement_roots():
-        text = re.sub(re.escape(root), token, text, flags=re.IGNORECASE)
-        alternate = root.replace('\\', '/')
-        if alternate != root:
-            text = re.sub(re.escape(alternate), token, text,
-                          flags=re.IGNORECASE)
+        # Exception reprs and historical JSONL can escape a separator several
+        # times. Match the root without unescaping the surrounding log or JSON.
+        pattern = r'[\\/]+'.join(re.escape(part) for part in re.split(r'[\\/]+', root))
+        text = re.sub(pattern + r"""(?=$|[\\/"'\r\n])""", token, text, flags=re.IGNORECASE)
     return _WINDOWS_USER_ROOT.sub('%USERPROFILE%', text)
 
 
@@ -151,7 +158,7 @@ def _sanitize(value: Any, *, depth: int = 0) -> Any:
     if isinstance(value, Mapping):
         items = list(value.items())[:128]
         return {
-            redact_secret(str(key))[:128]: _sanitize(item, depth=depth + 1)
+            redact_path(str(key))[:128]: _sanitize(item, depth=depth + 1)
             for key, item in items
         }
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -183,7 +190,13 @@ def _read_bounded_tail(path: Path, max_bytes: int) -> str:
         with path.open('rb') as handle:
             handle.seek(0, os.SEEK_END)
             size = handle.tell()
-            handle.seek(max(0, size - max_bytes))
+            if size > max_bytes:
+                # The cutoff may fall between a profile root and its username.
+                # Export only whole lines so the redactor can see the prefix.
+                handle.seek(size - max_bytes - 1)
+                handle.readline(max_bytes + 1)
+            else:
+                handle.seek(0)
             data = handle.read(max_bytes)
         return bounded_tail(data.decode('utf-8', errors='replace'), max_bytes)
     except OSError as error:
@@ -286,6 +299,16 @@ def _memory_snapshot() -> dict[str, int | str]:
         except (AttributeError, OSError):
             # Older/non-Windows runtimes may not expose this ctypes API; the
             # portable sysconf probe below remains available.
+            pass
+    if sys.platform.startswith('linux'):
+        try:
+            meminfo = Path('/proc/meminfo').read_text(encoding='ascii')
+            values = dict(re.findall(r'^(MemTotal|MemAvailable):\s+([0-9]+) kB$', meminfo, re.M))
+            if 'MemTotal' in values and 'MemAvailable' in values:
+                return {'total_physical_bytes': int(values['MemTotal']) * 1024,
+                        'available_physical_bytes': int(values['MemAvailable']) * 1024}
+        except OSError:
+            # Restricted containers can hide procfs. Use sysconf below.
             pass
     try:
         page_size = os.sysconf('SC_PAGE_SIZE')
@@ -453,8 +476,12 @@ def process_memory_bytes() -> int | str:
         return 'unavailable'
 
 
-def qt_display_snapshot(app: Any) -> list[dict[str, Any]]:
-    """Collect non-serial display facts exposed by Qt."""
+def qt_display_snapshot(app: Any, window: Any = None) -> list[dict[str, Any]]:
+    """Collect bounded logical display facts exposed by Qt.
+
+    Qt geometry is logical/DIP geometry.  The physical size is explicitly an
+    estimate based on the screen DPR; it is not used for capture selection.
+    """
     if app is None:
         return []
     try:
@@ -468,7 +495,12 @@ def qt_display_snapshot(app: Any) -> list[dict[str, Any]]:
     for index, screen in enumerate(screens[:32]):
         try:
             geometry = screen.geometry()
+            available_getter = getattr(screen, 'availableGeometry', None)
+            available = (available_getter() if callable(available_getter)
+                         else geometry)
             name = str(screen.name() or f'display-{index}')
+            dpr = round(float(screen.devicePixelRatio()), 3)
+            logical_dpi = round(float(screen.logicalDotsPerInch()), 3)
             result.append({
                 'index': index,
                 'name': name[:128],
@@ -478,10 +510,23 @@ def qt_display_snapshot(app: Any) -> list[dict[str, Any]]:
                 'desktop_coordinates': {
                     'x': int(geometry.x()), 'y': int(geometry.y()),
                 },
+                'logical_geometry': {
+                    'x': int(geometry.x()), 'y': int(geometry.y()),
+                    'width': int(geometry.width()), 'height': int(geometry.height()),
+                },
+                'logical_available_geometry': {
+                    'x': int(available.x()), 'y': int(available.y()),
+                    'width': int(available.width()), 'height': int(available.height()),
+                },
                 'refresh_hz': round(float(screen.refreshRate()), 3),
                 'primary': screen is primary,
-                'device_pixel_ratio': round(float(screen.devicePixelRatio()), 3),
-                'logical_dpi': round(float(screen.logicalDotsPerInch()), 3),
+                'device_pixel_ratio': dpr,
+                'logical_dpi': logical_dpi,
+                'physical_size_estimate': {
+                    'width': round(float(geometry.width()) * dpr),
+                    'height': round(float(geometry.height()) * dpr),
+                    'basis': 'logical_geometry × device_pixel_ratio estimate',
+                },
                 'hdr': unavailable('not_exposed_by_qt'),
                 'owning_adapter': unavailable('engine_mapping_required'),
             })
@@ -490,6 +535,20 @@ def qt_display_snapshot(app: Any) -> list[dict[str, Any]]:
                 'index': index,
                 'status': unavailable(type(error).__name__.lower()),
             })
+    # Awareness is a window/process property rather than a screen property.
+    # Keep it on each display record for compatibility with simple JSONL
+    # consumers, but only query it when a realized window was supplied.
+    if window is not None:
+        try:
+            from core.windows_dpi import dpi_awareness_snapshot
+            awareness = dpi_awareness_snapshot(window)
+            for display in result:
+                if isinstance(display, dict):
+                    display['windows_dpi_awareness'] = awareness
+        except Exception:
+            # Diagnostic enrichment is best-effort and must never prevent an
+            # explicitly requested support bundle from being exported.
+            pass
     return _sanitize(result)
 
 
@@ -545,20 +604,46 @@ class EngineLogCapture:
         stream = self._stream
         if stream is None:
             return
+        handle = None
+        handle_identity = None
+
+        def close_writer():
+            nonlocal handle
+            if handle is not None:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+                handle = None
+
         try:
             for line in iter(stream.readline, ''):
                 self._append_startup(line)
                 log_line = bounded_tail(redact_path(line), self._max_bytes)
                 encoded_size = len(log_line.encode('utf-8', errors='replace'))
-                self._rotate_if_needed(encoded_size)
                 try:
-                    with self.path.open(
-                            'a', encoding='utf-8', errors='replace', newline='') as handle:
-                        handle.write(log_line)
+                    try:
+                        current = self.path.stat()
+                    except FileNotFoundError:
+                        current = None
+                    identity = (current.st_dev, current.st_ino) if current else None
+                    rotate = current is not None and current.st_size + encoded_size > self._max_bytes
+                    if handle is not None and (rotate or identity != handle_identity):
+                        close_writer()
+                    if rotate:
+                        # Windows requires our writer to be closed before rename.
+                        self._rotate_if_needed(encoded_size)
+                    if handle is None:
+                        handle = self.path.open(
+                            'a', encoding='utf-8', errors='replace', newline='')
+                        opened = os.fstat(handle.fileno())
+                        handle_identity = (opened.st_dev, opened.st_ino)
+                    handle.write(log_line)
+                    handle.flush()
                 except OSError:
                     # The engine pipe must keep draining even if diagnostic
                     # storage becomes unavailable mid-session.
-                    pass
+                    close_writer()
                 stripped = line.strip()
                 if stripped.startswith(_ENGINE_EVENT_PREFIX) and self._session is not None:
                     try:
@@ -574,6 +659,8 @@ class EngineLogCapture:
             # A closing/invalid pipe ends this best-effort drain; engine process
             # lifecycle diagnostics are emitted by the UI separately.
             pass
+        finally:
+            close_writer()
 
     def startup_text(self) -> str:
         with self._lock:
@@ -614,6 +701,7 @@ class DiagnosticSession:
         self.session_dir = self.root / f'session-{timestamp}-{self.short_id}'
         self.events_path = self.session_dir / 'events.jsonl'
         self.engine_log_path = self.session_dir / 'engine.log'
+        self._previous_session_dir: Path | None = None
         self._marker_path = self.root / _MARKER_NAME
         self._max_event_bytes = int(max_event_bytes)
         self._retained_sessions = max(1, int(retained_sessions))
@@ -648,6 +736,7 @@ class DiagnosticSession:
         self.root.mkdir(parents=True, exist_ok=True)
         self.session_dir.mkdir(parents=True, exist_ok=False)
         previous = self._read_previous_marker()
+        self._select_previous_session(previous)
         self._write_marker()
         self._enforce_retention()
         self._writer_thread = threading.Thread(
@@ -664,6 +753,78 @@ class DiagnosticSession:
                 'session_id': previous.get('session_id', 'unavailable'),
             })
         return self
+
+    @staticmethod
+    def _retained_session_identity(directory: Path) -> str | None:
+        if not re.fullmatch(r'session-\d{8}T\d{6}Z-[0-9a-f]{8}', directory.name):
+            return None
+        try:
+            events = directory / 'events.jsonl'
+            if events.is_symlink() or events.stat().st_nlink != 1:
+                return None
+            with events.open('r', encoding='utf-8') as handle:
+                first = json.loads(handle.readline(8192))
+            identity = str(uuid.UUID(first['session_id']))
+            if (first.get('event') == 'session_started'
+                    and directory.name.endswith('-' + identity.split('-')[0])):
+                return identity
+        except (OSError, ValueError, TypeError, KeyError):
+            # Missing/corrupt session evidence is not exported as trusted history.
+            pass
+        return None
+
+    def _select_previous_session(self, marker: Mapping[str, Any] | None) -> None:
+        """Keep one bounded, local prior session; never follow linked folders."""
+        try:
+            root = self.root.resolve()
+            candidates = [path for path in self.root.glob('session-*')
+                          if path != self.session_dir and path.is_dir()
+                          and not path.is_symlink()
+                          and not getattr(path, 'is_junction', lambda: False)()
+                          and path.resolve().parent == root
+                          and self._retained_session_identity(path)]
+            if marker:
+                try:
+                    short_id = str(uuid.UUID(str(marker.get('session_id')))).split('-')[0]
+                except (ValueError, TypeError, AttributeError):
+                    short_id = ''
+                matched = [path for path in candidates if short_id and path.name.endswith('-' + short_id)]
+                if matched:
+                    candidates = matched
+            if candidates:
+                self._previous_session_dir = max(candidates, key=lambda path: path.stat().st_mtime)
+        except OSError:
+            # Diagnostic history must not prevent launch on an unavailable disk.
+            self._previous_session_dir = None
+
+    def _previous_session_export(self) -> dict[str, str]:
+        directory = self._previous_session_dir
+        if directory is None:
+            return {}
+        try:
+            if (directory.is_symlink()
+                    or getattr(directory, 'is_junction', lambda: False)()
+                    or directory.resolve().parent != self.root.resolve()):
+                return {}
+            identity = self._retained_session_identity(directory)
+            if identity is None:
+                return {}
+            result = {}
+            for name in ('events.jsonl', 'engine.log'):
+                path = directory / name
+                if (path.is_file() and not path.is_symlink()
+                        and path.stat().st_nlink == 1
+                        and path.resolve().parent == directory.resolve()):
+                    result['previous-session/' + name] = _read_bounded_tail(
+                        path, MAX_EXPORTED_LOG_BYTES)
+            if result:
+                result['previous-session/identity.json'] = json.dumps({
+                    'session_id': identity,
+                    'relationship': 'previous local session; events contain full session IDs',
+                }, indent=2) + '\n'
+            return result
+        except OSError:
+            return {}
 
     def _read_previous_marker(self) -> dict[str, Any] | None:
         try:
@@ -755,6 +916,9 @@ class DiagnosticSession:
                     'height': fields.get('encoder_height', 'unavailable:not_reported'),
                 },
             )
+        elif event == 'duration_confirmed':
+            self.merge_summary('actual_configuration',
+                               replay_duration_seconds=fields.get('effective_seconds'))
         elif event == 'capture_health_snapshot':
             self.update_summary('native_capture_health', fields)
         elif event == 'audio_health_snapshot':
@@ -845,6 +1009,7 @@ class DiagnosticSession:
             destination = destination.with_suffix('.zip')
         destination.parent.mkdir(parents=True, exist_ok=True)
         summary = self.summary()
+        previous_files = self._previous_session_export()
         summary['export'] = {
             'created_utc': self._wall_clock(),
             'files': [
@@ -852,18 +1017,20 @@ class DiagnosticSession:
                 'engine.log', 'README.txt',
             ],
         }
+        summary['export']['files'].extend(previous_files)
         events = _read_bounded_tail(self.events_path, self._max_event_bytes)
         ui_log = _read_bounded_tail(Path(ui_log_path), MAX_EXPORTED_LOG_BYTES)
         engine_log = _read_bounded_tail(
             self.engine_log_path, MAX_EXPORTED_LOG_BYTES)
         readme = (
-            'FTHR Clips Diagnostic Report\n'
+            'FTHRClips Diagnostic Report\n'
             '============================\n\n'
             'This ZIP was explicitly exported by the user for alpha support.\n'
             'It contains bounded diagnostic events and logs only. It does not\n'
             'contain clips, screenshots, audio, credentials, browser data, or\n'
             'an arbitrary filesystem listing. Paths and known secrets are\n'
-            'redacted. The report is never uploaded automatically.\n')
+            'redacted. The report is never uploaded automatically.\n'
+            'When available, previous-session/ contains bounded logs from the preceding local session.\n')
         temporary = destination.with_suffix(destination.suffix + '.tmp')
         try:
             with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -875,6 +1042,8 @@ class DiagnosticSession:
                 archive.writestr('ui.log', ui_log)
                 archive.writestr('engine.log', engine_log)
                 archive.writestr('README.txt', readme)
+                for name, contents in previous_files.items():
+                    archive.writestr(name, contents)
             os.replace(temporary, destination)
         finally:
             try:

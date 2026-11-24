@@ -85,6 +85,9 @@ licenses/*      text eol=lf
 *.docx          binary
 *.AppImage      binary
 
+# This approved SVG is hash-bound with its original line endings.
+/FTHR_UI/assets/icons/plugins.svg -text
+
 # ---------------------------------------------------------------------------
 # Git LFS
 # ---------------------------------------------------------------------------

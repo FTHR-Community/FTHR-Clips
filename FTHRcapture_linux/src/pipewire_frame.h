@@ -32,3 +32,4 @@ void CopyFrameRows(uint8_t* dst, size_t dst_stride,
                    uint32_t width, uint32_t height, bool swap_rb);
 
 } // namespace fthr
+

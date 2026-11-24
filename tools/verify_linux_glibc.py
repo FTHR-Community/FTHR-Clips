@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
-"""Verify the glibc symbol ceiling of a Linux release bundle."""
+"""Verify the glibc symbol ceiling of a Linux release bundle.
+
+The release baseline is deliberately data-driven.  The manifest is the one
+place that declares the supported architecture, build runner and maximum
+glibc version; this checker only accepts GLIBC_<numeric> requirements.  In
+particular, GLIBCXX and GLIBC_PRIVATE are not glibc requirements and are
+ignored.
+"""
 
 from __future__ import annotations
 
@@ -58,9 +65,7 @@ class Manifest:
             build_runner = str(data["build_runner"])
             max_glibc = GlibcVersion.parse(str(data["max_glibc"]))
         except (KeyError, TypeError, ValueError) as exc:
-            raise VerificationError(
-                f"invalid Linux release baseline manifest {path}: {exc}"
-            ) from exc
+            raise VerificationError(f"invalid Linux release baseline manifest {path}: {exc}") from exc
         if not architecture or not build_runner:
             raise VerificationError(f"invalid Linux release baseline manifest {path}")
         return cls(architecture, build_runner, max_glibc)
@@ -167,6 +172,8 @@ def _iter_files(targets: Iterable[Path]) -> tuple[tuple[Path, ...], tuple[str, .
 
 
 def _parse_versions(output: str) -> tuple[GlibcVersion, ...]:
+    # Deduplicate repeated entries from readelf's version table while keeping
+    # the parser intentionally blind to GLIBCXX, PRIVATE and other namespaces.
     return tuple(sorted({GlibcVersion.parse(match) for match in _GLIBC_RE.findall(output)}))
 
 
