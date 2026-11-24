@@ -57,7 +57,8 @@ def test_enable_fault_handler_with_an_unwritable_path_is_a_no_op(tmp_path):
     assert crash_logging.enable_fault_handler(tmp_path / 'missing' / 'crash.log') is False
 
 
-def test_qt_warnings_use_default_handler_after_python_logger_teardown(tmp_path):
+def test_qt_warnings_use_default_handler_after_python_logger_teardown(tmp_path, monkeypatch):
+    monkeypatch.setenv('QT_FORCE_STDERR_LOGGING', '1')
     pytest.importorskip('PySide6.QtCore')
     log = tmp_path / 'fthr.log'
     result = _run("""

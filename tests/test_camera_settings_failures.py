@@ -192,6 +192,7 @@ def camera_settings_page(qtbot, monkeypatch):
     page.camera_check = _CheckBox(False)
     page.camera_device_combo = _ComboBox([0, 2, 5])
     page.stack = _Stack()
+    page._ensure_category = lambda _index: None
     page._camera_preview_timer = _Timer()
     page.unified_overlay_editor = _Preview()
     page.camera_unavailable_messages = []
@@ -285,7 +286,7 @@ def camera_settings_page(qtbot, monkeypatch):
     owner.show()
     page.show()
     qtbot.waitUntil(page.isVisible, timeout=1000)
-    return page
+    yield page
 
 
 def test_camera_toggle_failure_preserves_intent_and_reports(
