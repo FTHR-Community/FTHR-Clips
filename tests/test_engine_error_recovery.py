@@ -740,9 +740,40 @@ def test_muted_failure_still_emits_bounded_structured_operation_diagnostic(
     assert host._recoverable_error_incidents == {}
 
 
+@pytest.mark.parametrize(('codec', 'requested', 'accepted'), [
+    *((name, backend, True)
+      for name in ('libopenh264', 'libkvazaar', 'libsvtav1', 'libaom-av1', 'librav1e')
+      for backend in ('auto', 'software')),
+    ('av1_nvenc', 'nvenc', True),
+    ('h264_vaapi', 'amf', True),
+    ('hevc_amf', 'amf', True),
+    ('hevc_qsv', 'qsv', True),
+    ('libopenh264', 'nvenc', False),
+    ('h264_vaapi', 'software', False),
+    ('av1_nvenc', 'qsv', False),
+    ('', 'auto', False),
+    ('unknown', 'auto', False),
+])
+def test_linux_startup_verifies_native_encoder_name(monkeypatch, codec, requested, accepted):
+    import main
+
+    monkeypatch.setattr(main.sys, 'platform', 'linux')
+    bridge = SimpleNamespace(
+        is_connected=lambda: True, get_active_codec=lambda: codec,
+        _layout=SimpleNamespace(nvenc_active='nvenc' in codec))
+    host = _host(main, bridge)
+    host.settings_manager = _Settings(encoder_pref=requested)
+    main.MainWindow._check_hardware_encoding_status(host)
+    assert (not host._errors) is accepted
+    if not accepted:
+        assert host._errors[0][1]['key'] == 'encoder-init'
+
+
 def test_missing_hardware_encoder_is_error_001_and_not_frame_recoverable(
         monkeypatch):
     import main
+
+    monkeypatch.setattr(main.sys, 'platform', 'win32')
 
     events = []
     monkeypatch.setattr(main, 'emit_event',
@@ -905,13 +936,19 @@ def test_encoder_init_recovery_requires_new_hardware_and_stable_healthy_polls(
 
 
 @pytest.mark.parametrize(
-    ('hardware_status', 'codec', 'expected'),
-    [({'nvenc_active': True}, 'amf_h264', True), ({}, 'nvenc_h264', False)],
+    ('platform', 'hardware_status', 'codec', 'expected'),
+    [('win32', {'nvenc_active': True}, 'amf_h264', True),
+     ('win32', {}, 'nvenc_h264', False),
+     ('linux', {'nvenc_active': False}, 'h264_vaapi', True),
+     ('linux', {'nvenc_active': False}, 'libopenh264', True),
+     ('linux', {'nvenc_active': False, 'capture_health_flags': 4}, 'libopenh264', False),
+     ('linux', {'nvenc_active': True}, '', False)],
 )
 def test_update_status_passes_native_hardware_flag_to_recovery(
-        hardware_status, codec, expected):
+        platform, hardware_status, codec, expected, monkeypatch):
     import main
 
+    monkeypatch.setattr(main.sys, 'platform', platform)
     observed = []
     status = {
         'connected': True,
@@ -985,8 +1022,9 @@ def test_update_status_passes_native_hardware_flag_to_recovery(
     [(10, True, 12, True), (0, True, 12, True),
      (10, False, 12, False), (10, True, 11, False)],
 )
-def test_apply_can_complete_while_focus_paused(frames, hardware, generation, completed):
+def test_apply_can_complete_while_focus_paused(frames, hardware, generation, completed, monkeypatch):
     import main
+    monkeypatch.setattr(main.sys, 'platform', 'win32')
     from core.capture_health import CaptureHealthFlag, CaptureHealthMonitor
     from core.capture_settings import ApplyStatus
 
@@ -997,7 +1035,7 @@ def test_apply_can_complete_while_focus_paused(frames, hardware, generation, com
             'capture_generation': 4, 'nvenc_active': hardware,
             'capture_health_flags': int(CaptureHealthFlag.PAUSED | CaptureHealthFlag.ACTIVE),
         },
-        get_active_codec=lambda: 'amf_h264',
+        get_active_codec=lambda: 'h264_amf',
     )
     host = _host(main, bridge)
     host._capture_config.request(host._requested_capture_config())
@@ -1041,7 +1079,7 @@ def test_reentrant_audio_apply_keeps_new_attempt_and_skips_old_manual_continuati
             'capture_health_flags': int(
                 CaptureHealthFlag.PAUSED | CaptureHealthFlag.ACTIVE),
         },
-        get_active_codec=lambda: 'amf_h264',
+        get_active_codec=lambda: 'h264_amf',
     )
     host = _host(main, bridge)
     config_a = host._requested_capture_config()
@@ -1111,7 +1149,7 @@ def test_manual_health_continuation_uses_accepted_receipt_and_path_owner(
             'capture_health_flags': int(
                 CaptureHealthFlag.PAUSED | CaptureHealthFlag.ACTIVE),
         },
-        get_active_codec=lambda: 'amf_h264',
+        get_active_codec=lambda: 'h264_amf',
     )
     host = _host(main, bridge)
     config_a = host._requested_capture_config()
@@ -1183,7 +1221,7 @@ def test_manual_queued_receipt_isolated_mutations(
             'nvenc_active': True,
             'capture_health_flags': 0,
         },
-        get_active_codec=lambda: 'amf_h264',
+        get_active_codec=lambda: 'h264_amf',
     )
     host = _host(main, bridge)
     config_a = host._requested_capture_config()
@@ -1326,6 +1364,7 @@ def test_preflight_saved_window_failure_finishes_owned_manual_restart(
         monkeypatch):
     import main
 
+    monkeypatch.setattr(main.sys, 'platform', 'win32')
     host = _host(main, _Bridge())
     config = host._requested_capture_config()
     host._requested_capture_config = lambda: config

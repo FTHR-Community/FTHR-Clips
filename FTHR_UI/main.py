@@ -166,6 +166,7 @@ from core.encoder_capabilities import (
     EncoderCapability,
     GpuProbeContext,
     available_codecs,
+    linux_encoder_matches,
     load_cached_encoder_capabilities,
     probe_encoder_capabilities,
     save_encoder_capabilities_cache,
@@ -17472,14 +17473,21 @@ class MainWindow(QMainWindow):
                     and time.monotonic() - healthy_since >= 30.0):
                 self._automatic_engine_attempts = {}
             self._last_native_capture_generation = backend_generation
+            pending_config = getattr(self, '_pending_launch_config', None)
+            encoder_ready = status.get('nvenc_active') is True
+            if sys.platform.startswith('linux'):
+                config = pending_config or getattr(
+                    getattr(self, '_capture_config', None), 'active', None)
+                backend = (config.encoder if config else
+                           self.settings_manager.get('encoder_pref', 'auto'))
+                encoder_ready = (linux_encoder_matches(codec, backend)
+                                 and not (status.get('capture_health_flags', 0)
+                                          & CaptureHealthFlag.BACKEND_FAILED))
             self._advance_recoverable_errors(
                 connected=True, frame_count=frames,
                 health_state=snapshot.state,
                 backend_generation=backend_generation,
-                # Legacy ABI flag means an initialized compressed replay encoder,
-                # including explicitly selected Windows software H.264.
-                hardware_active=status.get('nvenc_active') is True)
-            pending_config = getattr(self, '_pending_launch_config', None)
+                hardware_active=encoder_ready)
             pending_generation = getattr(
                 self, '_pending_launch_generation', None)
             pending_token = getattr(self, '_pending_launch_token', None)
@@ -17501,7 +17509,7 @@ class MainWindow(QMainWindow):
                             & int(CaptureHealthFlag.PAUSED)
                             and status.get('capture_health_flags', 0)
                             & int(CaptureHealthFlag.ACTIVE)
-                            and status.get('nvenc_active') is True
+                            and encoder_ready
                             ):
                     accepted = self._capture_config.succeed(pending_token)
                     if not accepted:
@@ -18298,16 +18306,23 @@ class MainWindow(QMainWindow):
         expected_encoder = (
             expected_config.encoder if expected_config is not None
             else self.settings_manager.get('encoder_pref', 'auto'))
-        software_active = (codec == 'libopenh264' and nvenc_active
-                           and expected_encoder == 'software')
-        is_hw = hw_active or (nvenc_active and codec != 'libopenh264')
+        if sys.platform.startswith('linux'):
+            encoder_ready = linux_encoder_matches(codec, expected_encoder)
+            failure = (f'Requested replay encoder {expected_encoder} is unavailable '
+                       f'(active codec={codec or "unknown"}).')
+        else:
+            software_active = (codec == 'libopenh264' and nvenc_active
+                               and expected_encoder == 'software')
+            is_hw = hw_active or (nvenc_active and codec != 'libopenh264')
+            encoder_ready = is_hw or software_active
+            failure = ('HARDWARE ENCODING UNAVAILABLE: no hardware replay encoder is '
+                       f'active (codec={codec or "unknown"}).')
         self._encoder_type = codec.upper() if codec else ('NVENC' if nvenc_active else 'SW')
 
-        if not (is_hw or software_active):
+        if not encoder_ready:
             self.push_error(
                 'CAPTURE FAILED',
-                'HARDWARE ENCODING UNAVAILABLE: no hardware replay encoder is '
-                f'active (codec={codec or "unknown"}). Encoder initialization '
+                f'{failure} Encoder initialization '
                 'failed; capture must be restarted. FTHR does not silently switch '
                 'to a shorter raw replay buffer.',
                 level='error',
@@ -18328,7 +18343,7 @@ class MainWindow(QMainWindow):
                         'awaiting_replacement_hardware_and_stable_progress'),
                 },
             )
-            print(f"[UI] Hardware encoding not available (codec: {codec or 'unknown'})")
+            print(f"[UI] {failure}")
         else:
             print(f"[UI] Encoding active: {codec or 'NVENC'}")
 

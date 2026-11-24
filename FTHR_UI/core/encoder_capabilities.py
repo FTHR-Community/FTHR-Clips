@@ -173,6 +173,23 @@ _BACKENDS: tuple[
 )
 
 
+_LINUX_ENCODER_BACKENDS = {
+    name: backend
+    for backend, _, _, codecs in _BACKENDS
+    for _, names in codecs
+    for name in names
+}
+_LINUX_ENCODER_BACKENDS.update({
+    f'{codec}_vaapi': 'amf' for codec in ('h264', 'hevc', 'av1')
+})
+
+
+def linux_encoder_matches(active_name: str, requested_backend: str) -> bool:
+    """The Linux engine publishes the FFmpeg encoder name after avcodec_open2."""
+    backend = _LINUX_ENCODER_BACKENDS.get(active_name)
+    return backend is not None and requested_backend in ('auto', backend)
+
+
 def _platform_backend_keys(platform: str) -> tuple[str, ...]:
     return ('nvenc', 'amf', 'qsv', 'software')
 
