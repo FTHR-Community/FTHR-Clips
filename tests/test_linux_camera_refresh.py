@@ -3,7 +3,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QComboBox
+from PySide6.QtWidgets import QComboBox, QWidget
+
+import main
 
 from core import camera_recorder
 from main import _SettingsPage
@@ -45,11 +47,8 @@ class _Settings:
 
 @pytest.fixture
 def fake_recorder(monkeypatch):
-    camera_recorder.CameraRecorder._instance = None
+    monkeypatch.setattr(camera_recorder.CameraRecorder, '_instance', None)
     instance = camera_recorder.CameraRecorder()
-    instance._running = True
-    instance._device_index = 4
-    instance._cap = object()
     with instance._lock:
         instance._running = True
         instance._device_index = 4
@@ -87,7 +86,7 @@ def test_listing_keeps_exclusive_active_camera_without_reopening(
 
 def test_inactive_missing_devices_are_not_invented_and_probe_errors_release(
         monkeypatch):
-    camera_recorder.CameraRecorder._instance = None
+    monkeypatch.setattr(camera_recorder.CameraRecorder, '_instance', None)
     probes = []
 
     def video_capture(index):
@@ -107,70 +106,68 @@ def test_inactive_missing_devices_are_not_invented_and_probe_errors_release(
     assert all(cap.release_count == 1 for cap in probes)
 
 
+@pytest.fixture
+def camera_page(monkeypatch, qtbot):
+    monkeypatch.setattr(_SettingsPage, '_setup_ui', lambda self: None)
+    monkeypatch.setattr(_SettingsPage, '_apply_styles', lambda self: None)
+    monkeypatch.setattr(main, 'PresetsManager', lambda: object())
+    owner = QWidget()
+    qtbot.addWidget(owner)
+    page = _SettingsPage(_Settings(selected=5), parent=owner)
+    combo = QComboBox(page)
+    page.camera_device_combo = combo
+    combo.addItem('Existing camera', 5)
+    combo.currentIndexChanged.connect(page._on_camera_device_changed)
+    yield page
+
+
 @pytest.mark.parametrize('initial_blocked', [False, True])
+@pytest.mark.parametrize('busy', [False, True])
 def test_refresh_preserves_saved_selection_and_suppresses_change_signal(
-        qtbot, monkeypatch, initial_blocked):
-    combo = QComboBox()
-    qtbot.addWidget(combo)
-    combo.addItem('Old camera', 1)
-    combo.addItem('Saved camera', 5)
-    combo.setCurrentIndex(0)
+        qtbot, monkeypatch, camera_page, initial_blocked, busy):
+    page = camera_page
+    combo = page.camera_device_combo
     combo.blockSignals(initial_blocked)
-    settings = _Settings(selected=5, enabled=True)
-    host = SimpleNamespace(camera_device_combo=combo, sm=settings)
-    recorder_starts = []
+    requests = []
+    page.camera_settings_requested.connect(requests.append)
+    inventory = [{'index': 2, 'name': 'Camera 3'}, {'index': 5, 'name': 'Saved camera'}]
+    scans = []
+    def list_devices():
+        scans.append(True)
+        return inventory
 
-    class FakeRecorder:
-        def __new__(cls):
-            return cls
-
-        @classmethod
-        def is_available(cls):
-            return True
-
-        @classmethod
-        def list_devices(cls):
-            return [
-                {'index': 2, 'name': 'Camera 3'},
-                {'index': 5, 'name': 'Saved camera'},
-            ]
-
-        @classmethod
-        def start_async(cls, index):
-            recorder_starts.append(index)
-
-    monkeypatch.setattr(camera_recorder, 'CameraRecorder', FakeRecorder)
-    combo.currentIndexChanged.connect(
-        lambda index: _SettingsPage._on_camera_device_changed(host, index))
-
-    _SettingsPage._populate_camera_devices(host)
-
+    monkeypatch.setattr(camera_recorder.CameraRecorder, 'is_available', lambda: True)
+    monkeypatch.setattr(camera_recorder.CameraRecorder, 'list_devices', list_devices)
+    if busy:
+        page.window()._capture_resources_busy = lambda: True
+        page._camera_inventory_cache = inventory
+        page._populate_camera_devices()
+        assert page._camera_inventory_deferred
+        assert not scans
+    else:
+        with qtbot.waitSignal(page._camera_inventory_ready, timeout=3000):
+            page._populate_camera_devices()
+        assert scans == [True]
+    assert [combo.itemData(i) for i in range(combo.count())] == [2, 5]
     assert combo.currentData() == 5
     assert combo.signalsBlocked() is initial_blocked
-    assert recorder_starts == []
-    assert settings.values['camera_device_index'] == 5
-    assert settings.save_count == 0
+    assert not requests
+    assert page.sm.get('camera_device_index') == 5
+    assert page.sm.save_count == 0
 
 
-def test_refresh_restores_signal_state_when_scan_raises(qtbot, monkeypatch):
-    combo = QComboBox()
-    qtbot.addWidget(combo)
-    combo.addItem('Existing', 3)
+def test_refresh_restores_signal_state_when_scan_raises(qtbot, monkeypatch, camera_page):
+    page = camera_page
+    combo = page.camera_device_combo
     combo.blockSignals(True)
-    host = SimpleNamespace(camera_device_combo=combo, sm=_Settings(selected=3))
-
-    class FailingRecorder:
-        @classmethod
-        def is_available(cls):
-            return True
-
-        @classmethod
-        def list_devices(cls):
-            raise RuntimeError('enumeration failed')
-
-    monkeypatch.setattr(camera_recorder, 'CameraRecorder', FailingRecorder)
-
-    with pytest.raises(RuntimeError, match='enumeration failed'):
-        _SettingsPage._populate_camera_devices(host)
-
-    assert combo.signalsBlocked() is True
+    def fail():
+        raise RuntimeError('enumeration failed')
+    monkeypatch.setattr(camera_recorder.CameraRecorder, 'is_available', lambda: True)
+    monkeypatch.setattr(camera_recorder.CameraRecorder, 'list_devices', fail)
+    with qtbot.waitSignal(page._camera_inventory_ready, timeout=3000):
+        page._populate_camera_devices()
+    assert not combo.isEnabled()
+    assert combo.currentText() == 'Camera discovery failed; try Refresh'
+    assert combo.signalsBlocked()
+    assert page.sm.get('camera_device_index') == 5
+    assert page.sm.save_count == 0

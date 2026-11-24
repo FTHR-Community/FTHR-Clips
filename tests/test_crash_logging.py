@@ -57,16 +57,21 @@ def test_enable_fault_handler_with_an_unwritable_path_is_a_no_op(tmp_path):
     assert crash_logging.enable_fault_handler(tmp_path / 'missing' / 'crash.log') is False
 
 
-def test_qt_warning_reaches_the_python_stderr_tee(tmp_path):
+def test_qt_warnings_use_default_handler_after_python_logger_teardown(tmp_path):
     pytest.importorskip('PySide6.QtCore')
     log = tmp_path / 'fthr.log'
     result = _run("""
-        assert crash_logging.install_qt_message_handler()
+        import atexit
         from PySide6.QtCore import qWarning
+        atexit.register(qWarning, 'fthr-late-warning')
+        assert crash_logging.install_qt_message_handler()
         qWarning('fthr-test-warning')
     """, log)
     assert result.returncode == 0, result.stderr
-    assert '[Qt warning] fthr-test-warning' in log.read_text(encoding='utf-8')
+    written = log.read_text(encoding='utf-8')
+    assert '[Qt warning] fthr-test-warning' in written
+    assert 'fthr-late-warning' not in written
+    assert 'fthr-late-warning' in result.stderr
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason='POSIX signal crash')

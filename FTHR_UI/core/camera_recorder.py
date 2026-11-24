@@ -105,19 +105,29 @@ class CameraRecorder:
             except Exception as exc:
                 print(f'[Camera] Named device scan failed: {exc}')
 
-        # Cross-platform fallback: do not invent four entries. Only expose
-        # indices that OpenCV can actually open.
-        devices = []
+        # An exclusive camera already opened by this recorder will reject
+        # a second VideoCapture, but it is still a valid inventory entry.
+        active_index = None
+        recorder = cls._instance
+        if recorder is not None:
+            state = recorder.runtime_snapshot()
+            if state.running:
+                active_index = state.device_index
+        indices = {active_index} if active_index is not None else set()
         for index in range(8):
+            if index == active_index:
+                continue
             try:
                 cap = _cv2.VideoCapture(index)
-                opened = cap.isOpened()
-                cap.release()
-                if opened:
-                    devices.append({'index': index, 'name': f'Camera {index + 1}'})
+                try:
+                    if cap.isOpened():
+                        indices.add(index)
+                finally:
+                    cap.release()
             except Exception:
-                pass
-        return devices
+                continue
+        return [{'index': index, 'name': f'Camera {index + 1}'}
+                for index in sorted(indices)]
 
     def is_running(self) -> bool:
         with self._lock:

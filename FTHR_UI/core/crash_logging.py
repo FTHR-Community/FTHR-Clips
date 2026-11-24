@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import faulthandler
 import os
 import sys
@@ -67,4 +68,6 @@ def install_qt_message_handler() -> bool:
         # Command-line tools can initialize logging without Qt.
         return False
     qInstallMessageHandler(_qt_message_handler)
+    # Qt's native library cleanup can still log after Python has shut down.
+    atexit.register(qInstallMessageHandler, None)
     return True

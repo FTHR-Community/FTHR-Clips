@@ -20867,6 +20867,8 @@ class _SettingsPage(QWidget):
                 'HDR is detected automatically. HEVC on NVIDIA or Intel can '
                 'preserve HDR; NVIDIA AV1 can also preserve HDR when supported. '
                 'Other paths convert HDR to SDR. Your selected codec is respected.')
+        elif sys.platform.startswith('linux'):
+            self.codec_combo.setToolTip('Linux capture records 8-bit SDR video.')
         self.codec_combo.setEnabled(False)
         set_theme_style(self.codec_combo, combo_qss)
         layout.addWidget(_encoding_row('Codec', self.codec_combo))
@@ -20923,6 +20925,8 @@ class _SettingsPage(QWidget):
         set_theme_style(self.capture_cursor_check, checkbox_qss)
         cursor_hint = ('Include the system cursor in captures. Game-rendered cursors '
                        'and crosshairs remain visible. Changing this restarts the replay buffer.')
+        if sys.platform.startswith('linux'):
+            cursor_hint += ' Native X11 window capture omits the system cursor.'
         self.capture_cursor_check.setAccessibleDescription(cursor_hint)
         self.capture_cursor_check.toggled.connect(self._on_capture_cursor_toggled)
         layout.addWidget(SettingHelp(self.capture_cursor_check, cursor_hint))
@@ -21945,12 +21949,7 @@ class _SettingsPage(QWidget):
             self._camera_inventory_cache = [dict(device) for device in (devices or [])
                                             if isinstance(device, dict)]
             return
-        combo = self.camera_device_combo
-        blocked = combo.blockSignals(True)
-        try:
-            self._apply_camera_devices(devices, error)
-        finally:
-            combo.blockSignals(blocked)
+        self._apply_camera_devices(devices, error)
 
     @Slot(object, str, int)
     def _on_camera_inventory_ready(self, devices, error, generation):
@@ -21973,19 +21972,20 @@ class _SettingsPage(QWidget):
     def _apply_camera_devices(self, devices, error):
         if 'camera_device_combo' not in self.__dict__:
             return
-        self.camera_device_combo.clear()
-        if not devices:
-            self.camera_device_combo.addItem(error or 'No cameras detected')
-            self.camera_device_combo.setEnabled(False)
-            return
-        self.camera_device_combo.setEnabled(True)
-        for device in devices:
-            self.camera_device_combo.addItem(
-                str(device['name']), int(device['index']))
-        saved = int(self.sm.get('camera_device_index', 0) or 0)
-        saved_index = self.camera_device_combo.findData(saved)
-        self.camera_device_combo.setCurrentIndex(
-            saved_index if saved_index >= 0 else 0)
+        with QSignalBlocker(self.camera_device_combo):
+            self.camera_device_combo.clear()
+            if not devices:
+                self.camera_device_combo.addItem(error or 'No cameras detected')
+                self.camera_device_combo.setEnabled(False)
+                return
+            self.camera_device_combo.setEnabled(True)
+            for device in devices:
+                self.camera_device_combo.addItem(
+                    str(device['name']), int(device['index']))
+            saved = int(self.sm.get('camera_device_index', 0) or 0)
+            saved_index = self.camera_device_combo.findData(saved)
+            self.camera_device_combo.setCurrentIndex(
+                saved_index if saved_index >= 0 else 0)
 
     def _on_camera_toggled(self, checked: bool):
         self.sm.set('camera_enabled', bool(checked))
