@@ -2,7 +2,9 @@
 
 ## 24 November 2026 — Linux candidate
 
-- Record the desktop and save replays while a manual recording is active.
+- Play and seek through clips in the editor. Capture microphone and desktop audio in manual recordings and replays, with combined, separate device and per-program tracks.
+- Select a local X11 window, apply per-executable game profiles and use allowed-game rules. Window capture keeps its selected source when another window covers it.
+- Adds Linux controller shortcuts, tray and login integration, browser overlays and an optional Catbox/SFTP uploader. [Linux setup guide](docs/linux.md)
 - The x86-64 AppImage targets Ubuntu 22.04 and glibc 2.35. Qualification covered FUSE and extract-and-run startup in WSLg and overlapping recording and replay in a controlled X11 session.
 - Physical GPU, audio, compositor, and distribution qualification remains open.
 

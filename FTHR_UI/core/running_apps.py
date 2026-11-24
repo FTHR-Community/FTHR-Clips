@@ -99,7 +99,7 @@ def _process_inventory():
                 path = (proc / 'exe').readlink()
                 yield int(proc.name), path.name, str(path)
             except OSError:
-                continue
+                continue  # A process can exit between enumeration and readlink.
         return
     if sys.platform != 'win32':
         return

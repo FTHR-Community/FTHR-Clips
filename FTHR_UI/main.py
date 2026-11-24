@@ -273,7 +273,6 @@ from core.camera_overlay import (
 )
 from core.third_party_keyboard import (
     DEFAULT_KEYBOARD_COLOR,
-    DEFAULT_KEYBOARD_INTENSITY,
     DEFAULT_KEYBOARD_OVERLAY_RECT,
     KEYBOARD_BROWSER_MAX_SIZE,
     KEYBOARD_COMPOSITE_FPS,

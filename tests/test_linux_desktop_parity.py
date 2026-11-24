@@ -116,6 +116,17 @@ for command in sys.stdin:
             assert query_windows(foreground=True) == [found]
             assert found in query_windows()
             assert canonical_exe_path(found.exe_path) == found.exe_path
+            from main import MainWindow
+            from types import SimpleNamespace
+            host = SimpleNamespace(_admission_positive_int=MainWindow._admission_positive_int)
+            options = {'capture_mode': 'window', 'target_hwnd': xid,
+                       'target_window_identity': window_identity(found)}
+            snapshot = MainWindow._capture_source_snapshot(host, options)
+            assert snapshot.exe_path == found.exe_path
+            assert MainWindow._admission_live_identity(host, snapshot)[0]
+            options['target_window_identity']['process_created'] += 1
+            with pytest.raises(ValueError):
+                MainWindow._capture_source_snapshot(host, options)
             assert (found.left, found.top, found.width, found.height) == (12, 14, 320, 240)
             with closing(display.Display()) as dpy:
                 root = dpy.screen().root

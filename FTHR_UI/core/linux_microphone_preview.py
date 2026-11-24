@@ -25,7 +25,7 @@ class LinuxMicrophonePreview:
             try:
                 self.meter(float(line))
             except ValueError:
-                continue
+                continue  # Ignore non-level output from the native preview.
 
     def start(self):
         self.process.start()

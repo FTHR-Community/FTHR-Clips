@@ -83,7 +83,7 @@ def query_windows(*, xid=None, foreground=False, own_pid=None):
                     if info is not None:
                         found.append(info)
                 except (error.XError, OSError, ValueError, IndexError):
-                    continue
+                    continue  # A closed window or process can vanish during lookup.
             return found
     except (ImportError, OSError, ValueError):
         return []
