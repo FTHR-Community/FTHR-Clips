@@ -60,6 +60,7 @@ from core.transactional_output import (
 )
 from core.export_profiles import (
     DISCORD_PRESET,
+    MB,
     ExportPreset,
     ExportPresetManager,
     plan_export,
@@ -3277,7 +3278,8 @@ class ShareWindow(QDialog):
                     width, height = self._stretch_size
                     source_info = replace(source_info, width=width, height=height)
                 export_plan = plan_export(
-                    source_info, self._export_preset, duration_s=duration_s)
+                    source_info, self._export_preset, duration_s=duration_s,
+                    audio_outputs=(1 if self._audio_tracks else source_info.audio_stream_count))
             except Exception as exc:
                 discard_staged_output(staged)
                 self._export_sig.emit(False, f'Media inspection failed: {exc}')
@@ -3301,7 +3303,8 @@ class ShareWindow(QDialog):
                     audio_bitrate=f'{export_plan.audio_bitrate_kbps}k',
                     extra_video_filters=extra_filters,
                     force_video_encode=retry or export_plan.reencode_video,
-                    force_audio_encode=export_plan.reencode_audio)
+                    force_audio_encode=retry or export_plan.reencode_audio or (
+                        export_plan.reencode_video and source_info.audio_stream_count > 1))
 
             cmd = preset_command(export_plan.video_bitrate_kbps)
         elif (has_timeline_edits or has_look_edits or has_stretch or has_speed
@@ -3353,11 +3356,11 @@ class ShareWindow(QDialog):
             _validate_export_output(path, ffmpeg, cancel_event)
             if self._export_preset is not None:
                 size = path.stat().st_size
-                limit = self._export_preset.target_size_mb * 1024 * 1024
+                limit = self._export_preset.target_size_mb * MB
                 if size > limit:
                     oversized_bytes = size
                     raise RuntimeError(
-                        f'Output is {size / (1024 * 1024):.1f} MB, above the '
+                        f'Output is {size / MB:.1f} MB, above the '
                         f'{self._export_preset.target_size_mb:g} MB target')
 
         def _state_changed(state: ExportState) -> None:
@@ -3377,7 +3380,7 @@ class ShareWindow(QDialog):
 
         from core.export_queue import run_export
         bitrate = export_plan.video_bitrate_kbps if self._export_preset else None
-        for attempt in range(2):
+        for attempt in range(3):
             oversized_bytes = None
             result = run_export(
                 cmd, staged, out, quality=quality, duration=duration_s,
@@ -3385,13 +3388,22 @@ class ShareWindow(QDialog):
                 bitrate=bitrate,
                 status=lambda status: self._plan_sig.emit(status),
                 state_callback=_state_changed)
-            if (attempt or oversized_bytes is None or result.state is not ExportState.FAILED
+            if (attempt == 2 or oversized_bytes is None or result.state is not ExportState.FAILED
                     or self._export_cancel.is_set()):
                 break
-            # Reserve the planned audio budget while scaling the measured total.
-            audio = export_plan.audio_bitrate_kbps
-            ratio = export_plan.target_bytes / oversized_bytes
-            bitrate = max(1, int((bitrate + audio) * ratio) - audio)
+            # OpenH264 can overshoot its target when every source frame must be
+            # retained. Reduce spatial and temporal load as well as bitrate.
+            tracks = 1 if self._audio_tracks else source_info.audio_stream_count
+            fixed_bytes = export_plan.duration_s * (
+                export_plan.audio_bitrate_kbps * tracks + 4 + 3 * tracks) * 125
+            ratio = max(.1, (export_plan.target_bytes - fixed_bytes) /
+                        max(1, oversized_bytes - fixed_bytes))
+            bitrate = max(16, int(bitrate * min(.8, ratio * .92)))
+            factor = min(.8, math.sqrt(ratio))
+            export_plan = replace(export_plan, reencode_video=True,
+                target_width=max(16, int(export_plan.target_width * factor) & ~1),
+                target_height=max(16, int(export_plan.target_height * factor) & ~1),
+                target_fps=min(export_plan.target_fps, 24 if not attempt else 15))
             cmd = preset_command(bitrate, retry=True)
             emit_event('export', 'size_retry', state='PREPARING', kind='share',
                        previous_size_bytes=oversized_bytes, video_bitrate_kbps=bitrate)

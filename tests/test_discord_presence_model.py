@@ -245,6 +245,36 @@ def test_fallback_labels_never_use_window_titles_or_local_icons(mode, executable
     assert 'private' not in str(activity).casefold()
 
 
+@pytest.mark.parametrize(('mode', 'backend', 'output', 'expected_public', 'expected_local'), [
+    ('desktop', 'x11grab', 'DP-2', 'Display DP-2', 'Display DP-2'),
+    ('desktop', 'wlr-screencopy', 'HDMI-A-1', 'Display HDMI-A-1', 'Display HDMI-A-1'),
+    ('desktop', 'ScreenCast portal', '', 'Portal screen', 'Portal screen'),
+    ('window', 'ScreenCast portal', '', 'Portal window', 'Portal window'),
+    ('window', 'x11grab', '', 'vlc', 'Movie title'),
+])
+def test_live_linux_source_uses_selected_backend(qtbot, monkeypatch, tmp_path, mode, backend,
+                                                 output, expected_public, expected_local):
+    import main
+    from core.field_diagnostics import EngineLogCapture
+
+    monkeypatch.setattr(main.sys, 'platform', 'linux')
+    window = _capture_window()
+    request = window._accepted_capture_session.request
+    request.source = SimpleNamespace(source_mode=mode, display_name='Movie title',
+        exe_path='/usr/bin/vlc', live_identity={'hwnd': 42}, monitor_identity='eDP-1')
+    capture = EngineLogCapture(tmp_path/'native.log')
+    capture.x11_output = output
+    capture._append_startup(f"[WlrBackend] Using output: '{output}'\n")
+    capture._append_startup(f'[Backend] Using {backend}\n')
+    window._engine_startup_output = capture
+    window._accepted_source_name = main.MainWindow._accepted_source_name.__get__(window)
+    assert main.MainWindow._current_capture_source_label(window) == expected_local
+    window._prepared_source_is_live = lambda _request: True
+    activity = _activity(window, options={'show_capture_source': True, 'show_activity': False})
+    assert activity['details'] == expected_public
+    assert 'Movie title' not in str(activity) and '/usr/' not in str(activity)
+
+
 def test_custom_status_and_source_can_be_shared_without_capture_settings():
     activity = _activity(_capture_window(), options={
         'show_capture_source': True, 'show_capture': False, 'custom_text': 'Writing a montage',

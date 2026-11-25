@@ -6,6 +6,9 @@ import sys
 # extension-bearing module is imported.  Ordinary imports used by tests stay
 # side-effect free; the result is reported after file logging is ready below.
 if __name__ == '__main__':
+    if sys.platform.startswith('linux') and '--hotkey' in sys.argv[1:]:
+        from core.linux_runtime import run_hotkey_command
+        raise SystemExit(run_hotkey_command(sys.argv[1:]))
     from core.windows_startup import apply_startup_policy
     _STARTUP_POLICY_RESULT = apply_startup_policy()
     if '--card-process' in sys.argv:
@@ -25,6 +28,7 @@ import subprocess
 import time
 import math
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -3298,13 +3302,33 @@ class MainWindow(QMainWindow):
     def _current_capture_source_label(self) -> str:
         request = getattr(getattr(self, '_accepted_capture_session', None), 'request', None)
         if request is not None:
-            return request.source.display_name or request.source.source_mode.title()
+            return MainWindow._accepted_source_name(self, request)
         if border_free_capture_enabled(self):
             return 'Desktop (Border-free capture)'
         if self.settings_manager.get('capture_mode', 'desktop') != 'window':
             return 'Desktop'
         name = str(self.settings_manager.get('target_window_name', '')).strip()
         return name or 'Window / Game'
+
+    def _accepted_source_name(self, request, *, public=False):
+        source = request.source
+        backend, output = getattr(getattr(self, '_engine_startup_output', None),
+                                  'capture_source', ('', ''))
+        if sys.platform.startswith('linux'):
+            if backend == 'ScreenCast portal':
+                return 'Portal window' if source.source_mode == 'window' else 'Portal screen'
+            if source.source_mode == 'desktop' and output and (
+                    not public or re.fullmatch(r'[\w.-]{1,64}', output)):
+                return f'Display {output}'
+            if source.source_mode == 'window' and not source.live_identity:
+                return 'Portal window'
+            if public and source.source_mode == 'window' and source.exe_path:
+                executable = Path(source.exe_path)
+                if executable.is_absolute() and executable.name.isprintable():
+                    return executable.name[:80]
+        if public:
+            return 'Window capture' if source.source_mode == 'window' else 'Desktop capture'
+        return source.display_name or source.source_mode.title()
 
     def _hide_main_window_to_tray(self) -> None:
         """Hide only the main UI and confirm that replay capture continues."""
@@ -3517,7 +3541,7 @@ class MainWindow(QMainWindow):
         self.source_popup.source_authority_changed.connect(
             self._on_manual_capture_source_intent)
         self.source_popup.portal_picker_requested.connect(self._reopen_portal_picker)
-        self.source_btn = TopBarButton('Source')
+        self.source_btn = TopBarButton(self._current_capture_source_label())
         self.source_btn.bindPopup(self.source_popup)
         self.source_btn.clicked.connect(self._toggle_source)
         mc.addWidget(self.source_btn, 2)
@@ -4101,7 +4125,8 @@ class MainWindow(QMainWindow):
         monitor = self.source_popup.monitor_combo.currentText()
         source = self.source_popup.get_summary()
         if request is not None:
-            source = request.source.display_name or request.source.source_mode.title()
+            source = MainWindow._accepted_source_name(self, request)
+            monitor = ''
             capture = self._capture_quality_summary(request)
         else:
             capture = self.cap_settings_popup.get_summary()
@@ -8494,8 +8519,6 @@ class MainWindow(QMainWindow):
         self._active_game_window = window if isinstance(window, GameWindow) else None
         self._auto_capture_hwnd = hwnd
         self._auto_capture_identity = window_identity(capture_window)
-        if hasattr(self, 'source_btn'):
-            self.source_btn.setText(game_name.upper())
         if (focus_pause_supported(sys.platform)
                 and self.settings_manager.get('anticheat_detection_enabled', False)):
             self._focus_monitor.set_target(game_name)
@@ -8590,8 +8613,6 @@ class MainWindow(QMainWindow):
                         and self.bridge is owner_bridge):
                     owner_bridge.resume_recording()
         if self._set_capture_desktop_source(automatic=True):
-            if hasattr(self, 'source_btn'):
-                self.source_btn.setText('DESKTOP')
             print('No detected game active; falling back to desktop capture')
             self._restart_capture_engine()
             self.capture_card.show_prompt('Game closed — switched back to Desktop')
@@ -11907,6 +11928,7 @@ class MainWindow(QMainWindow):
                     return False
                 engine_monitor_arg = x11_target.engine_argument
                 capture_monitor = x11_target.output.name
+                self._engine_startup_output.x11_output = capture_monitor
             if sys.platform == 'win32':
                 # The topology may change between config resolution and process
                 # creation; keep a final format-only guard at the native boundary.
@@ -12028,6 +12050,8 @@ class MainWindow(QMainWindow):
                 engine_environment['FTHR_X11_START_TIME'] = str(identity.get('process_created', 0))
                 engine_environment['FTHR_X11_EXE'] = str(identity.get('exe_path', ''))
             engine_environment['FTHR_AUDIO_UI_PID'] = str(os.getpid())
+            if sys.platform.startswith('linux'):
+                engine_environment['FTHR_SUPERVISOR_PID'] = str(os.getpid())
             engine_environment['FTHR_ALLOW_REPLAY_GAPS'] = (
                 '1' if launch_config.allow_replay_gaps else '0')
             engine_environment['FTHR_ALLOW_LOW_FPS_CLIPS'] = (
@@ -17255,6 +17279,13 @@ class MainWindow(QMainWindow):
     # UI state
 
     def _update_status(self):
+        source_button = getattr(self, 'source_btn', None)
+        if source_button is not None:
+            label = self._current_capture_source_label()
+            text = self._bounded_capture_label(label, 32).replace('&', '&&')
+            if source_button.text() != text:
+                source_button.setText(text)
+                source_button.setToolTip(escape(label))
         MainWindow._release_closed_recording_paths(self)
         if _admission_call(self, '_admission_transition_active'):
             self._pump_admission_transition()
@@ -24514,7 +24545,7 @@ def _prewarm_heavy_modules():
             print(f'[Prewarm] Qt multimedia init failed: {e}')
 
 
-def main():
+def main(exit_signals=None):
     # When the frozen Windows exe is relaunched as the capture-card subprocess,
     # route into the card process instead of the main application.
     if '--card-process' in sys.argv:
@@ -24601,6 +24632,8 @@ def main():
         end_diagnostic_session(clean=True)
         return 1
     activation_server.activation_requested.connect(window.restore_main_window)
+    if exit_signals is not None:
+        exit_signals.attach(window.request_full_exit)
     if sys.platform == 'win32':
         # The uninstaller must reach the normal exit path even on a tray-only
         # launch, where showing the main window has never created an HWND.
@@ -24637,5 +24670,9 @@ def main():
 
 
 if __name__ == '__main__':
+    if sys.platform.startswith('linux'):
+        from core.linux_exit_signals import LinuxExitSignals
+        with LinuxExitSignals() as exit_signals:
+            sys.exit(main(exit_signals))
     sys.exit(main())
 

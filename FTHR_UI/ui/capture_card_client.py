@@ -43,6 +43,8 @@ class CaptureCardClient:
     def _launch(self):
         try:
             env = dict(os.environ)
+            if sys.platform.startswith('linux'):
+                env['FTHR_SUPERVISOR_PID'] = str(os.getpid())
             from core.theme_manager import ThemeManager
             env['FTHR_CARD_APPEARANCE'] = json.dumps(ThemeManager().runtime_appearance_snapshot())
             # Set the child pipe encoding too, so Windows preserves Unicode clip names.

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import socket
 import stat
 import sys
@@ -87,6 +88,51 @@ def runtime_dir(create: bool = True) -> Path:
 def hotkey_socket_path(create_dir: bool = True) -> str:
     """Absolute path of the hotkey socket, inside the private runtime dir."""
     return str(runtime_dir(create=create_dir) / SOCKET_FILENAME)
+
+
+def run_hotkey_command(args: list[str]) -> int:
+    if (len(args) != 2 or args[0] != '--hotkey'
+            or not re.fullmatch(r'[a-z][a-z0-9_]{0,63}', args[1])):
+        print('Usage: FTHRClips.AppImage --hotkey ACTION (for example, save_clip)', file=sys.stderr)
+        return 2
+    action = args[1]
+    for base in _candidate_bases():
+        try:
+            _validate_dir(base)
+            endpoint = base / SOCKET_FILENAME
+            st = endpoint.lstat()
+            if not stat.S_ISSOCK(st.st_mode) or st.st_uid != os.getuid():
+                continue
+        except (OSError, RuntimeDirError):
+            # The server may have selected the private home fallback.
+            continue
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(2.0)
+            try:
+                client.connect(str(endpoint))
+            except (FileNotFoundError, ConnectionRefusedError):
+                # A stale endpoint cannot have received the action.
+                continue
+            except OSError as error:
+                print(f'Cannot connect to FTHR Clips: {error}', file=sys.stderr)
+                return 1
+            try:
+                client.sendall(f'@{action}\n'.encode('ascii'))
+                with client.makefile('rb') as reply:
+                    response = reply.readline(64)
+            except OSError as error:
+                print(f'FTHR Clips did not confirm the request: {error}', file=sys.stderr)
+                return 1
+        if response == b'OK\n':
+            print(f'Requested {action}.')
+            return 0
+        if response == b'UNKNOWN\n':
+            print(f'Unknown or unconfigured hotkey: {action}', file=sys.stderr)
+            return 2
+        print('No acknowledgement. Restart the running app with this AppImage.', file=sys.stderr)
+        return 1
+    print('No running FTHR Clips hotkey service in this user session.', file=sys.stderr)
+    return 1
 
 
 def _is_live_socket(path: str) -> bool:

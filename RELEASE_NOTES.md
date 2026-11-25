@@ -1,5 +1,12 @@
 # FTHR Clips 2.1.4
 
+## 25 November 2026 — Linux tester update
+
+- Run `FTHRClips.AppImage --hotkey save_clip` to request a replay from the running app. Ctrl+C in the launch terminal now requests a full shutdown.
+- Select optional plugins directly as `.fthrplugin` or `.zip` files.
+- The source button names the selected capture, and Discord Rich Presence 1.5.6 uses the public source label. An anonymous portal selection appears as **Portal screen** or **Portal window**.
+- Size-limited sharing budgets for all audio streams and container overhead. A 1 MB limit means 1,000,000 bytes.
+
 ## 24 November 2026 — Linux candidate
 
 - Play and seek through clips in the editor. Capture microphone and desktop audio in manual recordings and replays, with combined, separate device and per-program tracks.

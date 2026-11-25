@@ -29,6 +29,7 @@ from core.transactional_output import (
 
 
 MIB = 1024 * 1024
+MB = 1_000_000
 DEFAULT_SAFETY_MARGIN = 0.94
 MIN_TARGET_DIMENSION = 16
 MAX_TARGET_DIMENSION = 8192
@@ -47,6 +48,7 @@ class MediaInfo:
     audio_codec: str = ''
     audio_bitrate_kbps: int = 0
     video_bitrate_kbps: int = 0
+    audio_stream_count: int = 1
 
     @property
     def aspect_ratio(self) -> float:
@@ -274,16 +276,17 @@ def probe_media(path: str | Path, ffprobe: str | None = None) -> MediaInfo:
         audio_codec=str((audio or {}).get('codec_name') or ''),
         audio_bitrate_kbps=audio_kbps,
         video_bitrate_kbps=video_kbps,
+        audio_stream_count=sum(s.get('codec_type') == 'audio' for s in streams),
     )
 
 
 def plan_export(source: MediaInfo, preset: ExportPreset,
-                duration_s: float | None = None) -> ExportPlan:
+                duration_s: float | None = None, *, audio_outputs: int | None = None) -> ExportPlan:
     """Plan FPS, bitrate, and only-when-needed resolution changes."""
 
     preset = preset.validated()
     duration = max(0.1, float(duration_s or source.duration_s))
-    target_bytes = int(preset.target_size_mb * MIB * preset.safety_margin)
+    target_bytes = int(preset.target_size_mb * MB * preset.safety_margin)
     requested_fps = preset.target_fps or source.fps
     target_fps = min(source.fps, requested_fps)
 
@@ -292,15 +295,18 @@ def plan_export(source: MediaInfo, preset: ExportPreset,
     target_width, target_height = _fit_inside(
         source.width, source.height, requested_width, requested_height)
 
-    audio_kbps = preset.audio_bitrate_kbps if source.has_audio else 0
-    overhead_kbps = 12
-    budget_kbps = max(64, int(target_bytes * 8 / duration / 1000))
-    video_kbps = max(120, budget_kbps - audio_kbps - overhead_kbps)
+    tracks = int(source.has_audio) if audio_outputs is None else audio_outputs
+    budget_kbps = int(target_bytes * 8 / duration / 1000)
+    # AAC bitrate is per mapped stream. Reserve MP4 sample tables and avoid
+    # spending the entire budget on audio for long clips with small caps.
+    overhead_kbps = 4 + 3 * tracks
+    audio_kbps = min(preset.audio_bitrate_kbps, max(16, budget_kbps // (4 * tracks))) if tracks else 0
+    video_kbps = budget_kbps - audio_kbps * tracks - overhead_kbps
 
     # Resolution is the last lever.  FPS is reduced first, then bitrate is
     # compared with a conservative motion-video bits-per-pixel floor.
     if preset.target_width is None and source.size_bytes > target_bytes:
-        ladder = (2160, 1440, 1080, 900, 720, 540, 480, 360)
+        ladder = (2160, 1440, 1080, 900, 720, 540, 480, 360, 240, 180, 144)
         current_w, current_h = source.width, source.height
         for height in ladder:
             if height >= current_h:
@@ -319,6 +325,10 @@ def plan_export(source: MediaInfo, preset: ExportPreset,
     size_change = source.size_bytes > target_bytes
     scale_change = (target_width, target_height) != (source.width, source.height)
     reencode_video = bool(codec_change or fps_change or size_change or scale_change)
+    if reencode_video and video_kbps < 16:
+        raise ValueError('This duration and audio track count cannot fit the size limit. '
+                         'Trim the clip or choose a larger preset.')
+    video_kbps = max(16, video_kbps)
     # Avoid an encode when every actual constraint is already satisfied.
     if (source.size_bytes <= target_bytes and not fps_change and not scale_change
             and preset.video_codec in {'source', source.video_codec.lower(), 'h264'}
@@ -337,7 +347,7 @@ def plan_export(source: MediaInfo, preset: ExportPreset,
             f'{source.width}×{source.height}→{target_width}×{target_height}')
     if size_change:
         changes.append(
-            f'{source.size_bytes / MIB:.1f} MB→≤{target_bytes / MIB:.1f} MB')
+            f'{source.size_bytes / MB:.1f} MB→≤{target_bytes / MB:.1f} MB')
     if reencode_video and not size_change:
         changes.append('H.264 video')
     if reencode_audio:
@@ -388,6 +398,8 @@ def compress_media(source_path: str | Path, output_path: str | Path,
         try:
             import shutil
             shutil.copy2(source.path, staged)
+            if staged.stat().st_size > int(preset.target_size_mb * MB):
+                raise RuntimeError('The source changed during compression and exceeds the size limit.')
             commit_staged_output(staged, output)
         except Exception:
             discard_staged_output(staged)
@@ -457,9 +469,9 @@ def compress_media(source_path: str | Path, output_path: str | Path,
             raise RuntimeError(detail or f'FFmpeg exited with code {code}')
         if not Path(staged).is_file() or Path(staged).stat().st_size <= 0:
             raise RuntimeError('Compression produced no usable output')
-        if Path(staged).stat().st_size > int(preset.target_size_mb * MIB):
+        if Path(staged).stat().st_size > int(preset.target_size_mb * MB):
             raise RuntimeError(
-                f'Compressed file is {Path(staged).stat().st_size / MIB:.1f} MB, '
+                f'Compressed file is {Path(staged).stat().st_size / MB:.1f} MB, '
                 f'above the {preset.target_size_mb:g} MB limit')
         # Probe the staged result before publishing it; a truncated MP4 can be
         # non-empty but still invalid and must never reach the uploader.

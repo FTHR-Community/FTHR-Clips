@@ -1868,7 +1868,15 @@ class HotkeyManager(QObject):
                 with connection:
                     try:
                         connection.settimeout(0.5)
-                        data = connection.recv(256).decode().strip()
+                        wants_reply = connection.recv(1, socket.MSG_PEEK) == b'@'
+                        if wants_reply:
+                            with connection.makefile('rb') as request:
+                                line = request.readline(128)
+                            if not line.endswith(b'\n'):
+                                continue
+                            data = line[1:-1].decode('ascii')
+                        else:
+                            data = connection.recv(256).decode().strip()
                         print(f'[Hotkey] Received: {data!r}')
                         signal = dispatch.get(data)
                         if data == 'save_clip' or (
@@ -1878,6 +1886,11 @@ class HotkeyManager(QObject):
                             signal.emit()
                         else:
                             print(f'[Hotkey] Unknown command: {data!r}')
+                            if wants_reply:
+                                connection.sendall(b'UNKNOWN\n')
+                            continue
+                        if wants_reply:
+                            connection.sendall(b'OK\n')
                     except Exception as error:
                         print(f'[Hotkey] Socket recv error: {error}')
             server.close()

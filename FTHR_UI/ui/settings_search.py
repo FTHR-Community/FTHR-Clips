@@ -74,7 +74,8 @@ DESTINATIONS = tuple(SettingDestination(*row) for row in (
     ('Encoder performance preset', 5, 'performance_encoder_section', 'nvidia nvenc speed quality'),
     ('Keyboard shortcuts', 6, 'shortcut_settings', 'bindings hotkeys navigation keys'),
     ('Only allowed games', 8, 'capture_admission_widget', 'allowlist whitelist privacy executable approved capture'),
-    ('Install a plugin', 9, 'plugin_settings_widget.choose_button', 'plugins add package zip theme export presets'),
+    ('Install a plugin', 9, 'plugin_settings_widget.choose_button',
+     'plugins add package .fthrplugin .zip theme export presets'),
     ('Installed plugins', 9, 'plugin_settings_widget.installed_heading', 'manage enable disable apply remove uninstall'),
 ))
 

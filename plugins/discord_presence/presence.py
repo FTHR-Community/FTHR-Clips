@@ -139,7 +139,14 @@ def _capture_source(window, request):
                 return None, None
         except (OSError, RuntimeError, TypeError, ValueError):
             return None, None
-    return public_capture_source(source)
+    accepted_name = getattr(window, '_accepted_source_name', None)
+    name = accepted_name(request, public=True) if source is not None and callable(accepted_name) else None
+    if name in ('Portal screen', 'Portal window'):
+        return name, None
+    label, artwork = public_capture_source(source)
+    if name and label in ('Desktop capture', 'Window capture'):
+        label = name
+    return label, artwork
 
 
 def _integer(value, low, high):

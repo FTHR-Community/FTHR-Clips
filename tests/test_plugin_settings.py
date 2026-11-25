@@ -1,8 +1,6 @@
 """Exercise plugin controls with temporary packages and real persistence."""
 import io
 import json
-from pathlib import Path
-import shutil
 import zipfile
 
 import pytest
@@ -90,13 +88,18 @@ def test_description_is_visible_before_install_and_on_installed_row(qtbot, tmp_p
                for label in widget.findChildren(QLabel))
 
 
-def test_install_update_disable_and_remove_export_pack(qtbot, monkeypatch, tmp_path):
+@pytest.mark.parametrize('suffix', ['.fthrplugin', '.zip'])
+def test_install_update_disable_and_remove_export_pack(qtbot, monkeypatch, tmp_path, suffix):
     from ui import plugin_settings
 
     manager = PluginManager(tmp_path / 'installed')
-    selected = _package(tmp_path / 'pack.zip')
-    monkeypatch.setattr(plugin_settings.QFileDialog, 'getOpenFileName',
-                        lambda *_: (str(selected), ''))
+    selected = _package(tmp_path / f'pack{suffix}')
+
+    def choose_file(_parent, _caption, _directory, name_filter):
+        assert name_filter == 'Plugin packages (*.fthrplugin *.zip)'
+        return str(selected), name_filter
+
+    monkeypatch.setattr(plugin_settings.QFileDialog, 'getOpenFileName', choose_file)
     widget = PluginSettingsWidget(manager=manager)
     qtbot.addWidget(widget)
     widget.show()
@@ -118,7 +121,7 @@ def test_install_update_disable_and_remove_export_pack(qtbot, monkeypatch, tmp_p
     assert not manager.list_plugins()[0]['enabled']
     assert manager.export_presets() == ()
 
-    selected = _package(tmp_path / 'updated.zip', version='1.1.0')
+    selected = _package(tmp_path / f'updated{suffix}', version='1.1.0')
     widget.choose_button.click()
     assert widget.install_button.text() == 'Update plugin'
     assert 'Installed version: 1.0.0' in widget._preview_details.text()
@@ -173,12 +176,17 @@ def _drag_events(urls):
     return mime, QDragEnterEvent(QPoint(12, 12), *args), QDropEvent(QPointF(12, 12), *args)
 
 
-def test_drop_test_zip_previews_before_installing(qtbot, monkeypatch, tmp_path):
+@pytest.mark.parametrize('suffix', ['.fthrplugin', '.FTHRPLUGIN', '.ZIP'])
+def test_drop_plugin_previews_before_installing(qtbot, monkeypatch, tmp_path, suffix):
     from ui import plugin_settings
 
-    sample = Path(__file__).resolve().parents[1] / 'examples' / 'plugins' / 'fthr-test-plugin.zip'
-    path = tmp_path / 'test.ZIP'
-    shutil.copyfile(sample, path)
+    path = tmp_path / f'test{suffix}'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('manifest.json', json.dumps({
+            'id': 'com.fthr.test', 'api_version': 1, 'type': 'test',
+            'name': 'FTHR Test Plugin', 'author': 'FTHR', 'version': '1.0.0',
+            'description': 'This plugin does not change your settings.', 'contributes': {},
+        }))
     manager = PluginManager(tmp_path / 'installed')
     widget = PluginSettingsWidget(manager=manager)
     qtbot.addWidget(widget)

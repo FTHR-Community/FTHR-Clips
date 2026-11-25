@@ -51,11 +51,25 @@ Choose **Each program as its own track** to separate supported local PulseAudio 
 
 ## Shortcuts and desktop integration
 
+With FTHR already running, request a replay from a second terminal:
+
+```bash
+"$HOME/Applications/FTHRClips.AppImage" --hotkey save_clip
+```
+
+`Requested save_clip.` means the running app received the action. The app reports when the clip is saved or why it could not save it. The same command accepts `save_screenshot`, `start_recording` and `stop_recording`.
+
+In the terminal where you launched the app, **Ctrl+C** requests a full exit and lets the recorder finalize active work. **Ctrl+Z** suspends the foreground job, including the interface. Type `fg` in the same shell to resume it. Use **Ctrl+C** after resuming if you want to quit.
+
 The default replay shortcut is **F9**, and the screenshot shortcut is **F12**. Open the **Hotkeys** menu to check or change them. On a desktop with a GlobalShortcuts portal, approve the shortcut registration in the desktop dialog. Hyprland supports generated bindings; reload the compositor configuration after changing them. Other desktops can bind the exact command displayed in the Hotkeys menu to a system shortcut. These actions run under your regular user account.
 
 For controller shortcuts, connect the controller, select the controller binding and press the desired button combination. Under app settings, **Start at login** creates a per-user autostart entry. **Keep running when closed** keeps replay capture active on desktops with a tray. Use the power button or tray menu to quit completely.
 
 ## Optional overlays and uploads
+
+The toolbar names the capture source. A desktop portal can withhold the application or monitor name. In that case FTHR uses **Portal screen** or **Portal window**. Install the included Discord Rich Presence 1.5.6 package in **Settings → Plugins** to use the updated labels in Discord.
+
+Size-limited sharing uses decimal megabytes. A 1 MB preset allows up to 1,000,000 bytes for the entire file, including audio. The exporter can reduce resolution or frame rate to stay within the budget.
 
 The keyboard overlay accepts a browser source URL. Enter the visualizer’s HTTPS URL or its supported local HTTP address, apply it, and check the preview. The embedded browser uses the desktop’s Chromium sandbox. A native X11 session also supports selecting a visualizer window.
 

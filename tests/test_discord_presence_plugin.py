@@ -47,7 +47,7 @@ def test_package_install(tmp_path):
     manager = PluginManager(tmp_path / 'installed')
     manifest = manager.inspect_archive(archive)
     assert manifest['id'] == 'fthr.discord-presence'
-    assert manifest['version'] == '1.5.5'
+    assert manifest['version'] == '1.5.6'
     manager.install(archive)
     assert manager.list_plugins()[0]['enabled']
     assert len(manager.feature_packages()) == 1

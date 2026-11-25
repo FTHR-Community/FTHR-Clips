@@ -53,6 +53,10 @@ class _StdinReader(QThread):
 
 
 def main():
+    if (sys.platform.startswith('linux')
+            and os.environ.get('FTHR_SUPERVISOR_PID') == str(os.getppid())):
+        import signal
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
     configure_qt_style()
     app = QApplication(sys.argv)
     from core.theme_manager import ThemeManager

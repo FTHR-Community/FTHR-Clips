@@ -1,7 +1,7 @@
 {
   "id": "fthr.discord-presence",
   "name": "Discord Rich Presence",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "api_version": 1,
   "author": "FTHR",
   "description": "Customize your FTHRClips Discord presence with activity, capture settings, custom text, logo, timer and a download button. Opt in to share the current capture source and recognized game artwork. Requires the Windows or Linux Discord desktop app and activity sharing. Pauses in Ultra Performance Mode.",

@@ -564,6 +564,9 @@ class EngineLogCapture:
         self._startup_bytes = startup_bytes
         self._startup = deque()
         self._startup_size = 0
+        self.x11_output = ''
+        self.capture_source = ('', '')
+        self._wayland_output = ''
         self._stream: TextIO | None = None
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -580,6 +583,15 @@ class EngineLogCapture:
     def _append_startup(self, line: str) -> None:
         encoded_size = len(line.encode('utf-8', errors='replace'))
         with self._lock:
+            if line.startswith(('[WlrBackend] Using output: ', '[ExtBackend] Using output: ')):
+                name = line.partition(': ')[2].strip().strip("'")
+                self._wayland_output = name if re.fullmatch(r'[\w.-]{1,64}', name) else ''
+            elif line.startswith('[Backend] Using '):
+                backend = line.removeprefix('[Backend] Using ').strip()
+                output = (self._wayland_output if backend in ('wlr-screencopy', 'ext-image-copy-capture')
+                          else self.x11_output if backend == 'x11grab' else '')
+                self.capture_source = (backend, output)
+                self._wayland_output = ''
             self._startup.append(line)
             self._startup_size += encoded_size
             while self._startup and self._startup_size > self._startup_bytes:

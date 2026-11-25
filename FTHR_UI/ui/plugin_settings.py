@@ -20,6 +20,8 @@ from ui.style import (
 _TYPE_LABELS = {'theme': 'Theme', 'export-presets': 'Export presets', 'test': 'Test plugin',
                 'feature': 'Feature plugin'}
 _THEME_NOTE = 'Applying a theme saves it to Customize. Disabling or removing its plugin leaves that theme in place.'
+_PLUGIN_PACKAGE_SUFFIXES = ('.fthrplugin', '.zip')
+_PLUGIN_PACKAGE_FILTER = 'Plugin packages (' + ' '.join(f'*{suffix}' for suffix in _PLUGIN_PACKAGE_SUFFIXES) + ')'
 
 
 def _label(text='', *, heading=False, muted=False):
@@ -98,23 +100,23 @@ class RemovePluginDialog(FthrDialog):
         self.cancel_button.setFocus()
 
 
-class _PluginZipDropArea(QFrame):
+class _PluginPackageDropArea(QFrame):
     archive_dropped = Signal(str)
 
     def __init__(self):
         super().__init__()
-        self.setObjectName('pluginZipDropArea')
-        self.setAccessibleName('Plugin ZIP drop area')
+        self.setObjectName('pluginPackageDropArea')
+        self.setAccessibleName('Plugin package drop area')
         self.setAcceptDrops(True)
         self.setMinimumHeight(184)
         self.setProperty('dragActive', False)
         set_theme_style(self, lambda: f"""
-            QFrame#pluginZipDropArea {{
+            QFrame#pluginPackageDropArea {{
                 background: {Colors.SURFACE_1};
                 border: 1px dashed {Colors.BORDER_HI};
                 border-radius: {Sizes.RADIUS_CARD}px;
             }}
-            QFrame#pluginZipDropArea[dragActive="true"] {{
+            QFrame#pluginPackageDropArea[dragActive="true"] {{
                 background: {Colors.ACCENT_SOFT};
                 border-color: {Colors.ACCENT};
             }}
@@ -139,7 +141,7 @@ class _PluginZipDropArea(QFrame):
         if not filename or filename.startswith(('//', '\\\\')):
             return None
         archive = Path(filename)
-        if not archive.is_absolute() or archive.suffix.casefold() != '.zip':
+        if not archive.is_absolute() or archive.suffix.casefold() not in _PLUGIN_PACKAGE_SUFFIXES:
             return None
         try:
             return filename if archive.is_file() else None
@@ -202,19 +204,19 @@ class PluginSettingsWidget(QScrollArea):
         layout.setSpacing(Sizes.SPACE_3)
 
         layout.addWidget(_label('Install a plugin', heading=True))
-        self.drop_area = _PluginZipDropArea()
+        self.drop_area = _PluginPackageDropArea()
         self.drop_area.archive_dropped.connect(self._review_archive)
         drop_layout = QVBoxLayout(self.drop_area)
         drop_layout.setContentsMargins(Sizes.SPACE_7, Sizes.SPACE_6, Sizes.SPACE_7, Sizes.SPACE_6)
         drop_layout.setSpacing(Sizes.SPACE_3)
         drop_layout.addStretch()
-        title = _label('Drop a plugin ZIP here', heading=True)
+        title = _label('Drop a plugin package here', heading=True)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         drop_layout.addWidget(title)
-        hint = _label('Review the package before installing.', muted=True)
+        hint = _label('Choose a .fthrplugin or .zip file to review before installing.', muted=True)
         hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         drop_layout.addWidget(hint)
-        self.choose_button = _button('Choose ZIP…', self._choose_archive, primary=True)
+        self.choose_button = _button('Choose Plugin…', self._choose_archive, primary=True)
         drop_layout.addWidget(self.choose_button, alignment=Qt.AlignmentFlag.AlignHCenter)
         drop_layout.addStretch()
         layout.addWidget(self.drop_area)
@@ -272,7 +274,7 @@ class PluginSettingsWidget(QScrollArea):
         self.choose_button.setFocus()
 
     def _choose_archive(self):
-        archive, _ = QFileDialog.getOpenFileName(self, 'Choose a plugin', '', 'ZIP packages (*.zip)')
+        archive, _ = QFileDialog.getOpenFileName(self, 'Choose a plugin', '', _PLUGIN_PACKAGE_FILTER)
         if archive:
             self._review_archive(archive)
 

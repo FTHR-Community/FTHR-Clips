@@ -36,7 +36,7 @@ from core.clip_readiness import (
     get_clip_readiness_registry,
 )
 from core.export_profiles import (
-    MIB,
+    MB,
     compress_media,
     provider_compression_preset,
     provider_limit_mb,
@@ -759,7 +759,7 @@ class UploadManager(QObject):
         provider = str(self.get('upload_provider', 'catbox') or 'catbox').lower()
         limit_mb = provider_limit_mb(provider)
         try:
-            oversized = bool(limit_mb and os.path.getsize(path) > limit_mb * MIB)
+            oversized = bool(limit_mb and os.path.getsize(path) > limit_mb * MB)
         except OSError:
             oversized = False
         return oversized, provider, limit_mb
@@ -888,7 +888,7 @@ class UploadManager(QObject):
         except OSError as exc:
             return False, f'Compressed file could not be verified: {exc}'
         hard_limit = provider_limit_mb(provider)
-        if hard_limit and actual_size > hard_limit * MIB:
+        if hard_limit and actual_size > hard_limit * MB:
             try:
                 compressed.unlink(missing_ok=True)
             except OSError:
@@ -901,7 +901,7 @@ class UploadManager(QObject):
             self._alias_compressed_upload_history(
                 original_path, str(compressed), actual_size)
             return True, (
-                f'Uploaded compressed copy ({actual_size / MIB:.1f} MB); '
+                f'Uploaded compressed copy ({actual_size / MB:.1f} MB); '
                 f'original preserved. {plan.summary} {message}')
         return False, message
 

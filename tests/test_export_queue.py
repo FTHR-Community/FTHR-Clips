@@ -787,9 +787,39 @@ def test_share_uses_selected_quality_and_preserves_frame_edits(
 
 
 
+def test_one_decimal_mb_share_keeps_full_duration_and_both_audio_streams(qtbot, monkeypatch, tmp_path):
+    from ui import clip_viewer
+    from core.export_profiles import DISCORD_PRESET, probe_media
+    from dataclasses import replace
+
+    ffmpeg = get_ffmpeg_exe()
+    source = tmp_path / 'gameplay.mkv'
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
+                    'testsrc2=size=640x360:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440',
+                    '-f', 'lavfi', '-i', 'sine=frequency=997', '-t', '30', '-map', '0:v',
+                    '-map', '1:a', '-map', '2:a', '-c:v', 'libopenh264', '-b:v', '2400k',
+                    '-c:a', 'aac', '-b:a', '96k', str(source)], check=True)
+    monkeypatch.setattr(clip_viewer.ShareWindow, '_make_thumbnail', lambda self: None)
+    monkeypatch.setattr(queue, 'choose_video_args', lambda ff, mode, bitrate, **_:
+                        encoding.software_args(mode, ff, bitrate))
+    preset = replace(DISCORD_PRESET, preset_id='small', name='1 MB', target_size_mb=1)
+    dialog = clip_viewer.ShareWindow(str(source), 0, 30, None,
+        {'clips_directory': str(tmp_path), 'export_quality': 'quality'}, export_preset=preset)
+    qtbot.addWidget(dialog)
+    results = []
+    dialog._export_sig.connect(lambda ok, detail: results.append((ok, detail)))
+    dialog._export_worker_impl()
+    ok, detail = results.pop()
+    assert ok, detail
+    output = probe_media(detail)
+    assert output.size_bytes <= 1_000_000
+    assert output.duration_s == pytest.approx(30, abs=.15)
+    assert output.audio_stream_count == 2
+
+
 @pytest.mark.parametrize('quality', ['fast', 'quality'])
-@pytest.mark.parametrize('oversized_attempts', [1, 2])
-def test_discord_share_retries_measured_oversize_once(
+@pytest.mark.parametrize('oversized_attempts', [1, 2, 3])
+def test_discord_share_retries_measured_oversize(
         qtbot, monkeypatch, tmp_path, oversized_attempts, quality):
     from ui import clip_viewer
     ffmpeg = get_ffmpeg_exe()
@@ -801,7 +831,7 @@ def test_discord_share_retries_measured_oversize_once(
     settings = {'clips_directory': str(tmp_path), 'export_quality': quality}
     dialog = clip_viewer.ShareWindow(str(source), 0, 2, None, settings, discord_mode=True)
     qtbot.addWidget(dialog)
-    limit = int(dialog._export_preset.target_size_mb * 1024**2)
+    limit = int(dialog._export_preset.target_size_mb * 1_000_000)
     rates = []
 
     def encoder(ffmpeg, mode, bitrate, **kwargs):
@@ -824,9 +854,10 @@ def test_discord_share_retries_measured_oversize_once(
     results = []
     dialog._export_sig.connect(lambda ok, detail: results.append((ok, detail)))
     dialog._export_worker_impl()
-    assert len(rates) == 2 and 0 < rates[1] < rates[0], results
+    assert len(rates) == min(3, oversized_attempts + 1), results
+    assert all(0 < low < high for high, low in zip(rates, rates[1:], strict=False))
     ok, detail = results.pop()
-    if oversized_attempts == 1:
+    if oversized_attempts < 3:
         assert ok and Path(detail).stat().st_size <= limit
     else:
         assert not ok and 'above the' in detail and 'target' in detail

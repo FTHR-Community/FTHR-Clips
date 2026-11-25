@@ -62,7 +62,10 @@ int main(int argc, char* argv[]) {
         return ok ? 0 : 1;
     }
     const pid_t launcher = getppid();
-    signal(SIGINT, on_signal);
+    const char* supervisor = std::getenv("FTHR_SUPERVISOR_PID");
+    // The GUI finalizes active recordings before requesting engine shutdown.
+    const bool supervised = supervisor && std::to_string(launcher) == supervisor;
+    signal(SIGINT, supervised ? SIG_IGN : on_signal);
     signal(SIGTERM, on_signal);
     if (prctl(PR_SET_PDEATHSIG, SIGTERM) == 0 && getppid() != launcher) return 0;
 

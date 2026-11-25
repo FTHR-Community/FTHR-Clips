@@ -24,6 +24,7 @@ def test_search_matches_words_aliases_and_category():
     assert search_settings('whitelist')[0].category == 8
     assert CATEGORY_NAMES[8] == 'Clip / Allowed games'
     assert search_settings('install plugin')[0].category == 9
+    assert search_settings('.fthrplugin')[0].target == 'plugin_settings_widget.choose_button'
     assert not search_settings('   ')
     assert not search_settings('no-such-setting-xyz')
     assert not search_settings('reduce animations')
