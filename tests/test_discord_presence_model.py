@@ -256,8 +256,10 @@ def test_live_linux_source_uses_selected_backend(qtbot, monkeypatch, tmp_path, m
                                                  output, expected_public, expected_local):
     import main
     from core.field_diagnostics import EngineLogCapture
+    from pathlib import PurePosixPath
 
     monkeypatch.setattr(main.sys, 'platform', 'linux')
+    monkeypatch.setattr(main, 'Path', PurePosixPath)
     window = _capture_window()
     request = window._accepted_capture_session.request
     request.source = SimpleNamespace(source_mode=mode, display_name='Movie title',

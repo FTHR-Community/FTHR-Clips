@@ -6548,8 +6548,17 @@ class MainWindow(QMainWindow):
                 and getattr(save_state, 'current', None)
                 is not latch.get('save_operation')):
             return False
+        manual_state = getattr(self, '_manual_record_state', None)
+        terminal_manual = (latch.get('terminal_classified')
+                           and latch.get('manual_terminal_handled'))
+        # The retained recording can finish while camera cleanup is pending.
+        # An idle slot must be empty; a finalizing slot must still own the same file.
+        manual_released = terminal_manual and manual_state == 'idle'
+        if (manual_state != latch.get('manual_state', 'idle')
+                and not manual_released
+                and not (terminal_manual and manual_state == 'finalizing')):
+            return False
         for name, expected in (
-                ('_manual_record_state', latch.get('manual_state', 'idle')),
                 ('_manual_record_path', latch.get('manual_path')),
                 ('_manual_record_request', latch.get('manual_request')),
                 ('_manual_record_session', latch.get('manual_session')),
@@ -6559,7 +6568,7 @@ class MainWindow(QMainWindow):
                     'pending_manual_request')),
                 ('_pending_manual_record_session', latch.get(
                     'pending_manual_session'))):
-            if getattr(self, name, None) is not expected:
+            if getattr(self, name, None) is not (None if manual_released else expected):
                 return False
         if getattr(self, '_engine_gen', None) != latch.get('engine_generation'):
             return False
@@ -7577,6 +7586,7 @@ class MainWindow(QMainWindow):
                     and getattr(self, '_manual_record_finalize_thread', None)
                     is latch.get('pending_manual_future'))
             if pending_owner_matches:
+                latch['manual_terminal_handled'] = True
                 self._manual_record_state = 'idle'
                 self._engine_profile = 'clips'
                 MainWindow._clear_pending_manual_preparation(self)
@@ -7584,8 +7594,10 @@ class MainWindow(QMainWindow):
                     MainWindow._sync_active_recording_library_paths(self)
                     MainWindow._reset_manual_record_button(self)
             return
-        if (manual_state == 'finalizing'
-                or getattr(self, '_manual_record_state', 'idle') == 'finalizing'):
+        if manual_state == 'finalizing':
+            latch['manual_terminal_handled'] = True
+            return
+        if getattr(self, '_manual_record_state', 'idle') == 'finalizing':
             return
         manual_current = (
             isinstance(manual_session, CaptureSessionSnapshot)
@@ -7630,11 +7642,13 @@ class MainWindow(QMainWindow):
                      and (not manual_response or stopped))
                     or stopped):
                 if not getattr(self, '_shutdown_forced', False):
+                    latch['manual_terminal_handled'] = True
                     self._finalize_manual_recording_file(
                         publish_ui=not getattr(self, '_shutdown_requested', False))
             elif getattr(self, '_shutdown_forced', False):
                 return
             else:
+                latch['manual_terminal_handled'] = True
                 self._fail_manual_recording(
                     'Capture stopped before the recording was closed; fragments were kept.',
                     keep_recording=True, _defer_restore=True,

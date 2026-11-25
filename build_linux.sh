@@ -291,11 +291,14 @@ for _qt_runtime in \
     fi
 done
 _smoke_dir="$(mktemp -d)"
-mkdir -m 700 "$_smoke_dir/home" "$_smoke_dir/runtime"
+mkdir -m 700 "$_smoke_dir/home" "$_smoke_dir/home/.fthr" "$_smoke_dir/runtime"
+cat >"$_smoke_dir/home/.fthr/settings.json" <<'SMOKE_SETTINGS'
+{"capture_admission_policy":{"version":1,"revision":0,"enabled":true,"executable_paths":[]},"game_detection_enabled":false,"audio_capture_enabled":false}
+SMOKE_SETTINGS
 _smoke_status=0
-# The healthy Qt event loop stays open until timeout. Frozen startup redirects
-# application messages to its private log as soon as the logging hooks load.
-timeout --kill-after=3 12 env -u WAYLAND_DISPLAY -u DISPLAY -u QT_MEDIA_BACKEND \
+# Offscreen startup checks packaging and shutdown without a capture display.
+# Signal only the GUI so it can stop its helpers in the normal shutdown path.
+timeout --foreground --kill-after=10 12 env -u WAYLAND_DISPLAY -u DISPLAY -u QT_MEDIA_BACKEND \
     HOME="$_smoke_dir/home" XDG_CONFIG_HOME="$_smoke_dir/config" \
     XDG_CACHE_HOME="$_smoke_dir/cache" XDG_DATA_HOME="$_smoke_dir/data" \
     XDG_RUNTIME_DIR="$_smoke_dir/runtime" QT_QPA_PLATFORM=offscreen \
@@ -303,6 +306,7 @@ timeout --kill-after=3 12 env -u WAYLAND_DISPLAY -u DISPLAY -u QT_MEDIA_BACKEND 
     || _smoke_status=$?
 _smoke_log="$_smoke_dir/home/.fthr/logs/fthr.log"
 if [ "$_smoke_status" -ne 124 ] || ! grep -qs '^Engine found:' "$_smoke_log" \
+    || ! grep -qs '^\[Lifecycle\] ShutdownComplete' "$_smoke_log" \
     || grep -qE '^\[Prewarm\] (cv2|ffmpeg) unavailable:|No QtMultimedia backends found' "$_smoke_log"; then
     cat "$_smoke_dir/launch.log" >&2
     if [ -f "$_smoke_log" ]; then tail -40 "$_smoke_log" >&2; fi

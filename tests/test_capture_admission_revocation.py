@@ -1367,6 +1367,48 @@ def test_manual_clean_stopped_requires_exact_owner_and_finalizes_once():
     assert len(finalized) == 1
 
 
+@pytest.mark.parametrize('after', ['idle', 'finalizing', 'replacement'])
+def test_shutdown_accepts_only_the_retained_recording_after_finalize(after):
+    process = _Process()
+    bridge = _Bridge(process, snapshot=SimpleNamespace(
+        capture_generation=42, save_response=None, manual_response=None))
+    host = _host(process, bridge)
+    session = _session_snapshot()
+    host._accepted_capture_session = session
+    host._manual_record_state = 'recording'
+    host._manual_record_path = object()
+    host._manual_record_request = session.request
+    host._manual_record_session = session
+    host._manual_record_process_generation = 8
+    host._manual_record_native_generation = 42
+    host._shutdown_requested = True
+
+    def finalize(*, publish_ui):
+        assert not publish_ui
+        if after == 'finalizing':
+            host._manual_record_state = 'finalizing'
+            return
+        host._manual_record_state = 'idle'
+        host._manual_record_path = None
+        host._manual_record_session = None
+        host._manual_record_request = None
+        if after == 'replacement':
+            host._pending_manual_record_path = object()
+
+    host._finalize_manual_recording_file = finalize
+    host._begin_admission_transition(reason='application exit')
+    process.code = 0
+    host._pump_admission_transition()
+
+    if after == 'replacement':
+        assert host._pending_manual_record_path is not None
+        assert host._admission_transition_latch is not None
+        assert host._retained_admission_teardown_receipt is None
+    else:
+        assert host._admission_transition_latch is None
+        assert host._retained_admission_teardown_receipt['terminal_released']
+
+
 def test_manual_stopped_matching_response_accepts_proven_nonzero_exit():
     import main
 
