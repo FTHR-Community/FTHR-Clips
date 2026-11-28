@@ -81,7 +81,8 @@ bool ContinuousRecordingWriter::Start(
     admitted_marker_ids_.clear();
     queued_marker_count_ = 0;
 
-    const std::string output_utf8 = output_path.u8string();
+    const auto utf8 = output_path.u8string();
+    const std::string output_utf8(utf8.begin(), utf8.end());
     if (avformat_alloc_output_context2(
             &format_context_, nullptr, "mp4", output_utf8.c_str()) < 0
         || !format_context_) {
@@ -198,12 +199,12 @@ bool ContinuousRecordingWriter::Start(
     }
     const int header_error = avformat_write_header(format_context_, &options);
     av_dict_free(&options);
-    if (header_error < 0) {
+    avio_flush(format_context_->pb);
+    if (header_error < 0 || format_context_->pb->error < 0) {
         Fail("Could not write the recoverable recording header.");
         CloseContainer(false);
         return false;
     }
-    avio_flush(format_context_->pb);
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -228,7 +229,7 @@ bool ContinuousRecordingWriter::Start(
 
     std::cout << "[ContinuousRecording] Recoverable fragmented MP4 started: "
               << output_utf8 << (independent_sources_ ? " (video + independent float audio)" :
-                                audio_stream_ ? " (video + AAC)" : " (video only)")
+                                audio_stream_ ? " (video + " + audio_config_.codec + ")" : " (video only)")
               << std::endl;
     return true;
 }
@@ -674,6 +675,7 @@ void ContinuousRecordingWriter::CloseContainer(bool write_trailer) {
         // boundary. Every older fragment is already independently decodable.
         const int trailer_error = av_write_trailer(format_context_);
         if (trailer_error < 0) {
+            Fail("Could not finalize the recording trailer. Completed fragments remain recoverable.");
             std::cerr << "[ContinuousRecording] Trailer warning: "
                       << trailer_error << "; fragments remain recoverable."
                       << std::endl;

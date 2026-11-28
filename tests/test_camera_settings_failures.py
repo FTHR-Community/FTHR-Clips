@@ -171,6 +171,8 @@ def camera_settings_page(qtbot, monkeypatch):
     _FakeCameraRecorder.generation = 0
     _FakeCameraRecorder.owned_provider_ledger = {}
     monkeypatch.setattr(main._SettingsPage, '_setup_ui', lambda _self: None)
+    # This fixture supplies only the camera controls and its own category stack.
+    monkeypatch.setattr(main._SettingsPage, '_ensure_category', lambda _self, _index: None)
     monkeypatch.setattr(main._SettingsPage, '_apply_styles', lambda _self: None)
     monkeypatch.setattr(
         main._SettingsPage, '_load_audio_settings', lambda _self: None)
@@ -442,4 +444,5 @@ def test_camera_warning_uses_visible_error_bar_with_settings_action(qtbot):
     assert error_bar._current['title'] == 'CAMERA UNAVAILABLE'
     assert error_bar._current['level'] == 'warning'
     assert error_bar._current['actions'][0][0] == 'OPEN CAMERA SETTINGS'
-    assert len(error_bar._detail.text()) == 240
+    assert 'select the camera' in error_bar._message.toPlainText()
+    assert error_bar._current['technical_detail'] == 'camera detail ' * 100

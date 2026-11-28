@@ -22,6 +22,7 @@ from core.clip_metadata_types import (
 from core.clip_mutations import rename_no_replace
 from core.library_index import canonical_media_path
 from core.library_ownership import MediaOwnership, classify_media_path
+from core.overlay_members import overlay_members
 
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: dict[str, threading.RLock] = {}
@@ -125,10 +126,10 @@ class ClipFileOperations:
         return False
 
     def prepare_trash(self, clip_id, *, admission, expected_identity=None,
-                      preserve_favorites=False):
+                      preserve_favorites=False, export_receipt=None):
         return self._trash.prepare_trash(
             clip_id, admission=admission, expected_identity=expected_identity,
-            preserve_favorites=preserve_favorites)
+            preserve_favorites=preserve_favorites, export_receipt=export_receipt)
 
     def prepare_restore(self, trash_id, *, destination=None, admission):
         return self._trash.prepare_restore(trash_id, destination=destination, admission=admission)
@@ -190,6 +191,23 @@ class ClipFileOperations:
                 raise ValueError('Primary media changed before rename')
             sidecars = [file for file in files if file.role != FileRole.PRIMARY
                         and file.binding_state != BindingState.DETACHED]
+            overlay_files = {canonical_media_path(file.path): file for file in sidecars
+                             if file.role == FileRole.SIDECAR}
+            plan['overlays'] = []
+            for path, identity in overlay_members(source).items():
+                target = destination + path[len(source):]
+                bound = overlay_files.get(canonical_media_path(path))
+                if bound is not None:
+                    if not path.endswith('.overlay-layout.json') and dict(bound.identity or {}) != identity:
+                        raise _Conflict('A registered overlay file changed before rename')
+                    sidecars.remove(bound)
+                if os.path.lexists(target) and not (case_only and os.path.samefile(path, target)):
+                    raise FileExistsError('An overlay file already exists at the rename destination')
+                plan['overlays'].append(dict(source=path, destination=target, expected=dict(
+                    stat=identity, content_sha256=None), file_id=bound.file_id if bound else str(uuid4())))
+                plan['reserved_paths'].extend((path, target))
+            if not case_only and os.path.lexists(destination + '.overlay-layout.json'):
+                raise FileExistsError('An editable clip already owns the rename destination')
             if any(file.role != FileRole.SIDECAR or canonical_media_path(file.path) !=
                    canonical_media_path(old_manifest) for file in sidecars):
                 raise ValueError('Unknown associated files prevent a safe rename')
@@ -255,6 +273,7 @@ class ClipFileOperations:
     def _preflight(self, plan):
         self._validate_boundary(plan)
         pairs = [(plan['source'], plan['destination'], plan['expected_media'])]
+        pairs.extend((m['source'], m['destination'], m['expected']) for m in plan.get('overlays', ()))
         if plan.get('manifest_source'):
             pairs.append((plan['manifest_source'], plan['manifest_destination'], plan['expected_manifest']))
             if not self._matches(plan['stage'], plan['expected_stage']):
@@ -299,7 +318,7 @@ class ClipFileOperations:
     @staticmethod
     def _check_supported(operation):
         if operation.version != 1 or operation.kind != 'rename':
-            raise OSError('Unsupported file operation format; update FTHR before recovery')
+            raise OSError('Unsupported file operation format; update FTHRClips before recovery')
 
     def execute(self, op_id) -> MutationResult:
         with self._lock:
@@ -325,6 +344,8 @@ class ClipFileOperations:
                     self._point('after_sidecar_backup', operation)
                 self._move(plan['source'], plan['destination'], plan['expected_media'], plan)
                 self._point('after_media_rename', operation)
+                for member in plan.get('overlays', ()):
+                    self._move(member['source'], member['destination'], member['expected'], plan)
                 if plan.get('stage'):
                     self._move(plan['stage'], plan['manifest_destination'], plan['expected_stage'], plan)
                     self._point('after_manifest_rename', operation)
@@ -400,6 +421,8 @@ class ClipFileOperations:
                         raise _Conflict('Foreign manifest blocks rollback')
                 self._restore(plan['manifest_source'], plan['backup'], plan['expected_manifest'], plan)
             self._restore(plan['source'], plan['destination'], plan['expected_media'], plan)
+            for member in reversed(plan.get('overlays', ())):
+                self._restore(member['source'], member['destination'], member['expected'], plan)
             operation = self.manager.set_operation_state(operation.op_id, State.ROLLED_BACK, error=error)
             return self._cleanup(operation)
         except Exception as failure:

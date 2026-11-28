@@ -3455,7 +3455,7 @@ class ClipMetadataManager:
         if operation.kind not in ('trash', 'restore', 'purge'):
             return
         if type(operation.version) is not int or operation.version not in (1, 2):
-            raise OSError('Unsupported trash operation format; update FTHR before recovery')
+            raise OSError('Unsupported trash operation format; update FTHRClips before recovery')
         plan = operation.plan
         if not isinstance(plan, dict):
             raise OSError('Unsupported trash operation payload')
@@ -3532,6 +3532,9 @@ class ClipMetadataManager:
                 raise ValueError('rename metadata binding changed during preparation')
             self._check_operation_bindings(connection, operation)
             self._check_plan_stats(operation.plan, prepared=True)
+            for member in operation.plan.get('overlays', ()):
+                for key in ('source', 'destination'):
+                    self._check_primary_collision(connection, member[key], file_id=member['file_id'])
             connection.execute('INSERT INTO file_operations VALUES (?,?,?,?,?,?,?,?)',
                                (operation.op_id, 1, 'rename', operation.clip_id,
                                 FileOperationState.PREPARED.value,
@@ -3541,6 +3544,8 @@ class ClipMetadataManager:
     @staticmethod
     def _check_plan_stats(plan, *, prepared=False):
         pairs = [(plan['source'] if prepared else plan['destination'], plan['expected_media'])]
+        pairs.extend((m['source' if prepared else 'destination'], m['expected'])
+                     for m in plan.get('overlays', ()))
         if plan.get('manifest_source'):
             pairs.append((plan['manifest_source'] if prepared else plan['manifest_destination'],
                           plan['expected_manifest'] if prepared else plan['expected_stage']))
@@ -3632,6 +3637,15 @@ class ClipMetadataManager:
                                (primary.path, operation.clip_id))
             self._write_file(connection, primary)
             sidecar = None
+            overlays = []
+            for member in plan.get('overlays', ()):
+                dest = member['destination']
+                self._check_primary_collision(connection, dest, file_id=member['file_id'])
+                overlay = ClipFile(member['file_id'], operation.clip_id, FileRole.SIDECAR,
+                                   dest, self._path_key(dest), BindingState.STAT_BOUND,
+                                   member['expected']['stat'], None, 'journaled overlay rename')
+                self._write_file(connection, overlay)
+                overlays.append(overlay)
             if plan.get('manifest_source'):
                 for (existing_id,) in connection.execute(
                         'SELECT file_id FROM clip_files WHERE path_key=? AND binding_state<>?',
@@ -3652,6 +3666,8 @@ class ClipMetadataManager:
         self._publish_file(primary, json.loads(entry[1]))
         if sidecar is not None:
             self._files[sidecar.file_id] = sidecar
+        for overlay in overlays:
+            self._files[overlay.file_id] = overlay
         return replace(operation, state=FileOperationState.COMMITTED, error=None)
 
     @staticmethod

@@ -35,6 +35,8 @@ class WindowsMicrophoneEndpoint:
 def playback_endpoint_label(endpoint: WindowsMicrophoneEndpoint) -> str:
     general = getattr(endpoint, 'is_default', False)
     communications = getattr(endpoint, 'is_default_communications', False)
+    if sys.platform.startswith('linux'):
+        return f'{endpoint.display_name} (system default)' if general else endpoint.display_name
     if general and communications:
         return f'{endpoint.display_name} (Windows default for playback and communications)'
     if communications:

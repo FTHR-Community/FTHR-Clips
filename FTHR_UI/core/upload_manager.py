@@ -268,7 +268,7 @@ class UploadManager(QObject):
         bundle = self.bundle_path(spec.filename)
         if not bundle.is_file():
             raise FileNotFoundError(
-                f'The dormant {spec.label} bundle is missing. Reinstall FTHR Clips.')
+                f'The dormant {spec.label} bundle is missing. Reinstall FTHRClips.')
         digest = _sha256(bundle).lower()
         expected = spec.expected_sha256.strip().lower()
         if not expected:

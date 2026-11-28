@@ -156,6 +156,11 @@ def test_basic_viewer_cancels_compatibility_and_ignores_a_queued_result(
     qtbot.addWidget(viewer)
     assert len(workers) == 1
     assert viewer.player.source().isEmpty()
+    detail = 'Unsupported video codec: <raw status>'
+    viewer._show_playback_error(None, detail)
+    assert 'reopen it in FTHR' in viewer._playback_error._message.toPlainText()
+    assert viewer._playback_error._current['technical_detail'] == detail
+    assert not viewer.play.isEnabled()
     assert not viewer.play.isEnabled()
 
     signals.ready.emit(str(tmp_path / 'compatibility.mp4'))

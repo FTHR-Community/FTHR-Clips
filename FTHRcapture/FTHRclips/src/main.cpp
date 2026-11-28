@@ -306,8 +306,30 @@ int wmain(int argc, wchar_t* wide_argv[]) {
     }
 
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--capture-backend") != 0) continue;
-        if (i + 1 >= argc || !fthr::ParseWindowsCaptureBackendPreference(
+        if (std::strcmp(argv[i], "--obs-game-capture") == 0) {
+            if (i + 1 >= argc || !fthr::ParseObsGameCaptureMode(
+                    argv[i + 1], config.obs_game_capture)) {
+                std::cerr << "FTHR_STARTUP_ERROR: --obs-game-capture requires on or off" << std::endl;
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--obs-game-target-pid") == 0) {
+            const auto pid = i + 1 < argc
+                ? fthr::capture_config_limits::ParseU32(argv[i + 1])
+                : fthr::capture_config_limits::U32ParseResult{};
+            if (!pid.valid || !pid.value) {
+                std::cerr << "FTHR_STARTUP_ERROR: --obs-game-target-pid requires a nonzero PID" << std::endl;
+                return 1;
+            }
+            config.obs_game_target_pid = pid.value;
+        } else if (std::strcmp(argv[i], "--fullscreen-game-capture") == 0) {
+            if (i + 1 >= argc || !fthr::ParseFullscreenGameCapture(
+                    argv[i + 1], config.fullscreen_game_capture)) {
+                std::cerr << "FTHR_STARTUP_ERROR: invalid --fullscreen-game-capture mode" << std::endl;
+                return 1;
+            }
+        } else if (std::strcmp(argv[i], "--capture-backend") != 0) {
+            continue;
+        } else if (i + 1 >= argc || !fthr::ParseWindowsCaptureBackendPreference(
                 argv[i + 1], config.capture_backend_preference)) {
             std::cerr << "FTHR_STARTUP_ERROR: --capture-backend requires auto, dxgi or wgc"
                       << std::endl;

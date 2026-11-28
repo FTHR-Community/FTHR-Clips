@@ -150,8 +150,8 @@ class UltraAudioDialog(FthrDialog):
                 self.source.addItem(label, mode)
             self.source.setCurrentIndex(self.source.findData(self._source_mode))
             form.addRow('Audio source', self.source)
-            form.addRow('Playback device', self.playback)
             self.source.currentIndexChanged.connect(self._sync_playback)
+        form.addRow('Playback device', self.playback)
         form.addRow('Microphone', self.microphone)
         self.body_layout.addLayout(form)
         self._populate_devices(self.microphone, (), 'mic')
@@ -182,7 +182,7 @@ class UltraAudioDialog(FthrDialog):
         return combo
 
     def _sync_playback(self):
-        self.playback.setEnabled(self.source.currentData() in (
+        self.playback.setEnabled(not self._windows or self.source.currentData() in (
             AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE))
 
     def _populate_devices(self, combo, devices, key):
@@ -222,11 +222,11 @@ class UltraAudioDialog(FthrDialog):
             microphones.extend(('', name) for name in result.legacy_indices)
             if result.native_error or result.legacy_error:
                 warning = 'Some microphone devices could not be listed.'
-            if self._windows and engine_path and not self._cancel.is_set():
+            if engine_path and not self._cancel.is_set():
                 completed = subprocess.run(
                     [str(engine_path), '--list-playback-devices'], check=True,
-                    capture_output=True, encoding='utf-8', text=True, timeout=5,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
+                    capture_output=True, encoding='utf-8', text=True, timeout=7,
+                    creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                 playback = [
                     (endpoint.endpoint_id, playback_endpoint_label(endpoint))
                     for endpoint in parse_microphone_inventory(completed.stdout, strict=True)
@@ -272,7 +272,6 @@ class UltraAudioDialog(FthrDialog):
                 'mic_device_name': mic_name or None,
             })
         if self._windows:
-            playback, playback_name = self.playback.currentData()
             mode = self.source.currentData()
             if mode != self._source_mode:
                 values.update({
@@ -282,11 +281,12 @@ class UltraAudioDialog(FthrDialog):
                                            else AUDIO_CAPTURE_MODE_SEPARATED),
                     'per_app_audio_tracks': mode == AUDIO_SOURCE_PROGRAMS,
                 })
-            if self._device_key(self.playback) != self._initial_playback:
-                values.update({
-                    'playback_device_id': playback,
-                    'playback_device_name': playback_name,
-                })
+        if self._device_key(self.playback) != self._initial_playback:
+            playback, playback_name = self.playback.currentData()
+            values.update({
+                'playback_device_id': playback,
+                'playback_device_name': playback_name,
+            })
         return values
 
     def done(self, result):

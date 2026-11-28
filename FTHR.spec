@@ -99,7 +99,7 @@ GAME_SOURCE = Path(_os.environ.get('FTHR_GAME_SOURCE_DIR')
                    or ENGINE_EXE.parent / 'game-source')
 if not (GAME_SOURCE / 'FTHRGameSource.exe').is_file():
     raise FileNotFoundError(
-        f'Missing Minecraft Java capture provider at {GAME_SOURCE}. '
+        f'Missing OBS Game Capture provider at {GAME_SOURCE}. '
         'Build it with tools/build_minecraft_game_source.py first.')
 
 # FFmpeg DLLs the C++ engine links against on Windows

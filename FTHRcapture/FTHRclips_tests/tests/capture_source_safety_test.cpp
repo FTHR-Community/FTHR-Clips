@@ -37,7 +37,11 @@ void WindowsKeepTheirIdentity() {
     Check(!identity.Bind(nullptr), "null source rejected");
     Check(identity.Bind(window) && identity.Matches(window), "bind exact window identity");
     Check(identity.HasProcessWatch(), "current process lifetime retained");
+    Check(identity.ProcessId() == GetCurrentProcessId() && identity.ThreadId() == GetCurrentThreadId(),
+        "the helper receives the original window owner and thread");
     Check(!identity.Matches(other), "different HWND cannot become selected source");
+    Check(SetWindowTextW(window, L"FTHR renamed source") && identity.Matches(window)
+            && !identity.Matches(other), "title changes do not change the selected HWND");
     Check(!identity.IsRenderable(), "hidden window pauses source");
     ShowWindow(window, SW_SHOWNOACTIVATE);
     Check(identity.IsRenderable(), "shown source can render");
@@ -67,6 +71,13 @@ void WindowsKeepTheirIdentity() {
     const auto returned = policy.Observe(false);
     Check(returned.resumed && returned.discard_queued_frames,
         "rapid Alt-Tab return still requires resume warmup");
+    Check(!fthr::IsFreshForegroundImage(0, 100)
+        && !fthr::IsFreshForegroundImage(101, 0),
+        "pointer-only updates and an unset focus cutoff cannot seed replay");
+    Check(!fthr::IsFreshForegroundImage(99, 100)
+        && !fthr::IsFreshForegroundImage(100, 100)
+        && fthr::IsFreshForegroundImage(101, 100),
+        "only images presented after the current focus cutoff can seed replay");
 }
 
 D3D11_TEXTURE2D_DESC Description(UINT width = 320, UINT height = 180) {

@@ -37,6 +37,8 @@ public:
     }
 
     bool HasProcessWatch() const noexcept { return process_handle_ != nullptr; }
+    DWORD ProcessId() const noexcept { return process_; }
+    DWORD ThreadId() const noexcept { return thread_; }
     const char* RenderabilityFailure() const noexcept {
         RECT client{};
         if (!Matches(window_)) return "window_identity";

@@ -1,11 +1,15 @@
 """Load and save user preferences in ~/.fthr/settings.json."""
 import json
+import ntpath
 import os
 import tempfile
 from pathlib import Path
 from threading import RLock
 
 from core.replay_storage import REPLAY_STORAGE_KEY, ReplayStorageSettings
+
+
+TRASH_SOURCE_AFTER_EDITOR_EXPORT = 'trash_source_after_editor_export'
 
 
 class StoragePathError(OSError):
@@ -17,6 +21,26 @@ _SETTINGS_WRITER_LOCK = RLock()
 _CLIPS_SUBDIRECTORIES = (
     'Desktop', 'Recordings', 'Exported', 'Shared', 'Screenshots',
 )
+
+
+def normalize_obs_game_capture_executable(value: object) -> str:
+    """Identify an excluded Windows application by executable basename."""
+    if not isinstance(value, str):
+        return ''
+    name = ntpath.basename(value.strip()).casefold()
+    if len(name) <= 4 or not name.endswith('.exe'):
+        return ''
+    if any(char in '<>:"|?*' or ord(char) < 32 for char in name):
+        return ''
+    return name
+
+
+def normalize_obs_game_capture_exclusions(values: object) -> list[str]:
+    if not isinstance(values, (list, tuple)):
+        return []
+    names = {normalize_obs_game_capture_executable(value) for value in values}
+    names.discard('')
+    return sorted(names)
 
 
 def _windows_videos_directory() -> str:
@@ -48,7 +72,7 @@ def default_clips_directory() -> Path:
         return videos.resolve(strict=False) / 'FTHR Clips'
     except (OSError, TypeError, ValueError) as exc:
         raise StoragePathError(
-            'FTHR could not locate the Windows Videos folder. Check that the '
+            'FTHRClips could not locate the Windows Videos folder. Check that the '
             'Videos known folder is available, or choose a storage folder in '
             'Settings. No files were moved.') from exc
 
@@ -66,7 +90,7 @@ def _resolve_storage_path(value, label: str) -> Path:
     except (OSError, TypeError, ValueError) as exc:
         raise StoragePathError(
             f'The configured {label} folder is invalid. Choose a valid folder '
-            f'in FTHR Settings. No files were moved.') from exc
+            f'in FTHRClips Settings. No files were moved.') from exc
 
 
 def clips_directory_from(settings_manager=None, *, missing_default=None) -> Path:
@@ -85,7 +109,7 @@ def clips_directory_from(settings_manager=None, *, missing_default=None) -> Path
     except (OSError, TypeError, ValueError):
         raise StoragePathError(
             'The configured clips storage folder is invalid. Choose a valid '
-            'folder in FTHR Settings. No files were moved.') from None
+            'folder in FTHRClips Settings. No files were moved.') from None
 
 
 def clips_directory_lexical_from(settings_manager=None, *, missing_default=None) -> Path:
@@ -113,7 +137,7 @@ def clips_directory_lexical_from(settings_manager=None, *, missing_default=None)
     except (OSError, TypeError, ValueError) as exc:
         raise StoragePathError(
             'The configured clips storage folder is invalid. Choose a valid '
-            'folder in FTHR Settings. No files were moved.') from exc
+            'folder in FTHRClips Settings. No files were moved.') from exc
 
 
 def recording_directory_from(settings_manager=None) -> Path:
@@ -129,7 +153,7 @@ def recording_directory_from(settings_manager=None) -> Path:
     except (OSError, TypeError, ValueError):
         raise StoragePathError(
             'The configured manual recording folder is invalid. Choose a valid '
-            'folder in FTHR Settings. No files were moved.') from None
+            'folder in FTHRClips Settings. No files were moved.') from None
 
 
 def ensure_storage_directory(directory, *, probe_writable: bool = False) -> Path:
@@ -147,7 +171,7 @@ def ensure_storage_directory(directory, *, probe_writable: bool = False) -> Path
         return resolved
     except OSError as exc:
         raise StoragePathError(
-            f'FTHR cannot use the storage folder "{resolved}". Choose a '
+            f'FTHRClips cannot use the storage folder "{resolved}". Choose a '
             f'writable folder in Settings. No files were moved. ({exc})') from exc
 
 
@@ -197,14 +221,16 @@ class SettingsManager:
         default_settings = {
             **UI_PERFORMANCE_DEFAULTS,
             "navigation_bindings": dict(DEFAULT_NAVIGATION_BINDINGS),
-            "navigation_bindings_version": 5,
+            "navigation_bindings_version": 6,
             'shortcuts_enabled': True,
             'shortcut_categories_enabled': {},
             'custom_clip_lengths': [],
             REPLAY_STORAGE_KEY: ReplayStorageSettings().to_dict(),
+            TRASH_SOURCE_AFTER_EDITOR_EXPORT: False,
             'allow_replay_gaps': True,
             'allow_low_fps_clips': True,
             'capture_cursor': True,
+            'prefer_dxgi_for_fullscreen_games': False,
             'show_kofi_widget': True,
             'clip_length': 30,       # seconds
             'clip_post_roll_enabled': False,
@@ -261,7 +287,7 @@ class SettingsManager:
             'sound_volume_upload_successful': 100,
             'sound_volume_upload_failed': 100,
             'notification_sounds_enabled': True,
-            'notification_monitor': 'auto',  # 'auto' = highest refresh rate, or screen name e.g. 'DP-3'
+            'notification_monitor': 'auto',  # 'auto' = primary screen, or screen name e.g. 'DP-3'
             # Bottom-bar notifications are reserved for capture/save/upload
             # failures. Keep them enabled by default, but let users mute the
             # bar without disabling capture cards or sound cues.
@@ -302,6 +328,9 @@ class SettingsManager:
             # If enabled, an automatically selected game is replaced by
             # desktop capture after the game window has actually closed.
             'game_detection_fallback_desktop': False,
+            'attempt_obs_game_capture': True,
+            'manual_obs_game_capture': True,
+            'obs_game_capture_exclusions': [],
             'capture_mode':           'desktop',
             # Track whether the selected source was picked manually or
             # selected by game detection for startup and game-close handling.
@@ -335,6 +364,8 @@ class SettingsManager:
             'camera_overlay_rect': {
                 'x': 0.72, 'y': 0.64, 'w': 0.25, 'h': 0.34,
             },
+            'editable_overlays_enabled': False,
+            'editable_overlays_save_preview': False,
             'image_overlay_enabled': False,
             'image_overlay_path': '',
             'image_overlay_opacity': 100,
@@ -389,9 +420,15 @@ class SettingsManager:
                     merged['game_detection_enabled'] = False
                 self._retired_settings_removed = True
             merged['game_detection_enabled'] = merged['game_detection_enabled'] is not False
+            merged['attempt_obs_game_capture'] = merged['attempt_obs_game_capture'] is not False
+            merged['manual_obs_game_capture'] = merged['manual_obs_game_capture'] is not False
+            merged['obs_game_capture_exclusions'] = normalize_obs_game_capture_exclusions(
+                merged['obs_game_capture_exclusions'])
             merged['allow_replay_gaps'] = merged['allow_replay_gaps'] is True
             merged['allow_low_fps_clips'] = merged['allow_low_fps_clips'] is True
             merged['capture_cursor'] = merged['capture_cursor'] is not False
+            merged['prefer_dxgi_for_fullscreen_games'] = (
+                merged['prefer_dxgi_for_fullscreen_games'] is True)
             if 'clips_directory' not in loaded:
                 merged['clips_directory'] = str(_legacy_clips_directory())
             if 'recording_directory' not in loaded:
@@ -423,6 +460,16 @@ class SettingsManager:
                 if isinstance(bindings, dict) and bindings.get('editor_split') == 'Ctrl+S':
                     bindings['editor_split'] = 'Ctrl+C'
                 merged['navigation_bindings_version'] = 5
+                self._navigation_bindings_migrated = True
+            if loaded.get('navigation_bindings_version', 1) < 6:
+                bindings = merged.get('navigation_bindings', {})
+                previous = loaded.get('navigation_bindings', {})
+                if (isinstance(bindings, dict) and isinstance(previous, dict)
+                        and previous.get('editor_delete', 'Ctrl+D') == 'Ctrl+D'):
+                    claimed = any(value == 'Backspace' for action, value in previous.items()
+                                  if action != 'editor_delete')
+                    bindings['editor_delete'] = 'Ctrl+D' if claimed else 'Backspace'
+                merged['navigation_bindings_version'] = 6
                 self._navigation_bindings_migrated = True
             # Existing installations should not change recording quality just
             # because the profile feature was added.  Seed each missing

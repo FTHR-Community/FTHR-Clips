@@ -663,7 +663,7 @@ def _save_host(main, session, tmp_path):
     bridge = _Bridge()
     process = _Process()
     tracker = _accepted_tracker(session.request)
-    card = SimpleNamespace(show_error=lambda: None,
+    card = SimpleNamespace(show_error=lambda _detail='': None,
                            show_captured=lambda *_args: None,
                            show_clip=lambda *_args: None)
     host = SimpleNamespace(
@@ -806,7 +806,7 @@ def test_pending_post_roll_reports_capture_owner_loss(monkeypatch):
     host = SimpleNamespace(
         _pending_post_roll=pending, _post_roll_timer=timer,
         _accepted_session_owner_is_current=lambda session: False,
-        capture_card=SimpleNamespace(show_error=lambda: None),
+        capture_card=SimpleNamespace(show_error=lambda _detail='': None),
         push_error=lambda *args, **_kwargs: errors.append(args),
     )
     _bind(host, main, '_cancel_pending_post_roll')
@@ -1044,7 +1044,10 @@ def test_settings_keyboard_edit_waits_for_idle_coordinator_and_rebinds_B(
     host.stop_engine = lambda: stop_calls.append('stop')
     assert host._apply_latest_desired_request_if_idle() is False
 
-    assert provider.configure_calls == [keyboard_b]
+    assert provider.configure_calls == [{
+        **keyboard_b, 'source_type': 'window', 'browser_url': '',
+        'browser_width': 600, 'browser_height': 360,
+    }]
     assert host._accepted_capture_session.request is request_b
     assert host._desired_capture_request is None
     assert stop_calls == []

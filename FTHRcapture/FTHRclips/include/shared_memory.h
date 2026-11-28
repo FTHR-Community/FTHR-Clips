@@ -50,6 +50,9 @@ namespace fthr {
         // ui_param2 and ui_param3 carry the low and high words of the
         // monotonic nanosecond boundary. ui_param1 remains the duration.
         SAVE_CLIP_AT = 13,
+        // Linux keeps commands 1 and 2 for focus resume and pause.
+        START_MANUAL_RECORDING = 14,
+        STOP_MANUAL_RECORDING = 15,
     };
 
 
@@ -77,6 +80,12 @@ namespace fthr {
         CAPTURE_HEALTH_CONTENT_SUSPECT = 1u << 3,
         CAPTURE_HEALTH_PAUSED          = 1u << 4,
         CAPTURE_HEALTH_RECONFIGURE_REQUIRED = 1u << 5,
+        CAPTURE_HEALTH_TRY_GAME_DXGI = 1u << 6,
+        // The current capture source is focus-gated fullscreen DXGI.
+        CAPTURE_HEALTH_GAME_DXGI = 1u << 7,
+        CAPTURE_HEALTH_TRY_GAME_WGC = 1u << 8,
+        CAPTURE_HEALTH_WGC_SOURCE_STALLED = 1u << 9,
+        CAPTURE_HEALTH_TRY_WINDOWS_AFTER_OBS = 1u << 10,
         // Capability publication bit; native health atomics never store it.
         CAPTURE_HEALTH_HIGHLIGHTS        = 1u << 16,
         CAPTURE_HEALTH_CLIP_BOUNDARY     = 1u << 17,

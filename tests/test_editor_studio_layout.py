@@ -1,4 +1,6 @@
 """Studio layout stays usable at the supported minimum window size."""
+import sys
+
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap, QIcon
@@ -32,6 +34,33 @@ def test_studio_preserves_preview_and_full_width_timeline(studio, qtbot, width, 
     assert page._video_tools_scroll.horizontalScrollBar().maximum() == 0
     assert page._sidebar_scroll.horizontalScrollBar().maximum() == 0
     assert page.export_btn.isVisible()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows Snap editor minimum')
+@pytest.mark.parametrize('height,preview_height', [(400, 90), (480, 130)])
+def test_compact_snap_editor_keeps_inspectors_and_transport_accessible(
+        studio, qtbot, height, preview_height):
+    studio.resize(500, height)
+    studio.show()
+    page = studio.clip_page
+    page.upload_btn.show()
+    qtbot.waitUntil(lambda: page.width() == 500)
+    assert page._studio_inspector_choice.isVisible()
+    assert page._studio_video_sidebar.isVisible()
+    assert not page._studio_audio_sidebar.isVisible()
+    assert page._video_clip_frame.height() >= preview_height
+    assert page.preview_quality_combo.isVisibleTo(page)
+    assert page._studio_transport.width() == page.width()
+    assert page._studio_actions.rect().contains(page.export_btn.geometry())
+    assert page._studio_timeline.rect().contains(page.delete_segment_btn.geometry())
+    page._studio_inspector_choice.setCurrentIndex(1)
+    assert not page._studio_video_sidebar.isVisible()
+    assert page._studio_audio_sidebar.isVisible()
+    assert page._studio_timeline.geometry().bottom() < page.height()
+    studio.resize(960, 600)
+    qtbot.waitUntil(lambda: not page._studio_inspector_choice.isVisible())
+    assert page._studio_video_sidebar.isVisible()
+    assert page._studio_audio_sidebar.isVisible()
 
 
 def test_expanded_panels_scroll_without_displacing_timeline(studio, qtbot):

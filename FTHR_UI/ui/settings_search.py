@@ -1,5 +1,6 @@
 """Search settings without constructing pages or starting device discovery."""
 from dataclasses import dataclass
+import sys
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QLineEdit, QTreeWidget, QTreeWidgetItem
@@ -14,6 +15,7 @@ class SettingDestination:
     category: int
     target: str
     keywords: str = ''
+    windows_only: bool = False
 
 
 CATEGORY_NAMES = ('General', 'Clip', 'Audio', 'Visuals', 'Customize',
@@ -39,10 +41,16 @@ DESTINATIONS = tuple(SettingDestination(*row) for row in (
     ('Attempt saves with low resources', 10, 'replay_storage_widget.allow_low_resources_check', 'low ram memory storage warning attempt save anyway'),
     ('Replay buffer', 10, 'replay_storage_widget.mode_combo', 'temporary storage ram memory disk budget automatic manual limit hdd ssd instant replay'),
     ('Capture cursor', 1, 'capture_cursor_check', 'mouse pointer system cursor crosshair capture recording'),
+    ('Prefer DXGI for fullscreen games', 1, 'prefer_dxgi_for_fullscreen_games_check',
+     'window monitor capture desktop duplication graphics fallback borderless', True),
+    ('OBS Game Capture exclusions', 1, 'obs_game_capture_exclusions_button',
+     'window application blocklist executable compatibility fallback', True),
     ('Save low-FPS clips', 1, 'allow_low_fps_clips_check', 'low fps frame rate slow capture dropped frames replay'),
     ('Save clips with gaps', 1, 'allow_replay_gaps_check', 'missing frames dropped frames freeze stutter replay cadence'),
     ('Library storage and cleanup', 10, 'library_storage_panel', 'storage limits quota disk space automatic trash retention'),
     ('Library backup and restore', 10, 'library_backup_panel', 'verify resume recovery'),
+    ('Move source clip to Trash after export', 10, 'trash_source_after_export_check',
+     'editor exports original verified automatic library restore'),
     ('Import clips', 1, '_import_folders_container', 'scan add folders library'),
     ('Video encoder', 1, 'encoder_combo', 'gpu hardware nvenc amd amf intel qsv software'),
     ('Video codec', 1, 'codec_combo', 'h264 h265 hevc av1 encoding hdr sdr dynamic range'),
@@ -66,6 +74,8 @@ DESTINATIONS = tuple(SettingDestination(*row) for row in (
     ('Camera device', 3, 'camera_device_combo', 'webcam source'),
     ('Keyboard overlay', 3, 'keyboard_overlay_check', 'keys input visualization'),
     ('Image overlays', 3, 'image_overlay_check', 'logo picture opacity'),
+    ('Move overlays after clip is made in editor', 3, 'editable_overlays_check', 'save editable overlay layers clean clip separate'),
+    ('Also save MP4 with overlays at current position', 3, 'editable_overlays_preview_check', 'flattened overlay snapshot preview'),
     ('Theme and colors', 4, '_customize_page._colors_section', 'appearance accent background customize'),
     ('Typography', 4, '_customize_page._typography_section', 'font text size customize'),
     ('Ultra performance mode', 5, 'ultra_performance_check', 'minimal capture only pause library uploads overlays'),
@@ -83,9 +93,12 @@ def search_settings(query):
     words = query.casefold().split()
     if not words:
         return ()
-    matches = [entry for entry in DESTINATIONS if all(
-        word in f'{entry.title} {CATEGORY_NAMES[entry.category]} {entry.keywords}'.casefold()
-        for word in words)]
+    matches = [
+        entry for entry in DESTINATIONS
+        if (not entry.windows_only or sys.platform == 'win32') and all(
+            word in f'{entry.title} {CATEGORY_NAMES[entry.category]} {entry.keywords}'.casefold()
+            for word in words)
+    ]
     return tuple(sorted(matches, key=lambda entry: (
         not all(word in entry.title.casefold() for word in words), entry.category)))
 

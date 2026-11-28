@@ -110,6 +110,7 @@ def unregister_wgc_capture(window, *, owner):
 def apply_border_free_capture(config):
     """Freeze strict DXGI, full-frame capture, and cursor inclusion together."""
     return replace(config, capture_backend='dxgi', capture_cursor=True,
+                   fullscreen_game_capture='off', obs_game_capture=False,
                    crop_enabled=False, crop_x=0.0, crop_y=0.0,
                    crop_w=1.0, crop_h=1.0)
 
@@ -119,7 +120,8 @@ def apply_capture_policy(window, config):
     if backend == 'dxgi':
         return apply_border_free_capture(config)
     if backend == 'wgc':
-        return replace(config, capture_backend=backend)
+        return replace(config, capture_backend=backend, fullscreen_game_capture='off',
+                       obs_game_capture=False)
     return config
 
 

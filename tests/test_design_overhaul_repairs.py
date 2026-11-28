@@ -117,7 +117,8 @@ def test_cut_export_waits_for_audio_inventory_before_creating_silent_video():
         ClipViewer._build_export_cmd(viewer, *args, segments=cuts)
     viewer._audio_inventory_complete = True
     command = ClipViewer._build_export_cmd(viewer, *args, segments=cuts)
-    assert 'concat=n=2:v=1:a=0' in ' '.join(command)
+    assert 'concat=n=2:v=1:a=1[vout][concatclock];[concatclock]anullsink' in ' '.join(command)
+    assert [command[index + 1] for index, opt in enumerate(command) if opt == '-map'] == ['[vout]']
 
 
 @pytest.mark.parametrize('width,height', [(320, 180), (180, 320)])

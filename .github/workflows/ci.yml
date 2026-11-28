@@ -79,6 +79,13 @@ jobs:
         if: runner.os == 'Windows'
         run: python tools/build_optional_uploaders.py
 
+      - name: Fetch the pinned FFmpeg runtime for export tests
+        shell: pwsh
+        run: |
+          python tools/fetch_third_party.py --ffmpeg
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          (Resolve-Path "FTHRcapture/FTHRclips/third_party/ffmpeg/bin").Path >> $env:GITHUB_PATH
+
       - name: Tests
         env:
           QT_QPA_PLATFORM: offscreen
@@ -192,7 +199,7 @@ jobs:
       - name: Test uploader plugin boundary
         run: python -m pytest tests/test_uploader_plugin_boundary.py
 
-      - name: Build pinned Minecraft game capture provider
+      - name: Build pinned OBS Game Capture provider
         shell: pwsh
         run: |
           $obsZip = Join-Path $env:RUNNER_TEMP 'OBS-32.1.2.zip'

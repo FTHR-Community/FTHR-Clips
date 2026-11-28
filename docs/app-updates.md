@@ -1,4 +1,13 @@
-# Website-hosted Windows updates
+# Website-hosted desktop updates
+
+Linux x86-64 uses the same consent and download verification flow with
+`https://downloads.fthrclips.com/updates/linux-x86_64.json`. The Linux manifest
+uses platform `linux-x86_64` and an immutable HTTPS URL ending in `.AppImage`.
+Generate it with `tools/generate_update_manifest.py --platform linux-x86_64`
+and the version, URL and output arguments shown below. After verifying the
+download, the app offers to open its folder. Close the running app before
+opening the replacement AppImage. The endpoint needs to be deployed before
+live update checks can succeed.
 
 The Windows application checks a small HTTPS JSON manifest and offers to download a newer Windows x64 installer. The default endpoint is `https://downloads.fthrclips.com/updates/windows-x64.json`. This is the proposed deployment path; it must be created on the website before update checks can succeed. The repository change does not publish a manifest or installer.
 

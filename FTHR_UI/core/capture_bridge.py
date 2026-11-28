@@ -35,6 +35,8 @@ class CommandType(IntEnum):
     SHUTDOWN = 11
     MARK_HIGHLIGHT = 12
     SAVE_CLIP_AT = 13
+    START_MANUAL_RECORDING = 14
+    STOP_MANUAL_RECORDING = 15
 
 
 class ResponseType(IntEnum):
@@ -172,6 +174,7 @@ class CaptureBridge:
     SHARED_MEM_NAME = 'FTHR_SharedMemory_v4'
     HIGHLIGHT_CAPABILITY = 1 << 16
     CLIP_BOUNDARY_CAPABILITY = 1 << 17
+    MANUAL_RECORDING_CAPABILITY = 1 << 18
 
     # Singleton. There is exactly one engine and one mapping, so one bridge.
     # Anything else just hands you back the same object.
@@ -645,22 +648,40 @@ class CaptureBridge:
                                     allow_unhealthy=True)
 
     def start_manual_recording(self, output_path: str) -> bool:
-        """Start the native Windows continuous recorder asynchronously."""
-        if sys.platform != 'win32':
+        if not output_path or '\x00' in output_path:
             return False
-        if not output_path or len(output_path) > 255:
-            print('[CaptureBridge] Manual-recording path is empty or too long')
+        if sys.platform == 'win32':
+            if len(output_path.encode('utf-16-le')) > 510:
+                return False
+            return self._submit_command(
+                CommandType.START_RECORDING,
+                lambda: setattr(self._layout, 'ui_string', output_path) or True,
+                allow_unhealthy=True)
+        try:
+            encoded = output_path.encode('utf-8')
+        except UnicodeEncodeError:
+            # The Linux engine reads this shared-memory field as UTF-8.
             return False
+        if len(encoded) > 1023:
+            return False
+
+        def write_path():
+            if not self._layout.capture_health_flags & self.MANUAL_RECORDING_CAPABILITY:
+                return False
+            self._layout.ui_string = encoded
+            return True
+
         return self._submit_command(
-            CommandType.START_RECORDING,
-            lambda: setattr(self._layout, 'ui_string', output_path) or True,
-            allow_unhealthy=True)
+            CommandType.START_MANUAL_RECORDING, write_path)
 
     def stop_manual_recording(self) -> bool:
-        if sys.platform != 'win32':
-            return False
-        return self._submit_command(CommandType.STOP_RECORDING,
-                                    allow_unhealthy=True)
+        if sys.platform == 'win32':
+            return self._submit_command(CommandType.STOP_RECORDING,
+                                        allow_unhealthy=True)
+        return self._submit_command(
+            CommandType.STOP_MANUAL_RECORDING,
+            lambda: bool(self._layout.capture_health_flags & self.MANUAL_RECORDING_CAPABILITY),
+            allow_unhealthy=True)
 
     def request_engine_shutdown(self) -> bool:
         """Ask the native engine to leave its command loop cleanly.

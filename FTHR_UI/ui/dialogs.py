@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ui.style import set_theme_style
+from core.error_guidance import DIALOG_GUIDANCE, error_guidance
 
 import sys
 from ui.icons import IconButton
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -239,13 +241,31 @@ class FthrMessageDialog(FthrDialog):
 
     _live_non_modal: list['FthrMessageDialog'] = []
 
-    def __init__(self, title: str, message: str, parent=None, *, question=False, plain_text=False):
+    def __init__(self, title: str, message: str, parent=None, *, question=False, plain_text=False,
+                 warning=False):
         super().__init__(title, parent, width=360 if question else 340)
-        copy = QLabel(message)
-        if plain_text:
-            copy.setTextFormat(Qt.TextFormat.PlainText)
-        copy.setWordWrap(True)
+        if warning:
+            area = self.screen().availableGeometry()
+            width = min(480, area.width() - 32)
+            self.setMinimumWidth(min(self.minimumWidth(), width))
+            self.resize(width, self.height())
+            copy = QTextEdit()
+            copy.setReadOnly(True)
+            copy.setAccessibleName(title)
+            copy.setFrameShape(QFrame.Shape.NoFrame)
+            copy.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            copy.setPlainText(message)
+        else:
+            copy = QLabel(message)
+            if plain_text:
+                copy.setTextFormat(Qt.TextFormat.PlainText)
+            copy.setWordWrap(True)
         set_theme_style(copy, lambda: (label_body(Colors.TEXT, Fonts.SIZE_BODY_L)))
+        if warning:
+            copy.ensurePolished()
+            copy.document().setTextWidth(width - 60)
+            copy.setFixedHeight(min(max(68, int(copy.document().size().height()) + 12),
+                                    max(68, area.height() - 160)))
         self.body_layout.addWidget(copy)
 
         if question:
@@ -272,11 +292,15 @@ class FthrMessageDialog(FthrDialog):
 
     @classmethod
     def warning(cls, parent, title: str, message: str, *, plain_text=False) -> None:
-        cls._show_non_modal(parent, title, message, plain_text=plain_text)
+        name = str(title).strip().upper()
+        guidance = error_guidance(name, detail=message) or DIALOG_GUIDANCE.get(name)
+        if guidance and guidance != message:
+            message = f'{guidance}\n\n{message}' if message else guidance
+        cls._show_non_modal(parent, title, message, plain_text=True, warning=True)
 
     @classmethod
-    def _show_non_modal(cls, parent, title, message, *, plain_text):
-        dialog = cls(title, message, parent, plain_text=plain_text)
+    def _show_non_modal(cls, parent, title, message, *, plain_text, warning=False):
+        dialog = cls(title, message, parent, plain_text=plain_text, warning=warning)
         dialog.setModal(False)
         dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         cls._live_non_modal.append(dialog)

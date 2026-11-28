@@ -17,7 +17,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping
 
-from core.clip_files import is_library_media_path
+from core.clip_files import is_library_media_path, is_overlay_companion_name
+from core.overlay_members import overlay_members
 from core.audio_manifest import AudioManifestError, manifest_path_for, validate_manifest
 from core.library_index import canonical_media_path
 
@@ -425,7 +426,7 @@ def _category(relative: str, name: str) -> str:
         return "other"
     if any(part in {"exported", "shared"} for part in parts):
         return "other"
-    if name.casefold().endswith((".json", ".yaml", ".yml", ".txt", ".db", ".sqlite3")):
+    if is_overlay_companion_name(name) or name.casefold().endswith((".json", ".yaml", ".yml", ".txt", ".db", ".sqlite3")):
         return "companion"
     if _is_partial(name):
         return "other"
@@ -633,6 +634,17 @@ def _validated_manifest_companion(primary_path, files_by_path, metadata_snapshot
 def _reconcile_primary_bundles(files, metadata_snapshot, cancel=None):
     """Validate registered clip groups and attach safe adjacent manifests."""
     files_by_path = {canonical_root(item.path): item for item in files}
+    overlay_sets = {}
+    editable_layouts = {}
+    for item in files:
+        if item.category != "active" or canonical_root(item.path + ".overlay-layout.json") not in files_by_path:
+            continue
+        try:
+            overlay_sets[item.path] = {canonical_root(path): identity
+                                       for path, identity in overlay_members(item.path).items()}
+            editable_layouts[canonical_root(item.path + ".overlay-layout.json")] = item.clip_id
+        except (OSError, ValueError, KeyError, TypeError):
+            overlay_sets[item.path] = None
     snapshot_files = _snapshot_files(metadata_snapshot)
     registered_by_clip = {}
     for entry in snapshot_files:
@@ -672,7 +684,8 @@ def _reconcile_primary_bundles(files, metadata_snapshot, cancel=None):
                     or set(stored_identity) != set(_STAT_FIELDS)
                     or any(type(stored_identity[field]) is not int
                            for field in _STAT_FIELDS)
-                    or dict(stored_identity) != dict(scanned.identity)):
+                    or (dict(stored_identity) != dict(scanned.identity)
+                        and editable_layouts.get(canonical_root(path)) != clip_id)):
                 return False
             if (entry.get("shared") is True
                     or str(entry.get("provenance", "")).casefold() == "shared"):
@@ -695,6 +708,7 @@ def _reconcile_primary_bundles(files, metadata_snapshot, cancel=None):
             expected_manifest = canonical_root(manifest_path_for(primaries[0].path))
             invalid |= any(member.role == "SIDECAR"
                            and canonical_root(member.path) != expected_manifest
+                           and canonical_root(member.path) not in (overlay_sets.get(primaries[0].path) or {})
                            for member in members)
         if clip_id is not None and not registered_group_is_complete(clip_id):
             invalid = True
@@ -720,6 +734,18 @@ def _reconcile_primary_bundles(files, metadata_snapshot, cancel=None):
         elif manifest_value is not None:
             bundle_valid = False
             blocked = True
+        overlays = overlay_sets.get(item.path, {})
+        if overlays is None:
+            blocked = True
+        for path, identity in (overlays or {}).items():
+            layer = files_by_path.get(path)
+            if (layer is None or layer.nlink != 1 or not layer.complete
+                    or layer.identity != identity or layer.protected or layer.favorite
+                    or layer.clip_id not in (None, item.clip_id)):
+                blocked = True
+                break
+            members += (layer,)
+            bundle_size += layer.size
         if blocked:
             bundle_valid = False
         eligible = item.eligible and bundle_valid

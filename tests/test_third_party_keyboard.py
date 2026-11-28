@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from urllib.parse import urlunsplit
 
 import numpy as np
 import cv2
@@ -55,9 +56,10 @@ def test_browser_keyboard_source_accepts_https_and_lan_companion_urls():
         assert config['enabled']
         assert config['browser_url'] == url
         assert config['hwnd'] == 0
+    credentials_url = urlunsplit(('https', 'fixture-user:fixture-password@overlays.example', '/', '', ''))
     for url in ('http://overlays.example/keyboard', 'javascript:alert(1)',
                 'file:///C:/overlay.html', 'http://localhost@overlays.example/',
-                'https://user:secret@overlays.example/'):
+                credentials_url):
         assert keyboard.normalize_keyboard_browser_url(url) == ''
 
 

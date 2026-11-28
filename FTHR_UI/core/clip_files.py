@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 import os
+import re
 import stat
 import threading
 from typing import Callable
@@ -13,6 +14,8 @@ from typing import Callable
 
 VIDEO_SUFFIXES = ('.mp4', '.mkv', '.avi')
 IMAGE_SUFFIXES = ('.png', '.jpg', '.jpeg')
+_OVERLAY_SUFFIX = re.compile(
+    r"\.overlay-(?:layout\.json|preview\.mp4|camera\.mp4|keyboard\.mkv|image-[1-9][0-9]{0,2}\.png)$")
 PARTIAL_SUFFIX = '.partial'
 _AUDIO_MANIFEST_SUFFIX = '.fthr-audio.json'
 _FTHR_CLIP_MARKER = '_clip_from_'
@@ -117,12 +120,19 @@ def is_pending_restore_directory(path: str | Path) -> bool:
     return True
 
 
+def is_overlay_companion_name(path: str | Path) -> bool:
+    name = Path(path).name.casefold()
+    match = _OVERLAY_SUFFIX.search(name)
+    return match is not None and name[:match.start()].endswith(VIDEO_SUFFIXES)
+
+
 def is_completed_video_path(path: str | Path) -> bool:
     """Return whether ``path`` names a supported, completed video clip."""
 
     candidate = Path(path)
     return (
         not is_partial_clip_path(candidate)
+        and not is_overlay_companion_name(candidate)
         and candidate.suffix.casefold() in VIDEO_SUFFIXES
     )
 
@@ -131,7 +141,7 @@ def is_library_media_path(path: str | Path) -> bool:
     """Return whether a file may be discovered by the clip library."""
 
     candidate = Path(path)
-    if is_partial_clip_path(candidate):
+    if is_partial_clip_path(candidate) or is_overlay_companion_name(candidate):
         return False
     suffix = candidate.suffix.casefold()
     return suffix in VIDEO_SUFFIXES or suffix in IMAGE_SUFFIXES

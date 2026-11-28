@@ -5,7 +5,7 @@
 
 #define MyAppName      "FTHRClips"
 #define MyAppLegacyName "FTHR Clips"
-#define MyAppVersion   "2.1.4"
+#define MyAppVersion   "2.1.5"
 #define MyAppPublisher "FTHR Community"
 #define MyAppExeName   "FTHRClips.exe"
 #define MyAppURL       "https://github.com/fthr/clips"
@@ -46,9 +46,9 @@ VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=FTHRClips Windows Setup
 VersionInfoProductName={#MyAppName}
 ; PE ProductVersion is numeric; keep the alpha suffix in the textual field.
-VersionInfoProductVersion=2.1.4.0
+VersionInfoProductVersion=2.1.5.0
 VersionInfoTextVersion={#MyAppVersion}
-VersionInfoVersion=2.1.4.0
+VersionInfoVersion=2.1.5.0
 
 ; Compression — maximum, solid
 Compression=lzma2/max
@@ -150,7 +150,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "Open FTHRClips"; \
     WorkingDir: "{app}"; Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [Messages]
-ConfirmUninstall=Remove %1 and its settings, logs, caches, and installed FTHR plugins?%n%nFTHRClips will close first. Clips, recordings, screenshots, and exports will be kept.
+ConfirmUninstall=Remove %1 and its settings, logs, caches, and installed FTHRClips plugins?%n%nFTHRClips will close first. Clips, recordings, screenshots, and exports will be kept.
 
 [Code]
 const
@@ -961,7 +961,7 @@ begin
       Json := Lines.Text;
       Result := True;
     except
-      Log('Could not read existing FTHR settings from ' + FileName);
+      Log('Could not read existing FTHRClips settings from ' + FileName);
     end;
   finally
     Lines.Free;
@@ -973,7 +973,7 @@ begin
   { SettingsManager reads JSON as Unicode; never use the system ANSI codepage. }
   Result := SaveStringToFile(FileName, UTF8Encode(Json), False);
   if not Result then
-    Log('Could not write FTHR settings to ' + FileName);
+    Log('Could not write FTHRClips settings to ' + FileName);
 end;
 
 function ExistingClipDirectory: String;
@@ -1073,7 +1073,7 @@ begin
   InstallingTitle.Width := WizardForm.InstallingPage.Width - ScaleX(72);
   InstallingTitle.Height := ScaleY(48);
   InstallingTitle.AutoSize := False;
-  InstallingTitle.Caption := 'INSTALLING FTHR CLIPS';
+  InstallingTitle.Caption := 'INSTALLING FTHRClips';
   ApplyDisplayStyle(InstallingTitle, 22, InstallerText);
   InstallingTitle.Parent := WizardForm.InstallingPage;
 
@@ -1299,13 +1299,13 @@ begin
 
   if LegacyInstallPresent then begin
     LegacyCleanupPage := CreateInputOptionPage(LocationPage.ID,
-      'Older FTHR installation found',
-      'An older per-user FTHR test installation is still registered.',
+      'Older FTHRClips installation found',
+      'An older per-user FTHRClips test installation is still registered.',
       'Select this only if you want to remove that obsolete installation. ' +
       'It removes its exact install folder, registry entry, and its two known ' +
       'per-user Start Menu shortcuts. It never removes clips or current settings.',
       False, False);
-    LegacyCleanupPage.Add('Remove the obsolete per-user FTHR test installation');
+    LegacyCleanupPage.Add('Remove the obsolete per-user FTHRClips test installation');
     LegacyCleanupPage.Values[0] := False;
     ApplyPageSurface(LegacyCleanupPage);
     LegacyCleanupPage.CheckListBox.Font.Name := 'Segoe UI';
@@ -1340,7 +1340,7 @@ begin
   if CheckForMutexes(FTHRMutex) then begin
       Log('Legacy cleanup skipped: FTHRClips is still running.');
     if not WizardSilent then
-      MsgBox('The old FTHR installation is still running, so it was left in place. ' +
+      MsgBox('The old FTHRClips installation is still running, so it was left in place. ' +
         'Close FTHRClips and run this installer again to remove it.',
         mbInformation, MB_OK);
     exit;
@@ -1356,11 +1356,11 @@ begin
     DeleteFile(AddBackslash(ProgramsDir) + 'FTHR Clips.lnk');
     DeleteFile(AddBackslash(ProgramsDir) + 'Uninstall FTHR Clips.lnk');
     RemoveDir(ProgramsDir);
-    Log('Removed the selected legacy per-user FTHR installation.');
+    Log('Removed the selected legacy per-user FTHRClips installation.');
   end else begin
     Log('Legacy cleanup failed without removing its registry record.');
     if not WizardSilent then
-      MsgBox('The old FTHR installation could not be removed and was left registered. ' +
+      MsgBox('The old FTHRClips installation could not be removed and was left registered. ' +
         'No clips or settings were touched.', mbError, MB_OK);
   end;
 end;
@@ -1538,7 +1538,7 @@ begin
       Arguments, '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
   if Result then Result := ExitCode = 0;
   if not Result then
-    Log('FTHR uninstall ' + Phase + ' failed; uninstall stopped before removing application files.');
+    Log('FTHRClips uninstall ' + Phase + ' failed; uninstall stopped before removing application files.');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -1551,7 +1551,7 @@ begin
       Abort;
     end;
     if not RunUninstallCleanup('Cleanup') then begin
-      SuppressibleMsgBox('Some FTHR data could not be cleaned up. ' +
+      SuppressibleMsgBox('Some FTHRClips data could not be cleaned up. ' +
         'Close any programs using its files and run uninstall again. ' +
         'The application remains installed so you can retry.', mbError, MB_OK, IDOK);
       Abort;

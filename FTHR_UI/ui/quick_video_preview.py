@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QUrl, Signal, Slot, Qt
+from PySide6.QtCore import QRectF, QUrl, Signal, Slot, Qt
 from PySide6.QtGui import QColor, QVector4D
 from PySide6.QtQuick import QSGRendererInterface
 from PySide6.QtQuickWidgets import QQuickWidget
@@ -46,6 +46,9 @@ class QuickVideoPreview(QQuickWidget):
     def resume_resources(self):
         # Qt reconstructs nodes on show while preserving QML state and sink.
         self.quickWindow().setPersistentSceneGraph(False)
+
+    def display_rect(self):
+        return QRectF(self.rootObject().property('displayRect'))
 
     def videoSink(self):
         return self.rootObject().property('videoSink')

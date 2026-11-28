@@ -115,7 +115,8 @@ def next_available_output_path(
                 name = f'{token:0{stem_budget}x}{suffix}'
                 compact_attempts += 1
         candidate = directory / name
-        if not os.path.lexists(candidate):
+        if (not os.path.lexists(candidate)
+                and not os.path.lexists(str(candidate) + '.overlay-layout.json')):
             return candidate
 
 

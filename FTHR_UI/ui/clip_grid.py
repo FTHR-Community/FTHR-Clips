@@ -1573,7 +1573,15 @@ class ClipThumbnail(QFrame):
         elif action == rename_action:
             self._begin_rename()
         elif action == explorer_action:
-            _show_in_file_manager(self.file_path)
+            reveal = self.file_path
+            if os.path.isfile(reveal + '.overlay-layout.json'):
+                if os.path.isfile(reveal + '.overlay-preview.mp4'):
+                    reveal += '.overlay-preview.mp4'
+                else:
+                    FthrMessageDialog.information(
+                        self, 'Editable overlays',
+                        'Your overlays are saved separately. Export the clip to get a video with overlays included.')
+            _show_in_file_manager(reveal)
         elif action == copy_action:
             QApplication.clipboard().setText(self.file_path)
         elif action == edit_tags_action and callable(self._tag_edit_handler):

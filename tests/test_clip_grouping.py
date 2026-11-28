@@ -302,7 +302,7 @@ def test_background_save_uses_persisted_group(monkeypatch, tmp_path):
         _shutdown_requested=False,
         _shutdown_complete=False,
         _capture_health_snapshot=None,
-        capture_card=SimpleNamespace(show_error=lambda: None),
+        capture_card=SimpleNamespace(show_error=lambda _detail='': None),
         push_error=lambda *_args, **_kwargs: None,
         _set_status=lambda *_args, **_kwargs: None,
         _last_save_request=0.0,

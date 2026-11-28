@@ -10,6 +10,7 @@ import ctypes
 import ctypes.wintypes as wintypes
 import json
 import math
+import ntpath
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -419,6 +420,14 @@ _GAME_PATH_MARKERS = (
     '\\ubisoft game launcher\\games\\',
 )
 
+# Mirrors the protected executable identities used by Windows capture.
+_PROTECTED_GAME_EXECUTABLES = frozenset({
+    'valorant.exe', 'valorant-win64-shipping.exe', 'r5apex.exe',
+    'fortniteclient-win64-shipping.exe', 'rainbowsix.exe', 'rainbowsix_be.exe',
+    'escapefromtarkov.exe', 'destiny2.exe', 'tslgame.exe', 'thefinals.exe',
+    'deltaforceclient-win64-shipping.exe',
+})
+
 
 def _normalise_executable_path(path: str) -> str:
     value = str(path or '').strip()
@@ -546,7 +555,8 @@ def crop_profile_for_window(
 
 
 def is_probable_game(window: Optional[GameWindow],
-                     custom_game_rules: object = ()) -> bool:
+                     custom_game_rules: object = (), *,
+                     allow_borderless_fallback: bool = True) -> bool:
     """Apply conservative, deterministic game heuristics to a window."""
     if window is None or not window.hwnd or not window.pid:
         return False
@@ -574,6 +584,8 @@ def is_probable_game(window: Optional[GameWindow],
         return True
     if any(marker in class_name for marker in _GAME_WINDOW_CLASS_MARKERS):
         return True
+    if not allow_borderless_fallback:
+        return ntpath.basename(path) in _PROTECTED_GAME_EXECUTABLES
 
     # The final borderless/fullscreen fallback is intentionally fail-closed
     # when process metadata is unavailable. A shell/input surface with a

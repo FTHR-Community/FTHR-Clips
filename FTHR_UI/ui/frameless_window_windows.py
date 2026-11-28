@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import ctypes
+from ctypes import wintypes
+import math
+import sys
 from typing import Any
 
-from PySide6.QtCore import QPoint, QRect
+from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractSpinBox, QComboBox, QLineEdit, QSlider,
     QWidget,
@@ -16,6 +19,74 @@ from core.windows_dpi import BASE_DPI, dpi_for_window
 HT_LEFT, HT_RIGHT, HT_TOP, HT_TOPLEFT, HT_TOPRIGHT = 10, 11, 12, 13, 14
 HT_BOTTOM, HT_BOTTOMLEFT, HT_BOTTOMRIGHT, HT_CAPTION = 15, 16, 17, 2
 HT_CLIENT = 1
+HT_MAXBUTTON = 9
+
+_WM_NCCALCSIZE = 0x0083
+_WM_NCHITTEST = 0x0084
+_WM_NCMOUSEMOVE = 0x00A0
+_WM_NCMOUSELEAVE = 0x02A2
+_WM_MOUSEMOVE = 0x0200
+_WM_CANCELMODE = 0x001F
+
+
+def snap_window_flags(fallback: Qt.WindowType) -> Qt.WindowType:
+    """Use Qt's native resizable window state on Windows with custom chrome."""
+    if sys.platform != 'win32':
+        return fallback
+    return (Qt.WindowType.Window | Qt.WindowType.WindowTitleHint
+            | Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowMinMaxButtonsHint
+            | Qt.WindowType.WindowCloseButtonHint)
+
+
+def windows_native_message(event_type, message) -> wintypes.MSG | None:
+    if event_type == b'windows_generic_MSG' and (address := int(message)):
+        return wintypes.MSG.from_address(address)
+    return None
+
+
+def _expand_client_titlebar(msg: wintypes.MSG) -> None:
+    # Remove the caption while keeping the same resizable frame on all sides.
+    # Windows places that invisible frame past the work area when maximized.
+    rect = wintypes.RECT.from_address(msg.lParam)
+    top, bottom = rect.top, rect.bottom
+    user32 = ctypes.windll.user32
+    default_window_proc = user32.DefWindowProcW
+    default_window_proc.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+    ]
+    default_window_proc.restype = ctypes.c_ssize_t
+    default_window_proc(msg.hWnd, msg.message, msg.wParam, msg.lParam)
+    rect.top = top + bottom - rect.bottom
+
+
+def snap_window_event(
+        window: QWidget, msg: wintypes.MSG | None, *, titlebar_height: int,
+        maximize_button: QAbstractButton | None = None,
+) -> tuple[bool, int]:
+    if msg is None:
+        return False, 0
+
+    if msg.message == _WM_NCCALCSIZE and msg.wParam and msg.lParam:
+        # Qt uses a borderless Win32 style for its own fullscreen transition.
+        if not window.isFullScreen():
+            _expand_client_titlebar(msg)
+            return True, 0
+    elif msg.message == _WM_NCHITTEST and not window.isFullScreen():
+        x, y = decode_nchittest_point(msg.lParam)
+        hit = native_hit_test(window, x, y, titlebar_height=titlebar_height,
+                              maximize_button=maximize_button)
+        if hit is not None:
+            return True, hit
+    elif (maximize_button is not None and not window.isFullScreen()
+          and msg.message in (
+              _WM_NCMOUSEMOVE, _WM_NCMOUSELEAVE, _WM_MOUSEMOVE, _WM_CANCELMODE)):
+        # The shell sees non-client mouse input over this button. Update the
+        # custom Qt highlight without consuming the message or native click.
+        hover = msg.message == _WM_NCMOUSEMOVE and msg.wParam == HT_MAXBUTTON
+        if hover != maximize_button.underMouse():
+            maximize_button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, hover)
+            maximize_button.update()
+    return False, 0
 
 
 def start_system_move(window: Any) -> bool:
@@ -90,8 +161,8 @@ def physical_client_to_logical(client_x: int, client_y: int, dpi: int,
     ratio = (device_pixel_ratio if device_pixel_ratio is not None
              else max(1, int(dpi)) / BASE_DPI)
     scale = 1.0 / max(0.01, float(ratio))
-    return QPoint(round(int(client_x) * scale),
-                  round(int(client_y) * scale))
+    return QPoint(math.floor(int(client_x) * scale),
+                  math.floor(int(client_y) * scale))
 
 
 def classify_native_hit(
@@ -161,10 +232,11 @@ def native_hit_test(
         *,
         titlebar_height: int,
         resize_border: int = 6,
+        maximize_button: QAbstractButton | None = None,
 ) -> int | None:
     """Own frameless hit regions; defer only if native geometry is unavailable."""
     rect = get_window_rect(window)
-    if rect is None:
+    if rect is None or not rect.contains(screen_x, screen_y):
         return None
     dpi = dpi_for_window(window)
     physical_client = screen_to_client_physical(window, screen_x, screen_y)
@@ -177,9 +249,21 @@ def native_hit_test(
     logical_client = physical_client_to_logical(
         physical_client.x(), physical_client.y(), dpi,
         device_pixel_ratio=scale)
-    interactive = _is_interactive(window.childAt(logical_client))
+    # Windows owns hit testing in the remaining invisible system frame.
+    if not window.rect().contains(logical_client):
+        return None
+    # The resize grip also extends into the visible client area. On a
+    # decorated Win32 window, the outer frame can be entirely invisible.
+    client_rect = QRect(
+        screen_x - physical_client.x(), screen_y - physical_client.y(),
+        round(window.width() * scale), round(window.height() * scale))
+    widget = window.childAt(logical_client)
+    if (widget is not None and maximize_button is not None and maximize_button.isEnabled()
+            and (widget is maximize_button or maximize_button.isAncestorOf(widget))):
+        return HT_MAXBUTTON
+    interactive = _is_interactive(widget)
     return classify_native_hit(
-        rect, screen_x, screen_y,
+        client_rect, screen_x, screen_y,
         client_y=physical_client.y(),
         titlebar_height_physical=max(1, round(int(titlebar_height) * scale)),
         resize_border_physical=max(1, round(int(resize_border) * scale)),

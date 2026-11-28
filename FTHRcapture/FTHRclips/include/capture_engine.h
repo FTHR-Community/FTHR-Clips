@@ -87,6 +87,9 @@ namespace fthr {
         uintptr_t       target_hwnd  = 0;  // non-zero only when capture_mode == WINDOW
         WindowsCaptureBackendPreference capture_backend_preference =
             WindowsCaptureBackendPreference::Auto;
+        FullscreenGameCapture fullscreen_game_capture = FullscreenGameCapture::Off;
+        ObsGameCaptureMode obs_game_capture = ObsGameCaptureMode::LegacyMinecraft;
+        uint32_t obs_game_target_pid = 0;
 
         // How to fit non-native target resolutions in the encoded clip.
         //   STRETCH = scale to target dims, may distort if aspect differs (legacy default).
@@ -207,11 +210,7 @@ namespace fthr {
         const ActiveReplayCapability& GetActiveReplayCapability() const {
             return active_replay_capability_;
         }
-        uint32_t GetCaptureHealthFlags() const {
-            const uint32_t flags = capture_health_flags_.load();
-            return replay_storage_ && !replay_storage_->healthy()
-                ? flags | CAPTURE_HEALTH_BACKEND_FAILED : flags;
-        }
+        uint32_t GetCaptureHealthFlags() const;
         bool HasReplayMemoryFailure() const {
             return replay_memory_failed_.load()
                 || (replay_storage_ && !replay_storage_->healthy());
@@ -238,7 +237,7 @@ namespace fthr {
         // Thread entry points
         void CaptureThread();       // dispatches to WGC or DXGI
         void CaptureThreadWGC();    // WGC fixed-cadence image sampler
-        void CaptureThreadMinecraftJava();
+        void CaptureThreadObsGame();
         void ReplayStallWatchdogThread();
         void SaveClipThread();
 
@@ -257,7 +256,8 @@ namespace fthr {
         bool InitializeWGC();             // WGC capture of the resolved desktop monitor
         bool InitializeWindowCapture();   // WGC window/game capture
         bool InitializeWindowCaptureDevice(HWND hwnd, bool observe_display_hdr);
-        bool InitializeMinecraftJavaCapture();
+        bool ResolveWindowMonitor(HWND hwnd);
+        bool InitializeObsGameCapture();
         // Returns true when the required WGC session is usable. Borderless is
         // best effort; callers retain the requested WGC target when its optional
         // opt-out is unavailable or denied.
@@ -269,9 +269,9 @@ namespace fthr {
         void InvalidateDxgiReplayCache() noexcept;
         bool EnsureDxgiReplayTexture(const D3D11_TEXTURE2D_DESC& source);
         bool RecoverDxgiDuplication(
-            const char* api_call, HRESULT trigger);
+            const char* api_call, HRESULT trigger, dxgi::RecoveryEpisode& episode);
         dxgi::RecoveryAttemptResult TryRecreateDxgiDuplication(
-            uint32_t attempt, std::string& detail);
+            uint32_t attempt, std::string& detail, bool& game_left_fullscreen);
         bool WaitForDxgiRecoveryBackoff(uint32_t delay_ms) const;
         bool ValidateCaptureTexture(
             ID3D11Texture2D* texture, const char* backend_name);
@@ -331,8 +331,8 @@ namespace fthr {
         float             sdr_reference_white_ = 1.0f;
         struct WGCState;                        // defined in capture_engine.cpp
         std::unique_ptr<WGCState> wgc_state_;
-        struct MinecraftJavaState;
-        std::unique_ptr<MinecraftJavaState> minecraft_java_state_;
+        struct ObsGameState;
+        std::unique_ptr<ObsGameState> obs_game_state_;
         std::mutex              wgc_frame_mutex_;
         std::condition_variable wgc_frame_cv_;
         std::atomic<bool>       monitor_source_invalidated_{false};
@@ -353,6 +353,13 @@ namespace fthr {
         uint32_t  crop_height_;
         uintptr_t target_hwnd_;  // 0 = desktop mode; non-zero = window capture mode
         bool focus_gated_ = false;
+        bool fullscreen_game_capture_ = false;
+        bool game_window_tracking_ = false;
+        bool game_dxgi_retry_available_ = false;
+        bool tried_game_dxgi_ = false;
+        bool prefer_dxgi_on_fullscreen_entry_ = false;
+        std::atomic<bool> request_game_dxgi_{false};
+        std::atomic<int64_t> stalled_wgc_source_qpc_{-1};
         WindowCaptureIdentity window_source_identity_;
         std::shared_ptr<ReplayPauseClock> replay_pause_clock_;
         std::atomic<int64_t> replay_audio_origin_100ns_{0};

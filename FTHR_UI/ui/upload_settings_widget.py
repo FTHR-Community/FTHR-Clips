@@ -406,8 +406,8 @@ class UploadSettingsWidget(QWidget):
         sftp_body.addWidget(self.sftp_public_check)
         note = QLabel(
             'Leave Host key blank to use a trusted key from your SSH known_hosts file or a key '
-            'previously verified by FTHR. For a new host, enter the SHA256 fingerprint from '
-            'the server operator and test once; FTHR remembers the verified key. '
+            'previously verified by FTHRClips. For a new host, enter the SHA256 fingerprint from '
+            'the server operator and test once; FTHRClips remembers the verified key. '
             'Unknown or changed keys are rejected before sending credentials. '
             'Passwords are saved in Windows Credential Manager. Files get unique names. '
             'For sharing links, enter the HTTPS address that serves this exact remote folder. '
@@ -430,11 +430,19 @@ class UploadSettingsWidget(QWidget):
         self.test_btn.clicked.connect(self._on_test_connection)
         test_row.addWidget(self.test_btn)
         self._test_status = QLabel('Not tested')
-        set_theme_style(self._test_status, lambda: (label_body(Colors.TEXT_MUTED, Fonts.SIZE_BODY)))
-        test_row.addWidget(self._test_status)
+        self._test_status.setTextFormat(Qt.TextFormat.PlainText)
+        self._test_status.setWordWrap(True)
+        set_theme_style(self._test_status, lambda: label_body(Colors.TEXT_MUTED, Fonts.SIZE_BODY))
+        self._connection_error = ''
+        self._connection_details = QPushButton('Technical details')
+        set_theme_style(self._connection_details, button_outline_qss)
+        self._connection_details.clicked.connect(self._show_connection_details)
+        self._connection_details.hide()
+        test_row.addWidget(self._connection_details)
         test_row.addStretch()
         body.addSpacing(12)
         body.addLayout(test_row)
+        body.addWidget(self._test_status)
 
         body.addSpacing(24)
         body.addWidget(_section_header('Auto Upload'))
@@ -490,6 +498,7 @@ class UploadSettingsWidget(QWidget):
         body.addWidget(self.auto_delete_check)
         body.addSpacing(24)
         self._save_error = QLabel()
+        self._save_error.setTextFormat(Qt.TextFormat.PlainText)
         self._save_error.setWordWrap(True)
         set_theme_style(self._save_error, lambda: label_body(Colors.ERROR, Fonts.SIZE_BODY))
         self._save_error.hide()
@@ -752,6 +761,7 @@ class UploadSettingsWidget(QWidget):
         self._save_error.show()
 
     def _on_test_connection(self) -> None:
+        self._clear_connection_details()
         provider = self.provider_combo.currentData() or 'catbox'
         if not self._ensure_provider_ready(provider):
             return
@@ -813,6 +823,7 @@ class UploadSettingsWidget(QWidget):
         for key, value in values.items():
             self.sftp_fields[key].setText(value)
         self.sftp_public_check.setChecked(False)
+        self._clear_connection_details()
         self._test_status.setText('VaultScope login filled in. Test the connection when ready.')
         self._schedule_save()
 
@@ -830,6 +841,7 @@ class UploadSettingsWidget(QWidget):
             ok, message = False, 'Enable the Upload Extension before managing saved credentials.'
         if ok:
             self.sftp_fields['sftp_password'].clear()
+            self._clear_connection_details()
             self._test_status.setText('Saved SFTP password removed')
         else:
             FthrMessageDialog.warning(self, 'SFTP password', message)
@@ -839,11 +851,23 @@ class UploadSettingsWidget(QWidget):
         message = str(message or '').strip()
         if not ok and not message:
             message = 'The upload provider did not return a reason.'
-        self._test_status.setText(message)
-        set_theme_style(self._test_status, lambda ok=ok: (label_body(
-            Colors.SUCCESS if ok else Colors.ERROR, Fonts.SIZE_BODY)))
+        self._connection_error = '' if ok else message
+        self._connection_details.setVisible(not ok)
+        self._test_status.setText(
+            message if ok else 'Could not connect. Check the provider settings and try again.')
+        set_theme_style(self._test_status, lambda ok=ok: label_body(
+            Colors.SUCCESS if ok else Colors.ERROR, Fonts.SIZE_BODY))
         if not ok:
             self.connection_failed.emit(message)
+
+    def _clear_connection_details(self) -> None:
+        self._connection_error = ''
+        self._connection_details.hide()
+        set_theme_style(self._test_status, lambda: label_body(Colors.TEXT_MUTED, Fonts.SIZE_BODY))
+
+    def _show_connection_details(self) -> None:
+        FthrMessageDialog.warning(
+            self, 'Upload connection failed', self._connection_error, plain_text=True)
 
 
 

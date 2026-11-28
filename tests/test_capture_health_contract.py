@@ -44,6 +44,11 @@ def test_typed_health_flag_values_match_python_and_both_engines() -> None:
         "CAPTURE_HEALTH_BACKEND_FAILED": int(CaptureHealthFlag.BACKEND_FAILED),
         "CAPTURE_HEALTH_CONTENT_SUSPECT": int(CaptureHealthFlag.CONTENT_SUSPECT),
         "CAPTURE_HEALTH_PAUSED": int(CaptureHealthFlag.PAUSED),
+        "CAPTURE_HEALTH_RECONFIGURE_REQUIRED": int(CaptureHealthFlag.RECONFIGURE_REQUIRED),
+        "CAPTURE_HEALTH_TRY_GAME_DXGI": int(CaptureHealthFlag.TRY_GAME_DXGI),
+        "CAPTURE_HEALTH_GAME_DXGI": int(CaptureHealthFlag.GAME_DXGI),
+        "CAPTURE_HEALTH_TRY_GAME_WGC": int(CaptureHealthFlag.TRY_GAME_WGC),
+        "CAPTURE_HEALTH_WGC_SOURCE_STALLED": int(CaptureHealthFlag.WGC_SOURCE_STALLED),
     }
     for header in (
         WINDOWS / "include" / "shared_memory.h",
@@ -52,12 +57,3 @@ def test_typed_health_flag_values_match_python_and_both_engines() -> None:
         for bit, (name, value) in enumerate(expected.items()):
             assert value == 1 << bit
             assert f"{name}=1u<<{bit}" in compact
-
-
-
-
-def test_windows_reconfiguration_bit_matches_python():
-    import re
-    text = (WINDOWS / 'include' / 'shared_memory.h').read_text()
-    assert re.search(r'CAPTURE_HEALTH_RECONFIGURE_REQUIRED\s*=\s*1u << 5', text)
-    assert int(CaptureHealthFlag.RECONFIGURE_REQUIRED) == 32

@@ -31,7 +31,7 @@ try {{
         try {{
             $remaining = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
             if (-not $owner.WaitForExit($remaining)) {{
-                throw 'FTHR did not fully exit. Installation was not started.'
+                throw 'FTHRClips did not fully exit. Installation was not started.'
             }}
         }} finally {{ $owner.Dispose() }}
     }}

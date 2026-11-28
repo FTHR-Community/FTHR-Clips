@@ -865,7 +865,7 @@ def test_save_reentrant_response_cannot_reach_native_command(tmp_path, monkeypat
     host._set_status = lambda *_a, **_k: None
     host.push_error = lambda *_a, **_k: None
     host.capture_card = SimpleNamespace(
-        show_error=lambda: None, show_clip=lambda *_a, **_k: None)
+        show_error=lambda _detail='': None, show_clip=lambda *_a, **_k: None)
     monkeypatch.setattr(main, 'clips_directory_from', lambda _settings: tmp_path)
     monkeypatch.setattr(
         main, 'evaluate_save_admission',

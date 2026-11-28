@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
 from PySide6.QtGui import QColor, QImage, QPixmap
 from PySide6.QtMultimedia import QMediaPlayer
 
@@ -515,3 +516,233 @@ def test_scrubbing_during_playback_reschedules_cancelled_filmstrip(
     assert viewer._timeline_prepare_timer.isActive()
     assert viewer._timeline_prepare_timer.interval() == 750
     viewer._teardown_player()
+
+def test_editor_overlay_canvas_moves_and_resizes_in_shared_history(
+        monkeypatch, qtbot, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication, QComboBox
+    from core import editable_overlays
+    from core.editable_overlays import (
+        load_editable_layout, overlay_asset_path, save_editable_layout,
+    )
+
+    monkeypatch.setattr(ClipViewer, '_prepare_initial_media_source', lambda self: None)
+    source = tmp_path / 'edit.mp4'
+    lower, upper = '.overlay-image-1.png', '.overlay-image-2.png'
+    first = {'x': .1, 'y': .1, 'w': .5, 'h': .4}
+    second = {'x': .2, 'y': .1, 'w': .4, 'h': .4}
+    save_editable_layout(source, {
+        'version': 1, 'width': 1920, 'height': 1080,
+        'layers': [
+            {'suffix': lower, 'rect': first, 'fit': 'stretch'},
+            {'suffix': upper, 'rect': second, 'fit': 'fit'},
+        ],
+    })
+    for suffix, color in ((lower, '#bb11ff'), (upper, '#aaee22')):
+        pixmap = QPixmap(100, 100)
+        pixmap.fill(QColor(color))
+        assert pixmap.save(str(overlay_asset_path(source, suffix)))
+
+    viewer = _viewer(monkeypatch, qtbot, str(source))
+    viewer.show()
+    qtbot.waitUntil(viewer.isVisible)
+    QApplication.processEvents()
+    overlay = viewer.video_widget.editable_overlays
+    try:
+        bounds = viewer._editable_overlay_bounds()
+        box, content, _ = overlay._image_geometry(
+            overlay._layout['layers'][1], bounds, overlay._images[upper])
+        assert abs(content.width() - content.height()) <= 1
+        assert box.width() > content.width()
+        assert overlay._active == ''
+        assert all(combo.accessibleName() != 'Position overlay layer'
+                   for combo in viewer.findChildren(QComboBox))
+        padding = QPoint(round((box.left() + content.left()) / 2), round(content.center().y()))
+        assert overlay._layer_at(padding, bounds)[0]['suffix'] == lower
+
+        def to_window(point):
+            return overlay.mapTo(viewer, point)
+
+        start = content.center().toPoint()
+        assert QApplication.widgetAt(overlay.mapToGlobal(start)) is overlay
+        window = viewer.windowHandle()
+        end = start + QPoint(36, 18)
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, pos=to_window(start))
+        QTest.mouseMove(window, to_window(end))
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, pos=to_window(end))
+        assert overlay._active == upper
+        layers = load_editable_layout(source)['layers']
+        moved = layers[1]['rect']
+        assert layers[0]['rect'] == first
+        bounds = viewer._editable_overlay_bounds()
+        assert moved['x'] == round(second['x'] + 36 / bounds.width(), 4)
+        assert moved['y'] == round(second['y'] + 18 / bounds.height(), 4)
+
+        viewer._effect_sliders['contrast'].setValue(17)
+        _, content, _ = overlay._image_geometry(layers[1], bounds, overlay._images[upper])
+        corner = content.bottomRight().toPoint() - QPoint(3, 3)
+        end = corner + QPoint(40, 40)
+        QTest.mousePress(window, Qt.MouseButton.LeftButton, pos=to_window(corner))
+        QTest.mouseMove(window, to_window(end))
+        QTest.mouseRelease(window, Qt.MouseButton.LeftButton, pos=to_window(end))
+        resized = load_editable_layout(source)['layers'][1]['rect']
+        assert resized['x'] == moved['x']
+        assert resized['w'] > moved['w']
+        assert resized['h'] > moved['h']
+        assert abs(resized['w'] / resized['h'] - moved['w'] / moved['h']) < .001
+
+        def saved_rect():
+            return load_editable_layout(source)['layers'][1]['rect']
+
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        shift = Qt.KeyboardModifier.ShiftModifier
+        assert viewer.undo_btn.isEnabled()
+        assert not viewer.redo_btn.isEnabled()
+        external = dict(first, x=.08)
+        editable_overlays.update_editable_positions(source, {lower: external})
+
+        saved_layout = load_editable_layout(source)
+        without_upper = dict(saved_layout, layers=saved_layout['layers'][:1])
+        save_editable_layout(source, without_upper)
+        with qtbot.waitSignal(viewer.export_error, timeout=1000):
+            viewer._persist_editable_overlay_move(upper, dict(resized, y=.01))
+        with qtbot.waitSignal(viewer.export_error, timeout=1000):
+            QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl)
+        assert load_editable_layout(source) == without_upper
+        assert not viewer.redo_btn.isEnabled()
+        save_editable_layout(source, saved_layout)
+
+        QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl)
+        assert saved_rect() == moved
+        assert viewer._effects['contrast'] == 17
+        assert viewer.redo_btn.isEnabled()
+
+        viewer.undo_btn.click()
+        assert viewer._effects['contrast'] == 0
+        assert saved_rect() == moved
+        assert load_editable_layout(source)['layers'][0]['rect'] == external
+        QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl)
+        assert saved_rect() == second
+        assert not viewer.undo_btn.isEnabled()
+
+        QTest.keyClick(overlay, Qt.Key.Key_Y, ctrl)
+        assert saved_rect() == moved
+        viewer.redo_btn.click()
+        assert viewer._effects['contrast'] == 17
+        QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl | shift)
+        assert saved_rect() == resized
+        assert overlay._layout['layers'][1]['rect'] == resized
+        assert overlay._layout['layers'][0]['rect'] == external
+        assert not viewer.redo_btn.isEnabled()
+    finally:
+        viewer._teardown_player()
+
+
+def test_backspace_removes_webcam_and_timeline_selection_independently(monkeypatch, qtbot, tmp_path):
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from core.editable_overlays import CAMERA_SUFFIX, load_editable_layout, overlay_asset_path, save_editable_layout
+    from core.editor_overlay_export import capture_editor_overlay_export
+    from core.ffmpeg_tools import get_ffmpeg_exe
+    from test_editable_overlay_export import make_video
+
+    source = tmp_path / 'clip.mp4'
+    ffmpeg = get_ffmpeg_exe()
+    make_video(ffmpeg, source)
+    camera = overlay_asset_path(source, CAMERA_SUFFIX)
+    make_video(ffmpeg, camera)
+    save_editable_layout(source, dict(version=1, width=128, height=96, layers=[
+        dict(suffix=CAMERA_SUFFIX, rect=dict(x=.1, y=.1, w=.4, h=.4))]))
+    monkeypatch.setattr(ClipViewer, '_prepare_initial_media_source', lambda self: None)
+    viewer = _viewer(monkeypatch, qtbot, str(source))
+    viewer.show()
+    viewer.activateWindow()
+    overlay = viewer.video_widget.editable_overlays
+    try:
+        qtbot.waitUntil(lambda: CAMERA_SUFFIX in overlay._images)
+        bounds = viewer._editable_overlay_bounds()
+        layer = overlay._layout['layers'][0]
+        target = overlay._display_rect(bounds, layer['rect']).center().toPoint()
+        qtbot.mouseClick(overlay, Qt.MouseButton.LeftButton, pos=target)
+        text = viewer._tag_edit
+        text.setText('tag')
+        text.setCursorPosition(3)
+        QTest.keyClick(text, Qt.Key.Key_Backspace)
+        assert text.text() == 'ta'
+        assert capture_editor_overlay_export(source) is not None
+        QTest.keyClick(overlay, Qt.Key.Key_Backspace)
+        assert load_editable_layout(source)['layers'][0]['removed']
+        assert overlay._layer_at(target, bounds)[0] is None
+        assert capture_editor_overlay_export(source) is None
+        assert camera.is_file()
+        ctrl = Qt.KeyboardModifier.ControlModifier
+        QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl)
+        assert not load_editable_layout(source)['layers'][0].get('removed')
+        assert capture_editor_overlay_export(source).assets[0][0] == camera
+        QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl | Qt.KeyboardModifier.ShiftModifier)
+        assert capture_editor_overlay_export(source) is None
+        QTest.keyClick(overlay, Qt.Key.Key_Z, ctrl)
+
+        timeline = viewer.trim_slider
+        timeline.set_playhead(.5)
+        assert timeline.split_at_playhead()
+        qtbot.mouseClick(timeline, Qt.MouseButton.LeftButton,
+                         pos=QPoint(round(timeline.width() * .3), timeline.height() - 8))
+        QTest.keyClick(timeline, Qt.Key.Key_Backspace)
+        assert timeline.segments[timeline.selected_segment].deleted
+        assert capture_editor_overlay_export(source) is not None
+    finally:
+        viewer._teardown_player()
+
+
+@pytest.mark.parametrize('still', (False, True))
+def test_camera_frame_stream_only_stops_for_explicit_still_metadata(qtbot, tmp_path, still):
+    import subprocess
+
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QWidget
+
+    from core.editable_overlays import CAMERA_SUFFIX, overlay_asset_path
+    from core.ffmpeg_tools import get_ffmpeg_exe
+    from ui.editable_overlay_preview import EditableOverlayPreview
+
+    ffmpeg = get_ffmpeg_exe()
+    source = tmp_path / 'edit.mp4'
+    subprocess.run([
+        ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=red:size=96x64:rate=15:d=1',
+        '-f', 'lavfi', '-i', 'color=blue:size=96x64:rate=15:d=1',
+        '-filter_complex', 'concat=n=2:v=1:a=0', '-c:v', 'mpeg4',
+        str(overlay_asset_path(source, CAMERA_SUFFIX)),
+    ], check=True, timeout=10, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    layer = {
+        'suffix': CAMERA_SUFFIX, 'kind': 'camera',
+        'rect': {'x': 0, 'y': 0, 'w': .4, 'h': .4}, 'fit': 'fit',
+        'opacity': 100, 'offset_seconds': .2,
+    }
+    preview = EditableOverlayPreview(
+        parent, source, {'width': 1920, 'height': 1080, 'layers': [dict(layer, still=still)]},
+        ffmpeg, lambda: QRect(0, 0, 640, 360))
+    try:
+        worker = preview._videos[CAMERA_SUFFIX]
+        assert worker._requested is None
+        preview.seek(200)
+        qtbot.waitUntil(lambda: CAMERA_SUFFIX in preview._images, timeout=5000)
+        initial = preview._images[CAMERA_SUFFIX].cacheKey()
+        preview.seek(1600)
+        if still:
+            qtbot.waitUntil(lambda: not worker._thread.is_alive(), timeout=5000)
+            assert preview._images[CAMERA_SUFFIX].cacheKey() == initial
+        else:
+            qtbot.waitUntil(
+                lambda: preview._images[CAMERA_SUFFIX].cacheKey() != initial, timeout=5000)
+            center = preview._images[CAMERA_SUFFIX].toImage().pixelColor(40, 40)
+            assert center.blue() > 200
+            preview.seek(200)
+            qtbot.waitUntil(
+                lambda: preview._images[CAMERA_SUFFIX].toImage().pixelColor(40, 40).red() > 200,
+                timeout=5000)
+    finally:
+        preview.close()

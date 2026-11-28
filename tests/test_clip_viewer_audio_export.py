@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from array import array
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -483,3 +485,114 @@ def test_mixed_export_is_transactional_and_preserve_mapping_keeps_stems(tmp_path
         '-map', '0:v?', '-map', '0:a?', '-c', 'copy', str(preserved),
     ], check=True, capture_output=True, timeout=30)
     assert _audio_stream_count(preserved) == 2
+
+
+def _queued_export_viewer(tmp_path, source, quality, kept_range, *, audio_sources=()):
+    errors = []
+    viewer = SimpleNamespace(
+        clip_path=str(source), sm={'clips_directory': str(tmp_path)},
+        duration_ms=2000, _kept_segments_seconds=lambda: [kept_range],
+        export_quality_combo=SimpleNamespace(currentData=lambda: quality),
+        _speed_rate=1., _crop_rect=None, _effects={}, _stretch_ratio=1., _stretch_size=None,
+        _playback_sources=audio_sources, export_error=SimpleNamespace(emit=lambda *args: errors.append(args)),
+        _update_export_jobs_status=lambda: None, export_btn=SimpleNamespace(setText=lambda _: None))
+    viewer._build_export_cmd = MethodType(ClipViewer._build_export_cmd, viewer)
+    return viewer, errors
+
+
+@pytest.mark.parametrize('quality,kept_range,codec', [
+    ('quality', (0., 2.), 'mpeg4'),
+    ('quality', (1.2, 1.7), 'h264'),
+    ('lossless', (0., 2.), 'mpeg4'),
+    ('lossless', (1.2, 1.7), 'ffv1'),
+])
+def test_editor_queued_export_preserves_full_remux_and_decodes_exact_cuts(
+        tmp_path, monkeypatch, quality, kept_range, codec):
+    from core import export_queue
+    from core.export_encoding import software_args
+    from core.ffmpeg_tools import get_ffmpeg_exe, get_ffprobe_exe
+
+    ffmpeg = get_ffmpeg_exe()
+    source = tmp_path / 'source.mp4'
+    _run_export_probe([
+        ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
+        "color=blue:s=96x64:r=20:d=2,drawbox=color=red:t=fill:enable='gte(t,1)'",
+        '-c:v', 'mpeg4', '-g', '200', '-sc_threshold', '0', str(source),
+    ])
+    monkeypatch.setattr(export_queue, 'choose_video_args',
+                        lambda binary, mode, *args, **kwargs: software_args(mode, binary))
+    tasks = []
+    submit = export_queue.submit
+    monkeypatch.setattr(export_queue, 'submit',
+                        lambda *args, **kwargs: tasks.append(submit(*args, **kwargs)))
+    viewer, errors = _queued_export_viewer(tmp_path, source, quality, kept_range)
+    ClipViewer._export_clip(viewer)
+    assert not errors
+    task, = tasks
+    task.thread.join(20)
+    assert task.done and task.result.succeeded, task.detail
+    result = _run_export_probe([
+        get_ffprobe_exe(), '-v', 'error', '-select_streams', 'v:0',
+        '-show_entries', 'stream=codec_name:format=duration', '-of', 'json', task.output])
+    metadata = json.loads(result.stdout)
+    assert metadata['streams'][0]['codec_name'] == codec
+    assert float(metadata['format']['duration']) == pytest.approx(kept_range[1] - kept_range[0], abs=.04)
+    first_frame = _run_export_probe([
+        ffmpeg, '-v', 'error', '-i', task.output, '-frames:v', '1',
+        '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-']).stdout
+    red, _, blue = first_frame[:3]
+    if kept_range[0]:
+        assert red > 200 and blue < 20
+    else:
+        assert blue > 200 and red < 20
+
+
+def test_editor_queued_export_claims_imported_audio_and_rejects_replacement(tmp_path, monkeypatch):
+    from core import export_queue
+    from ui import clip_viewer
+
+    source, imported = tmp_path / 'source.mp4', tmp_path / 'audio.wav'
+    source.write_bytes(b'source')
+    imported.write_bytes(b'audio')
+    viewer, errors = _queued_export_viewer(
+        tmp_path, source, 'quality', (0., 2.),
+        audio_sources=(PlaybackSource('external', 'Audio', 'track', 0, 0, media_path=str(imported)),))
+    tasks = []
+    submit = export_queue.submit
+    monkeypatch.setattr(export_queue, 'submit',
+                        lambda *args, **kwargs: tasks.append(submit(*args, **kwargs)))
+    monkeypatch.setattr(clip_viewer, 'get_ffmpeg_exe', lambda: 'ffmpeg')
+    export_queue.configure({})
+    with export_queue.export_slot(threading.Event()) as acquired:
+        assert acquired
+        ClipViewer._export_clip(viewer)
+        assert not errors
+        task, = tasks
+        assert not export_queue.begin_local_mutations((imported,))
+        imported.write_bytes(b'changed remotely')
+    task.thread.join(10)
+    assert task.done and not task.result.succeeded
+    assert 'Imported audio changed during export' in task.detail
+    assert not Path(task.output).exists()
+    assert export_queue.begin_local_mutations((imported,))
+    export_queue.end_local_mutations((imported,))
+
+
+def test_silent_multicut_keeps_consecutive_single_frame_segments(tmp_path):
+    from core.ffmpeg_tools import get_ffmpeg_exe, get_ffprobe_exe
+
+    ffmpeg = get_ffmpeg_exe()
+    source, output = tmp_path / 'source.mp4', tmp_path / 'output.mp4'
+    _run_export_probe([
+        ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=96x64:r=2:d=4',
+        '-c:v', 'mpeg4', str(source)])
+    command = ClipViewer._build_export_cmd(
+        SimpleNamespace(clip_path=str(source)), ffmpeg, 0., 3.5, str(output), None,
+        ['-c:v', 'mpeg4'], segments=[(0., .5), (1., 1.5), (2., 2.5), (3., 3.5)])
+    _run_export_probe(command)
+    result = _run_export_probe([
+        get_ffprobe_exe(), '-v', 'error', '-show_entries',
+        'stream=codec_type,nb_frames:format=duration', '-of', 'json', str(output)])
+    metadata = json.loads(result.stdout)
+    assert metadata['streams'] == [{'codec_type': 'video', 'nb_frames': '4'}]
+    assert float(metadata['format']['duration']) == pytest.approx(2.)

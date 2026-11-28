@@ -14,23 +14,21 @@ def _workflow() -> str:
     return WORKFLOW.read_text(encoding="utf-8")
 
 
-def test_linux_release_ci_fetches_and_uses_pinned_ffmpeg() -> None:
+def test_windows_release_ci_fetches_pinned_ffmpeg_before_tests() -> None:
     workflow = _workflow()
-    linux_job = workflow[workflow.index("  linux-engine:") : workflow.index(
-        "  windows-engine:"
-    )]
+    python_job = workflow[workflow.index("  python:"):workflow.index("  windows-engine:")]
+    windows_job = workflow[workflow.index("  windows-engine:"):workflow.index(
+        "  release-verification:")]
 
-    assert "fetch_third_party.py --ffmpeg-linux" in linux_job
-    assert "-DFTHR_FFMPEG_ROOT=${{ github.workspace }}" in linux_job
-    assert "ctest --test-dir" in linux_job
-    assert "verify_release_licenses.py --tree ." in linux_job
-    assert "git diff --exit-code" in linux_job
+    fetch = "python tools/fetch_third_party.py --ffmpeg"
+    assert python_job.index(fetch) < python_job.index("python -m pytest tests/")
+    assert windows_job.index(fetch) < windows_job.index("msbuild FTHRcapture")
 
 
 def test_windows_bundle_is_built_only_after_the_engine() -> None:
     workflow = _workflow()
     python_job = workflow[workflow.index("  python:") : workflow.index(
-        "  linux-engine:"
+        "  windows-engine:"
     )]
     windows_job = workflow[workflow.index("  windows-engine:") : workflow.index(
         "  release-verification:"
@@ -49,7 +47,7 @@ def test_windows_bundle_is_built_only_after_the_engine() -> None:
 
 def test_optional_sftp_tests_get_dependencies_and_a_real_windows_bundle() -> None:
     workflow = _workflow()
-    python_job = workflow[workflow.index('  python:'):workflow.index('  linux-engine:')]
+    python_job = workflow[workflow.index('  python:'):workflow.index('  windows-engine:')]
     windows_job = workflow[workflow.index('  windows-engine:'):workflow.index(
         '  release-verification:')]
     for job in (python_job, windows_job):
@@ -116,13 +114,13 @@ def test_release_ci_runs_response_and_exception_contracts() -> None:
     assert "verify_exception_handling.py" in release_job
 
 
-def test_platform_integration_branches_receive_push_and_pr_checks() -> None:
+def test_windows_branch_receives_push_and_pr_checks() -> None:
     triggers = _workflow().split("# No secrets", 1)[0]
     branch_lists = re.findall(r"branches: \[([^\]]+)\]", triggers)
     assert len(branch_lists) == 2
     for branch_list in branch_lists:
         branches = {branch.strip() for branch in branch_list.split(",")}
-        assert {"master", "windows", "linux", "linux-2.0", "experimental"} <= branches
+        assert branches == {"windows"}
 
 
 def test_windows_ci_executes_native_tests_and_builds_amd_helper() -> None:

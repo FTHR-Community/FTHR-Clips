@@ -1,9 +1,11 @@
 """Application-owned exports, shared admission control, and bounded shutdown."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+import os
 import subprocess
 import sys
 import threading
@@ -17,7 +19,9 @@ from core.hdr_color import sdr_command, probe_hdr
 from core.export_lifecycle import ExportJob, ExportResult, ExportState
 from core.field_diagnostics import DiagnosticError, emit_event
 from core.library_index import canonical_media_path
-from core.transactional_output import commit_staged_output, create_staged_output_path
+from core.library_ownership import media_file_identity
+from core.transactional_output import publish_new_output as commit_staged_output
+from core.transactional_output import create_staged_output_path
 
 _condition = threading.Condition()
 _active = 0
@@ -103,6 +107,16 @@ def _release_paths(keys) -> None:
         _condition.notify_all()
 
 
+@contextmanager
+def hold_read_paths(paths):
+    """Hold source members for a worker that publishes through run_export."""
+    claimed = _claim_paths(paths)
+    try:
+        yield
+    finally:
+        _release_paths(claimed)
+
+
 def configure(settings):
     global _limit
     try:
@@ -143,21 +157,62 @@ def export_slot(cancel):
 
 
 def run_export(template, staged, output, *, quality, duration, cancel,
-               validate, bitrate=None, progress=None, status=None, state_callback=None):
+               validate, bitrate=None, progress=None, status=None, state_callback=None,
+               prepare=None, verify_published=None, hardware_overlay=None):
     """Retry a failed hardware encode using software, never after cancellation."""
     if status:
         status('Queued')
-    with export_slot(cancel) as admitted:
+    with export_slot(cancel) as admitted, ExitStack() as stack:
         if not admitted:
             return ExportResult(ExportState.CANCELLED, 'Export cancelled')
         if status:
             status('Preparing')
+        video_source = None
+        if prepare is not None:
+            try:
+                template, video_source = stack.enter_context(prepare(template, cancel))
+            except Exception:
+                if cancel.is_set():
+                    return ExportResult(ExportState.CANCELLED, 'Export cancelled')
+                raise
+
+        published_stat = None
+
+        def publish(staged_path, final_path, *, spec):
+            nonlocal published_stat, invalid_gpu_output
+            if spec is not None:
+                try:
+                    spec.verify_output(staged_path, cancel)
+                except (ArithmeticError, OSError, ValueError, RuntimeError, TypeError):
+                    invalid_gpu_output = True
+                    raise
+                if cancel.is_set():
+                    raise RuntimeError('Export cancelled')
+            staged_stat = os.lstat(staged_path)
+            commit_staged_output(staged_path, final_path)
+            published_stat = staged_stat
+            if verify_published is not None:
+                if status:
+                    status('Verifying output')
+                verify_published(Path(final_path), cancel)
+
+        def discard_published():
+            if published_stat is None:
+                return
+            current = os.lstat(output)
+            if (os.path.samestat(current, published_stat)
+                    and current.st_size == published_stat.st_size
+                    and current.st_mtime_ns == published_stat.st_mtime_ns):
+                Path(output).unlink()
+
         ffmpeg = template[0]
         needs_encode = 'fthr_export_encoder' in template
+        if needs_encode and status:
+            status('Checking encoder')
         hdr_args = None
         if (needs_encode and quality != 'lossless' and bitrate is None
                 and '-i' in template and hdr_safe_template(template)):
-            color = probe_hdr(template[template.index('-i') + 1], cancel)
+            color = probe_hdr(video_source or template[template.index('-i') + 1], cancel)
             if color is not None:
                 hdr_args = choose_hdr_video_args(ffmpeg, color, quality, cancel)
         args = (hdr_args or choose_video_args(ffmpeg, quality, bitrate, cancel=cancel)) if needs_encode else []
@@ -165,27 +220,44 @@ def run_export(template, staged, output, *, quality, duration, cancel,
             return ExportResult(ExportState.CANCELLED, 'Export cancelled')
         hardware = any(name in args for name in (
             'h264_nvenc', 'h264_amf', 'h264_qsv', 'hevc_nvenc', 'hevc_amf', 'hevc_qsv'))
-        for attempt in range(2 if hardware else 1):
-            if attempt:
-                args = software_args(quality, ffmpeg, bitrate)
+        encoder_label = {'h264_nvenc': 'NVIDIA hardware', 'h264_amf': 'AMD hardware',
+                         'h264_qsv': 'Intel hardware', 'hevc_nvenc': 'NVIDIA HDR',
+                         'hevc_qsv': 'Intel HDR', 'hevc_amf': 'AMD HDR', 'ffv1': 'lossless'}.get(
+                             args[1] if args else '', 'software' if args else 'stream copy')
+
+        def commands():
+            command = sdr_command(encode_command(template, args, quality),
+                                  source=video_source, cancelled=cancel)
+            if hardware and hardware_overlay is not None:
+                candidate = hardware_overlay(command, cancel)
+                if candidate is not None:
+                    gpu_command, spec = candidate
+                    compositor = 'CUDA' if args[1] == 'h264_nvenc' else 'Quick Sync'
+                    yield gpu_command, f'Exporting · {compositor} overlays', spec
+            yield command, 'Exporting · ' + encoder_label, None
+            if hardware:
+                fallback = encode_command(template, software_args(quality, ffmpeg, bitrate), quality)
+                yield sdr_command(fallback, source=video_source, cancelled=cancel), 'Software fallback · software', None
+
+        for command, stage, spec in commands():
+            if cancel.is_set():
+                return ExportResult(ExportState.CANCELLED, 'Export cancelled')
             if status:
-                encoder_label = {'h264_nvenc': 'NVIDIA hardware', 'h264_amf': 'AMD hardware',
-                                 'h264_qsv': 'Intel hardware', 'hevc_nvenc': 'NVIDIA HDR',
-                                 'hevc_qsv': 'Intel HDR', 'hevc_amf': 'AMD HDR', 'ffv1': 'lossless'}.get(
-                                     args[1] if args else '', 'software' if args else 'stream copy')
-                status(('Exporting · ' if not attempt else 'Software fallback · ') +
-                       encoder_label)
+                status(stage)
+            invalid_gpu_output = False
+
             kwargs = ({'creationflags': subprocess.CREATE_NO_WINDOW |
                        subprocess.BELOW_NORMAL_PRIORITY_CLASS} if sys.platform == 'win32' else {})
             job = ExportJob(
-                sdr_command(encode_command(template, args, quality), cancelled=cancel), staged, output,
+                command, staged, output,
                 cancel_event=cancel, validate_output=validate,
-                commit_output=commit_staged_output, popen_kwargs=kwargs,
+                commit_output=partial(publish, spec=spec), discard_final=discard_published, popen_kwargs=kwargs,
                 progress_callback=progress, inactivity_timeout=120,
                 state_callback=state_callback,
             )
             result = job.run(duration=duration)
-            if result.state != ExportState.FAILED or result.finalization_target or cancel.is_set():
+            if (result.state != ExportState.FAILED or cancel.is_set()
+                    or (result.finalization_target and not invalid_gpu_output)):
                 break
         return result
 
@@ -210,9 +282,32 @@ def tasks():
         return tuple(_records)
 
 
+def _start_task(task, target, name, claimed=()):
+    # A shutdown snapshot must see either a started thread or a terminal task.
+    # Hold the same lock that tasks() uses while making the job visible.
+    with _condition:
+        started = False
+        try:
+            task.thread = threading.Thread(target=target, name=name, daemon=True)
+            _records[:] = [item for item in _records[:-50] if not item.done] + _records[-50:]
+            _records.append(task)
+            task.thread.start()
+            started = True
+        finally:
+            # If start was interrupted after launch, the worker owns cleanup.
+            if not started and getattr(task.thread, 'ident', None) is None:
+                task.thread = None
+                _release_paths(claimed)
+                task.status, task.detail = 'Failed', str(sys.exc_info()[1]) or 'Export worker did not start'
+                task.result = ExportResult(ExportState.FAILED, task.detail)
+                task.done = True
+    return task
+
+
 def submit(source, directory, quality, build_command, duration, validate,
            *, kind='editor', segment_count=None,
-           kept_duration_seconds=None):
+           kept_duration_seconds=None, read_paths=(), prepare=None,
+           on_verified=None, validate_published=None, hardware_overlay=None):
     """Build the complete edit snapshot on the GUI thread before dispatch."""
     source_path = str(source)
     event_kind = str(kind)
@@ -221,7 +316,14 @@ def submit(source, directory, quality, build_command, duration, validate,
                      else float(kept_duration_seconds))
     suffix = '.mkv' if quality == 'lossless' else '.mp4'
     output = Path(directory) / f'{Path(source).stem}_export_{uuid.uuid4().hex[:12]}{suffix}'
-    claimed = _claim_paths((source_path, output))
+    sources = (source_path, *read_paths)
+    if (output.exists() or output.is_symlink()
+            or canonical_media_path(output) in {canonical_media_path(path) for path in sources}):
+        raise FileExistsError('The export destination is already in use')
+    verify_output = validate_published if validate_published is not None else validate
+    if on_verified is not None and not callable(verify_output):
+        raise ValueError('Moving a source to Trash requires a verified export')
+    claimed = _claim_paths((*sources, output))
     prepared = False
     try:
         staged = create_staged_output_path(output)
@@ -275,13 +377,30 @@ def submit(source, directory, quality, build_command, duration, validate,
         started = time.monotonic()
         result = None
         failure = None
+        verified_identity = None
+
+        def verify_published(path, cancel):
+            nonlocal verified_identity
+            identity = media_file_identity(path)
+            verify_output(path, cancel)
+            if media_file_identity(path) != identity:
+                raise OSError('The published export changed during verification')
+            verified_identity = identity
+
         try:
+            options = {}
+            if prepare is not None:
+                options['prepare'] = prepare
+            if hardware_overlay is not None:
+                options['hardware_overlay'] = hardware_overlay
+            if on_verified is not None:
+                options['verify_published'] = verify_published
             result = run_export(
                 template, staged, output, quality=quality, duration=duration,
                 cancel=task.cancel, validate=validate,
                 progress=lambda value: setattr(task, 'progress', value),
                 status=lambda value: setattr(task, 'status', value),
-                state_callback=_state_changed)
+                state_callback=_state_changed, **options)
             task.status = result.state.value.title()
             task.result = result
             task.detail = result.failure_message(full_stderr=True)
@@ -290,6 +409,7 @@ def submit(source, directory, quality, build_command, duration, validate,
         except Exception as error:
             failure = error
             task.status, task.detail = 'Failed', str(error)
+            task.result = ExportResult(ExportState.FAILED, str(error))
         finally:
             result_state = result.state.value if result is not None else 'FAILED'
             result_elapsed = (result.elapsed_seconds if result is not None
@@ -321,26 +441,18 @@ def submit(source, directory, quality, build_command, duration, validate,
                 try:
                     discard_staged_output(staged)
                 finally:
-                    task.done = True
                     _release_paths(claimed)
+                    try:
+                        if (on_verified is not None and verified_identity is not None
+                                and result is not None
+                                and result.succeeded and not task.cancel.is_set()):
+                            on_verified(output_path, verified_identity)
+                    except Exception as error:
+                        task.detail = f'Export saved. Source kept: {error}'
+                    finally:
+                        task.done = True
 
-    dispatched = False
-    try:
-        task.thread = threading.Thread(target=work, name='fthr-export', daemon=True)
-        with _condition:
-            # Retain recent results without keeping an unbounded session history.
-            _records[:] = [item for item in _records[:-50] if not item.done] + _records[-50:]
-            _records.append(task)
-        task.thread.start()
-        dispatched = True
-    finally:
-        # A live/finished worker owns release even if start was interrupted
-        # after launching it. Only an unstarted thread can be reclaimed here.
-        if not dispatched and getattr(task.thread, 'ident', None) is None:
-            task.thread = None
-            task.done = True
-            _release_paths(claimed)
-    return task
+    return _start_task(task, work, 'fthr-export', claimed)
 
 
 def submit_originals(records, directory, *, metadata_manager=None, readiness=None):
@@ -410,24 +522,7 @@ def submit_originals(records, directory, *, metadata_manager=None, readiness=Non
             for keys in claims:
                 _release_paths(keys)
 
-    dispatched = False
-    try:
-        task.thread = threading.Thread(target=work, name='fthr-original-export', daemon=True)
-        with _condition:
-            _records[:] = [item for item in _records[:-50] if not item.done] + _records[-50:]
-            _records.append(task)
-        task.thread.start()
-        dispatched = True
-    except Exception as error:
-        # A thread that did launch owns terminal state and reader-claim release.
-        if getattr(task.thread, 'ident', None) is None:
-            task.status, task.detail = 'Failed', str(error)
-        raise
-    finally:
-        if not dispatched and getattr(task.thread, 'ident', None) is None:
-            task.thread = None
-            task.done = True
-    return task
+    return _start_task(task, work, 'fthr-original-export')
 
 
 def shutdown(timeout=12):
@@ -472,15 +567,4 @@ def submit_work(sources, output, quality, work, *, label=None):
             _release_paths(claimed)
             task.done = True
 
-    try:
-        task.thread = threading.Thread(target=run, name='fthr-media-job', daemon=True)
-        with _condition:
-            _records[:] = [item for item in _records[:-50] if not item.done] + _records[-50:]
-            _records.append(task)
-        task.thread.start()
-    finally:
-        if getattr(task.thread, 'ident', None) is None:
-            task.thread = None
-            _release_paths(claimed)
-            task.done = True
-    return task
+    return _start_task(task, run, 'fthr-media-job', claimed)

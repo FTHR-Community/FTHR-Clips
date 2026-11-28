@@ -25,6 +25,9 @@ _CREATE_NO_WINDOW = 0x08000000
 _NO_WINDOW = {'creationflags': _CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
 
 
+_CAPTURE_EVENTS = {'captured', 'clip', 'saving', 'screenshot', 'recording_saved', 'error'}
+
+
 class CaptureCardClient:
     """Sends show commands to a CaptureCard subprocess over stdin."""
 
@@ -112,14 +115,14 @@ class CaptureCardClient:
                 return
             # Ultra mode stays lazy, but capture confirmations must still reach
             # the detached helper, including while the main app is hidden.
-            if event not in {'clip', 'saving', 'screenshot', 'recording_saved', 'error',
-                             'prompt', 'upload_failed', 'visuals', 'background_hide'}:
+            if event not in _CAPTURE_EVENTS and event not in {
+                    'prompt', 'upload_failed', 'visuals', 'background_hide'}:
                 return
         if self._sm is not None:
             if event not in {'visuals', 'background_hide', 'quit', 'startup'}:
                 mode = self._sm.get('capture_card_mode', None)
                 if mode is not None:
-                    capture = event in {'clip', 'saving', 'screenshot', 'recording_saved', 'error'}
+                    capture = event in _CAPTURE_EVENTS
                     detection = event in {'prompt', 'capturing'}
                     visible = (mode == 'all' or (mode == 'capture' and capture)
                                or (mode == 'detection' and detection))

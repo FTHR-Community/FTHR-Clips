@@ -14,11 +14,14 @@ import hashlib
 import os
 from pathlib import Path
 import threading
-from typing import Callable, Iterable
+from typing import TYPE_CHECKING, Callable, Iterable
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from core.media_identity import file_identity
+
+if TYPE_CHECKING:
+    from core.editor_overlay_export import EditorOverlayExport
 
 
 @dataclass(frozen=True)
@@ -35,6 +38,7 @@ class EditorUploadRequest:
     audio_ready: bool = True
     segment_count: int | None = None
     kept_duration_seconds: float | None = None
+    overlay: EditorOverlayExport | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,8 @@ class EditorUploadCoordinator(QObject):
         digest.update(str(request.quality).encode('utf-8'))
         digest.update(b'\0')
         digest.update('\0'.join(normalized).encode('utf-8'))
+        if request.overlay is not None:
+            digest.update(repr((request.overlay.layout, request.overlay.assets)).encode('utf-8'))
         return digest.hexdigest()
 
     @staticmethod
@@ -184,11 +190,14 @@ class EditorUploadCoordinator(QObject):
         try:
             from core import export_queue
             Path(request.directory).mkdir(parents=True, exist_ok=True)
+            options = {}
+            if request.overlay is not None:
+                options.update(read_paths=request.overlay.read_paths, prepare=request.overlay.prepare)
             task = export_queue.submit(
                 source, request.directory, str(request.quality),
                 request.build_command, float(request.duration), request.validate,
                 kind='editor-upload', segment_count=request.segment_count,
-                kept_duration_seconds=request.kept_duration_seconds)
+                kept_duration_seconds=request.kept_duration_seconds, **options)
         except Exception as error:
             self._error(source, 'UPLOAD EXPORT FAILED', str(error))
             return False

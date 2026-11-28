@@ -1,6 +1,7 @@
 """Aspect-aware Studio geometry in logical pixels, independent of monitor DPI."""
 
 AUDIO_LANE_HEIGHT = 34
+COMPACT_INSPECTOR_WIDTH = 760
 
 
 def audio_lane_capacity(height: int) -> int:
@@ -18,7 +19,12 @@ def studio_layout_metrics(width: int, height: int, aspect: float, *, audio_rows:
     text_scale = round(min(1.25, 1 + (scale - 1) / 3), 2)
     # Use the existing full-width filmstrip space for both lanes. Keep more
     # picture height on laptop screens while retaining the audio hit target.
-    filmstrip = 80 if height < 750 else 98
+    if height < 460:
+        filmstrip = 46
+    elif height < 540:
+        filmstrip = 62
+    else:
+        filmstrip = 80 if height < 750 else 98
     strip = round(filmstrip * text_scale) + AUDIO_LANE_HEIGHT * max(1, audio_rows)
     right_base = 225 if width <= 1050 else 300
     left, right = round(238 * scale), round(right_base * scale)

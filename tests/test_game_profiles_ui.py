@@ -907,7 +907,7 @@ def test_delete_confirmation_is_plain_text_and_status_distinguishes_none(
     assert 'Global defaults' in widget._capture_label.text()
 
 
-def test_future_catalog_retry_is_reachable_outside_editor_stack(qapp, tmp_path):
+def test_future_catalog_retry_and_technical_details_are_reachable(qapp, tmp_path, monkeypatch):
     manager = _manager(tmp_path)
     future = {'version': 99, 'revision': 4, 'profiles': [], 'future': {'keep': True}}
     manager.settings['game_capture_profiles'] = future
@@ -915,7 +915,15 @@ def test_future_catalog_retry_is_reachable_outside_editor_stack(qapp, tmp_path):
     widget.show()
     qapp.processEvents()
     assert widget.reload_button.isVisible()
+    assert 'Select Reload profiles' in widget._state_label.text()
+    assert widget._status_details.isVisible()
     assert widget._flow.currentWidget() is widget._library_page
+    warnings = []
+    monkeypatch.setattr(
+        'ui.game_profiles.FthrMessageDialog.warning',
+        lambda _parent, _title, message, **kwargs: warnings.append((message, kwargs['plain_text'])))
+    widget._status_details.click()
+    assert warnings == [(widget._catalog_error, True)]
     widget.close()
 
 

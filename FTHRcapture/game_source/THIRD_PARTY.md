@@ -1,4 +1,4 @@
-FTHR's Windows Minecraft capture provider uses the OBS Studio 32.1.2 Windows x64 game capture module, libobs, the D3D11 renderer and their runtime dependencies. The helper runs in its own process and loads the copies shipped next to it. FTHRGameSource is licensed under GPL-3.0-only. OBS Studio is distributed under GPL-2.0-or-later. See OBS-COPYING.txt.
+FTHR's Windows game capture provider uses the OBS Studio 32.1.2 Windows x64 game capture module, libobs, the D3D11 renderer and their runtime dependencies. The helper runs in its own process and loads the copies shipped next to it. FTHRGameSource is licensed under GPL-3.0-only. OBS Studio is distributed under GPL-2.0-or-later. See OBS-COPYING.txt.
 
 The OBS [32.1.2 sources](https://github.com/obsproject/obs-studio/tree/fb4d98bf88fae5fc85cb11fc57f7c5e309282194), [build presets](https://github.com/obsproject/obs-studio/blob/fb4d98bf88fae5fc85cb11fc57f7c5e309282194/CMakePresets.json), and [Windows binaries](https://github.com/obsproject/obs-studio/releases/tag/32.1.2) are available upstream.
 

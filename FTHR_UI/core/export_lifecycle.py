@@ -111,6 +111,7 @@ class ExportJob:
             popen_factory: Callable[..., object] | None = None,
             validate_output: Callable[[Path], object] | None = None,
             commit_output: Callable[[str, str], object] | None = None,
+            discard_final: Callable[[], None] | None = None,
             state_callback: Callable[[ExportState], None] | None = None,
             progress_callback: Callable[[float], None] | None = None,
             clock: Callable[[], float] = time.monotonic,
@@ -127,6 +128,7 @@ class ExportJob:
         self._popen_factory = popen_factory or subprocess.Popen
         self._validate_output = validate_output
         self._commit_output = commit_output or self._default_commit
+        self._discard_final = discard_final
         self._state_callback = state_callback
         self._progress_callback = progress_callback
         self._clock = clock
@@ -257,7 +259,10 @@ class ExportJob:
         if self._final_existed_at_start:
             return
         try:
-            self.final_path.unlink(missing_ok=True)
+            if self._discard_final is None:
+                self.final_path.unlink(missing_ok=True)
+            else:
+                self._discard_final()
         except OSError:
             # Do not mask the original finalization failure with cleanup noise.
             pass

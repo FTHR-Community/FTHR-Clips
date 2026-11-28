@@ -33,3 +33,17 @@ def discard_staged_output(staged_path: str | os.PathLike[str]) -> None:
     except FileNotFoundError:
         # Cleanup is idempotent; another cancellation path may have removed it.
         pass
+
+
+def publish_new_output(
+    staged_path: str | os.PathLike[str], final_path: str | os.PathLike[str]
+) -> None:
+    """Publish a same-directory staged file without replacing any existing name."""
+    staged = Path(staged_path)
+    final = Path(final_path)
+    if staged.parent.resolve() != final.parent.resolve():
+        raise ValueError('staged and final output must be in the same directory')
+    if os.name == 'nt':
+        os.rename(staged, final)
+    else:
+        os.link(staged, final)

@@ -22,8 +22,8 @@ APP_FAILURE_CODES: tuple[AppFailureCode, ...] = (
         'sequence failed. The detail text contains the reported reason.'),
     AppFailureCode(
         'Error 002', 'CAPTURE UNAVAILABLE', 'Capture',
-        'A save was requested while the capture engine was not connected, so '
-        'there was no active replay buffer to address.'),
+        'FTHRClips had no gameplay ready to save. Capture was starting, changing '
+        'sources, disconnected or unable to get video.'),
     AppFailureCode(
         'Error 003', 'ENGINE NOT FOUND', 'Capture',
         'The FTHRcapture executable could not be found at the expected install '

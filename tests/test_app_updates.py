@@ -38,6 +38,23 @@ def serve(monkeypatch, data, **kwargs):
     monkeypatch.setattr(updates, '_open', lambda url: Response(data, **kwargs))
 
 
+def test_linux_update_download_accepts_only_matching_appimage(monkeypatch, tmp_path):
+    platform = 'linux-x86_64'
+    url = 'https://downloads.example.test/FTHRClips-2.1.4.AppImage'
+    value = manifest(platform=platform, url=url)
+    serve(monkeypatch, json.dumps(value).encode())
+    release = updates.check_for_update(updates.LINUX_MANIFEST_URL, '1.1.3-alpha', platform)
+    with pytest.raises(updates.UpdateError):
+        updates._parse_manifest(value)
+    serve(monkeypatch, PAYLOAD, url=URL)
+    with pytest.raises(updates.UpdateError):
+        updates.download_update(release, tmp_path)
+    serve(monkeypatch, PAYLOAD, url=url)
+    package = updates.download_update(release, tmp_path)
+    assert package.suffix == '.AppImage'
+    assert package.read_bytes() == PAYLOAD
+
+
 @pytest.mark.parametrize(('current', 'candidate', 'newer'), [
     ('2.1.0-alpha', '2.1.0-alpha.1', True),
     ('2.1.0-alpha.9', '2.1.0-alpha.10', True),

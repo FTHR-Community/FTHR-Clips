@@ -83,6 +83,21 @@ def test_main_window_constructs_with_side_effect_boundaries(
     window._on_close_to_tray_changed(True)
     assert not window.power_btn.isHidden()
 
+    window.show()
+    assert window._set_main_page(1)
+    capture_scroll = window.capture_toolbar_scroll.horizontalScrollBar()
+    settings_scroll = window._settings_page_widget._category_scroll.horizontalScrollBar()
+    window.resize(1024, 576)
+    qtbot.waitUntil(lambda: capture_scroll.maximum() == 0)
+    assert window.cap_btn.width() < window.cap_settings_popup.width()
+    # The offscreen Qt platform uses a much wider fallback font on Windows.
+    window.resize(1800, 576)
+    qtbot.waitUntil(lambda: settings_scroll.maximum() == 0)
+    if main.sys.platform == 'win32':
+        window.resize(500, 400)
+        qtbot.waitUntil(lambda: capture_scroll.maximum() > 0 and settings_scroll.maximum() > 0)
+        assert window.capture_toolbar.rect().contains(window.record_btn.geometry())
+
     # Exercise the actual title-bar control through the shared cleanup path.
     # Run the deferred callback inline and keep pytest's QApplication alive.
     monkeypatch.setattr(main.QApplication, 'instance', staticmethod(lambda: None))

@@ -22,6 +22,72 @@ class CaptureHealthFlag(IntFlag):
     CONTENT_SUSPECT = 1 << 3
     PAUSED = 1 << 4
     RECONFIGURE_REQUIRED = 1 << 5
+    TRY_GAME_DXGI = 1 << 6
+    GAME_DXGI = 1 << 7
+    TRY_GAME_WGC = 1 << 8
+    WGC_SOURCE_STALLED = 1 << 9
+    TRY_WINDOWS_AFTER_OBS = 1 << 10
+
+
+GAME_RECOVERY_FLAGS = (CaptureHealthFlag.TRY_GAME_DXGI
+                       | CaptureHealthFlag.TRY_GAME_WGC
+                       | CaptureHealthFlag.WGC_SOURCE_STALLED
+                       | CaptureHealthFlag.TRY_WINDOWS_AFTER_OBS)
+
+
+@dataclass(frozen=True)
+class FullscreenGameRecovery:
+    """Route attempts scoped to one selected game and capture policy."""
+
+    key: tuple
+    attempts: tuple[str, ...] = ()
+
+    @staticmethod
+    def for_request(request, previous=None):
+        if request is None:
+            return None
+        source = request.source
+        config = request.capture_config
+        obs_enabled = getattr(config, 'obs_game_capture', False)
+        fullscreen_enabled = source.is_game_window and config.fullscreen_game_capture != 'off'
+        if (source.source_mode != 'window' or not source.live_identity
+                or config.capture_backend != 'auto' or not (obs_enabled or fullscreen_enabled)):
+            return None
+        key = (source.live_identity, source.authority, request.source_intent_revision,
+               config.monitor, config.capture_cursor, config.fullscreen_game_capture, obs_enabled)
+        if previous is not None and previous.key == key:
+            return previous
+        return FullscreenGameRecovery(key)
+
+    def plan_retry(self, flags: int, *, capture_cursor: bool):
+        flags = CaptureHealthFlag(flags)
+        failed = bool(flags & CaptureHealthFlag.BACKEND_FAILED)
+        dxgi = bool(flags & CaptureHealthFlag.GAME_DXGI)
+        if (failed and flags & CaptureHealthFlag.TRY_WINDOWS_AFTER_OBS
+                and 'windows_after_obs' not in self.attempts):
+            reason = 'windows_after_obs'
+        elif (dxgi and failed and flags & CaptureHealthFlag.TRY_GAME_WGC
+                and 'fullscreen_game_wgc' not in self.attempts):
+            reason = 'fullscreen_game_wgc'
+        elif (not dxgi and capture_cursor and flags & CaptureHealthFlag.TRY_GAME_DXGI
+              and not set(self.attempts).difference({'windows_after_obs'})):
+            reason = 'fullscreen_game_dxgi'
+        elif (not dxgi and failed and flags & CaptureHealthFlag.WGC_SOURCE_STALLED
+              and 'wgc_source_refresh' not in self.attempts):
+            reason = 'wgc_source_refresh'
+        else:
+            return None
+        return FullscreenGameRecovery(self.key, self.attempts + (reason,))
+
+
+def fullscreen_game_launch_mode(request, recovery):
+    recovery = FullscreenGameRecovery.for_request(request, recovery)
+    if recovery is not None:
+        if {'fullscreen_game_wgc', 'wgc_source_refresh'}.intersection(recovery.attempts):
+            return 'wgc-recovery'
+        if 'fullscreen_game_dxgi' in recovery.attempts:
+            return 'prefer-dxgi'
+    return request.capture_config.fullscreen_game_capture
 
 
 class CaptureHealthState(Enum):

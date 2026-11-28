@@ -177,6 +177,7 @@ def restore_window_geometry(
         primary_screen: Any = None,
         *,
         default_size: tuple[int, int] = (DEFAULT_MIN_WIDTH, DEFAULT_MIN_HEIGHT),
+        minimum_size: tuple[int, int] | None = None,
         default_maximized: bool = True,
 ) -> tuple[QRect, bool, Any]:
     """Resolve persisted geometry without applying any DPI rescaling."""
@@ -199,9 +200,9 @@ def restore_window_geometry(
             width,
             height,
         )
+    min_width, min_height = minimum_size if minimum_size is not None else default_size
     restored = clamp_rect_to_available(candidate, available,
-                                       min_width=int(default_size[0]),
-                                       min_height=int(default_size[1]))
+                                       min_width=min_width, min_height=min_height)
     maximized = (bool(saved.get('maximized')) if isinstance(saved, dict)
                  and 'maximized' in saved else bool(default_maximized))
     return restored, maximized, screen

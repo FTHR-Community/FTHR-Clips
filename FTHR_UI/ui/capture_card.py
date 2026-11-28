@@ -10,12 +10,12 @@ import os
 from pathlib import Path
 
 from PySide6.QtCore import (
-    Qt, QTimer, QPropertyAnimation, QSequentialAnimationGroup,
+    Qt, QTimer, Property, QPropertyAnimation, QSequentialAnimationGroup,
     QPauseAnimation, QEasingCurve, QPoint, QRect, QElapsedTimer,
 )
 from PySide6.QtGui import (
     QColor, QPainter, QPen, QFont, QFontDatabase, QFontMetrics,
-    QLinearGradient,
+    QLinearGradient, QTextLayout, QTextOption,
 )
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -145,8 +145,10 @@ class CaptureCard(QWidget):
         self._headline: str = 'CLIP CAPTURED'
         self._stats: list[tuple[str, str]] = []   # (value, label) pairs
         self._detail: str = ''
+        self._wrapped_error: QTextLayout | None = None
         self._progress: float = 1.0               # 1.0 → 0.0 during hold
         self._shimmer: float = -1.0               # -1 = off, 0→3 = x position
+        self._slide_offset = 0
         self._scale: float = 1.0                  # set per-show from screen height
         self._base_w = _FULL_W
         self._base_h = _FULL_H
@@ -235,8 +237,8 @@ class CaptureCard(QWidget):
 
     def show_error(self, detail: str = '',
                    hold_duration_ms: int = _DEFAULT_HOLD_DURATION_MS) -> None:
-        self._headline = 'CAPTURE FAILED'
-        self._detail = detail
+        self._headline = 'CLIP NOT SAVED'
+        self._detail = detail or 'Open FTHRClips to see what happened and what to try next.'
         self._stats = []
         self._show(
             'error', compact=True, hold_duration_ms=hold_duration_ms)
@@ -357,6 +359,7 @@ class CaptureCard(QWidget):
         self._compact = compact
         self._base_w = _COMPACT_W if compact else _FULL_W
         self._base_h = _COMPACT_H if compact else _FULL_H
+        self._wrapped_error = None
 
         try:
             tm = ThemeManager()
@@ -383,50 +386,66 @@ class CaptureCard(QWidget):
         if not self._visuals_enabled:
             return
 
-        # FTHR_CARD_SCREEN_NAME is set by CaptureCardClient based on the user's
-        # notification_monitor setting. 'auto' falls back to highest refresh rate.
-        screens = QApplication.screens()
         target = os.environ.get('FTHR_CARD_SCREEN_NAME', 'auto')
+        active_screen = QApplication.primaryScreen()
         if target != 'auto':
-            active_screen = next((s for s in screens if s.name() == target), None)
-        else:
-            active_screen = None
+            active_screen = next((screen for screen in QApplication.screens()
+                                  if screen.name() == target), active_screen)
         if active_screen is None:
-            active_screen = max(screens, key=lambda s: s.refreshRate()) if screens else QApplication.primaryScreen()
+            return
+        self.setScreen(active_screen)
         screen = active_screen.availableGeometry()
 
         # Scale against the 1080p design size.
         self._scale = min(1.0, max(0.65, screen.height() / 1080))
+        if sound_key in ('error', 'upload_failed') and self._detail:
+            # Instructions need to remain readable on a smaller game display.
+            self._scale = max(0.95, self._scale)
+            self._base_w = min(460, int((screen.width() - 2 * _MARGIN) / self._scale))
+            body_width = max(1, self._base_w - _BORDER - 42 - 12)
+            layout = QTextLayout(self._detail.replace('\n', '\u2028'), _body_font(11))
+            option = QTextOption()
+            option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+            layout.setTextOption(option)
+            layout.beginLayout()
+            height = 0
+            while (line := layout.createLine()).isValid():
+                line.setLineWidth(body_width)
+                line.setPosition(QPoint(0, height))
+                height += math.ceil(line.height())
+            layout.endLayout()
+            self._wrapped_error = layout
+            self._base_h = max(_COMPACT_H, 42 + height)
+            if hold_duration_ms == _DEFAULT_HOLD_DURATION_MS:
+                self._hold_duration_ms = max(_DEFAULT_HOLD_DURATION_MS,
+                                             min(18000, len(self._detail.split()) * 300))
         w = int(self._base_w * self._scale)
         h = int(self._base_h * self._scale)
         self.setFixedSize(w, h)
 
         on_x   = screen.right() - w - _MARGIN
         on_y   = screen.top()   +     _MARGIN
-        off_x  = screen.right() + w + 10  # off-screen right
 
         self._progress = 1.0
         self._shimmer  = -1.0
 
-        self.move(off_x, on_y)
+        # Keep the native window on one monitor and slide the painting within it.
+        self._slide_offset = w
+        self.move(on_x, on_y)
         self.show()
 
-        on_pt  = QPoint(on_x,  on_y)
-        off_pt = QPoint(off_x, on_y)
-
-        # The animation group takes ownership of its child animations.
-        sin = QPropertyAnimation(self, b'pos')
+        sin = QPropertyAnimation(self, b'slideOffset')
         sin.setDuration(_SLIDE_IN_DURATION_MS)
-        sin.setStartValue(off_pt)
-        sin.setEndValue(on_pt)
-        sin.setEasingCurve(QEasingCurve.Type.OutBack)
+        sin.setStartValue(w)
+        sin.setEndValue(0)
+        sin.setEasingCurve(QEasingCurve.Type.OutCubic)
 
         hold = QPauseAnimation(self._hold_duration_ms)
 
-        sout = QPropertyAnimation(self, b'pos')
+        sout = QPropertyAnimation(self, b'slideOffset')
         sout.setDuration(_SLIDE_OUT_DURATION_MS)
-        sout.setStartValue(on_pt)
-        sout.setEndValue(off_pt)
+        sout.setStartValue(0)
+        sout.setEndValue(w)
         sout.setEasingCurve(QEasingCurve.Type.InCubic)
 
         self._seq = QSequentialAnimationGroup()
@@ -467,9 +486,20 @@ class CaptureCard(QWidget):
         self.update()
 
 
+    @Property(int)
+    def slideOffset(self):
+        return self._slide_offset
+
+    @slideOffset.setter
+    def slideOffset(self, offset):
+        self._slide_offset = offset
+        self.update()
+
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        p.translate(self._slide_offset, 0)
 
         # Scale all painting to the selected full/compact coordinate space.
         if self._scale != 1.0:
@@ -538,18 +568,16 @@ class CaptureCard(QWidget):
                 detail_font = _body_font(9, QFont.Weight.Normal)
                 p.setFont(detail_font)
                 detail_color = QColor(self._c_text)
-                detail_color.setAlpha(180)
+                detail_color.setAlpha(235 if self._wrapped_error is not None else 180)
                 p.setPen(detail_color)
-                detail = QFontMetrics(detail_font).elidedText(
-                    self._detail,
-                    Qt.TextElideMode.ElideRight,
-                    w - headline_x - 12,
-                )
-                p.drawText(
-                    headline_x, 33, w - headline_x - 12, 27,
-                    Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                    detail,
-                )
+                if self._wrapped_error is not None:
+                    self._wrapped_error.draw(p, QPoint(headline_x, 33))
+                else:
+                    detail = QFontMetrics(detail_font).elidedText(
+                        self._detail, Qt.TextElideMode.ElideRight, w - headline_x - 12)
+                    p.drawText(
+                        headline_x, 33, w - headline_x - 12, 27,
+                        Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, detail)
         else:
             p.setPen(QPen(self._c_divider, 1))
             p.drawLine(_BORDER + 10, 47, w - 10, 47)

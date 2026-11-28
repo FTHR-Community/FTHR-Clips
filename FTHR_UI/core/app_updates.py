@@ -1,4 +1,4 @@
-"""Website-hosted Windows updates. Downloading never launches an installer."""
+"""Check website release manifests and download verified desktop updates."""
 
 from dataclasses import dataclass
 import hashlib
@@ -13,6 +13,8 @@ from urllib import error, parse, request
 
 
 DEFAULT_MANIFEST_URL = 'https://downloads.fthrclips.com/updates/windows-x64.json'
+LINUX_MANIFEST_URL = 'https://downloads.fthrclips.com/updates/linux-x86_64.json'
+PACKAGE_SUFFIX = {'windows-x64': '.exe', 'linux-x86_64': '.AppImage'}
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_INSTALLER_BYTES = 2 * 1024**3
 REQUEST_TIMEOUT = 30
@@ -40,6 +42,7 @@ class UpdateRelease:
     sha256: str
     size: int
     notes: str = ''
+    platform: str = 'windows-x64'
 
 
 def _version_parts(value):
@@ -57,7 +60,7 @@ def _version_parts(value):
             tuple((0, int(p)) if p.isdigit() else (1, p) for p in identifiers))
 
 
-def _https_url(url, *, installer=False):
+def _https_url(url, *, platform=None):
     if not isinstance(url, str) or len(url) > 4096 or any(ord(c) < 33 for c in url):
         raise UpdateError('Invalid update URL.')
     try:
@@ -69,8 +72,10 @@ def _https_url(url, *, installer=False):
         raise UpdateError('Invalid update URL.') from exc
     if not valid:
         raise UpdateError('Updates require HTTPS URLs without credentials or fragments.')
-    if installer and not parse.unquote(parts.path).lower().endswith('.exe'):
-        raise UpdateError('Windows updates must link to an .exe installer.')
+    if platform is not None:
+        suffix = PACKAGE_SUFFIX.get(platform)
+        if not suffix or not parse.unquote(parts.path).lower().endswith(suffix.lower()):
+            raise UpdateError(f'Invalid update package for {platform}.')
     return url
 
 
@@ -110,16 +115,16 @@ def _content_length(response, maximum):
     return size
 
 
-def _parse_manifest(manifest):
+def _parse_manifest(manifest, platform='windows-x64'):
     if not isinstance(manifest, dict):
         raise UpdateError('The update manifest must be a JSON object.')
     if type(manifest.get('schema_version')) is not int or manifest['schema_version'] != 1:
         raise UpdateError('Unsupported update manifest schema.')
-    if manifest.get('platform') != 'windows-x64':
-        raise UpdateError('This update is not for Windows x64.')
+    if platform not in PACKAGE_SUFFIX or manifest.get('platform') != platform:
+        raise UpdateError(f'This update is not for {platform}.')
     try:
         release = UpdateRelease(manifest['version'], manifest['url'], manifest['sha256'],
-                                manifest['size'], manifest.get('notes', ''))
+                                manifest['size'], manifest.get('notes', ''), platform)
     except KeyError as exc:
         raise UpdateError('The update manifest is missing a required field.') from exc
     _validate_release(release)
@@ -128,7 +133,7 @@ def _parse_manifest(manifest):
 
 def _validate_release(release):
     _version_parts(release.version)
-    _https_url(release.url, installer=True)
+    _https_url(release.url, platform=release.platform)
     if not isinstance(release.sha256, str) or not re.fullmatch(r'[a-fA-F0-9]{64}', release.sha256):
         raise UpdateError('The update SHA-256 is invalid.')
     if type(release.size) is not int or not 0 < release.size <= MAX_INSTALLER_BYTES:
@@ -137,7 +142,7 @@ def _validate_release(release):
         raise UpdateError('The update notes are invalid or too long.')
 
 
-def check_for_update(manifest_url, current_version):
+def check_for_update(manifest_url, current_version, platform='windows-x64'):
     """Return a strictly newer release, or None; raise UpdateError on failure."""
     current = _version_parts(current_version)
     try:
@@ -148,7 +153,7 @@ def check_for_update(manifest_url, current_version):
             raise UpdateError('The update manifest exceeds the allowed size.')
         if length is not None and len(data) != length:
             raise UpdateError('The update manifest download is incomplete.')
-        release = _parse_manifest(json.loads(data.decode('utf-8')))
+        release = _parse_manifest(json.loads(data.decode('utf-8')), platform)
         return release if _version_parts(release.version) > current else None
     except (OSError, error.URLError, HTTPException, ValueError, UnicodeError, RecursionError) as exc:
         raise UpdateError(f'Could not check for updates: {exc}') from exc
@@ -172,10 +177,10 @@ def download_update(release, destination_dir, progress=None, cancel_event=None):
         destination = Path(destination_dir)
         destination.mkdir(parents=True, exist_ok=True)
         # Never use a remote filename as a local path. SemVer is validated above.
-        final = destination / f'FTHR-Clips-{release.version}-windows-x64.exe'
+        final = destination / f'FTHR-Clips-{release.version}-{release.platform}{PACKAGE_SUFFIX[release.platform]}'
         started = time.monotonic()
         with _open(release.url) as response:
-            _https_url(response.geturl(), installer=True)
+            _https_url(response.geturl(), platform=release.platform)
             length = _content_length(response, release.size)
             if length is not None and length != release.size:
                 raise UpdateError('The installer content length does not match the manifest.')
@@ -204,6 +209,8 @@ def download_update(release, destination_dir, progress=None, cancel_event=None):
                     raise UpdateError('The installer download is incomplete.')
                 if digest.hexdigest() != release.sha256.lower():
                     raise UpdateError('The installer SHA-256 does not match the manifest.')
+                if release.platform == 'linux-x86_64':
+                    os.chmod(partial, 0o700)
                 output.flush()
                 os.fsync(output.fileno())
         check_cancelled()

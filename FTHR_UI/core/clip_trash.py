@@ -23,6 +23,7 @@ from core.clip_metadata_types import (
 from core.clip_mutations import rename_no_replace
 from core.library_index import canonical_media_path
 from core.library_ownership import MediaOwnership, classify_media_path, media_file_identity
+from core.overlay_members import overlay_members
 
 
 class TrashOperations:
@@ -32,7 +33,7 @@ class TrashOperations:
     def supported(self, operation):
         self.manager._validate_trash_operation_format(operation)
         if operation.kind not in ("trash", "restore", "purge"):
-            raise OSError("Unsupported trash operation format; update FTHR before recovery")
+            raise OSError("Unsupported trash operation format; update FTHRClips before recovery")
         if self.manager._writable_schema().version not in (3, 4, 5, 6):
             raise OSError("Trash operations require explicit schema 3, 4, 5, or 6 migration")
 
@@ -126,9 +127,10 @@ class TrashOperations:
             raise OSError("Trash requires one unambiguous primary file")
         primary = primaries[0]
         manifest = canonical_media_path(manifest_path_for(primary.path))
+        allowed = {manifest, *(canonical_media_path(path) for path in overlay_members(primary.path))}
         if any(
             file.role != FileRole.PRIMARY
-            and (file.role != FileRole.SIDECAR or file.path_key != manifest)
+            and (file.role != FileRole.SIDECAR or file.path_key not in allowed)
             for file in files
         ):
             raise OSError("Unknown or shared associated files cannot be moved to trash")
@@ -193,7 +195,8 @@ class TrashOperations:
 
     def _manifest(self, plan, files, *, patch):
         source, destination = map(manifest_path_for, (plan["source"], plan["destination"]))
-        sidecars = [file for file in files if file.role == FileRole.SIDECAR]
+        sidecars = [file for file in files if file.role == FileRole.SIDECAR
+                    and file.path_key == canonical_media_path(source)]
         if not os.path.lexists(source):
             if sidecars:
                 raise OSError("Registered audio manifest is missing")
@@ -258,6 +261,24 @@ class TrashOperations:
             plan["patch_manifest_b64"] = base64.b64encode(patched).decode("ascii")
             plan["reserved_paths"] += [stage, backup]
 
+    def _overlays(self, plan, files):
+        bound = {file.path_key: file for file in files if file.role == FileRole.SIDECAR}
+        members = []
+        for path, identity in overlay_members(plan["source"]).items():
+            destination = plan["destination"] + path[len(plan["source"]):]
+            file = bound.get(canonical_media_path(path))
+            mutable_layout = (path.endswith(".overlay-layout.json")
+                              and file is not None and file.binding_state != BindingState.TRASHED)
+            if file and not mutable_layout and dict(file.identity or {}) != identity:
+                raise OSError("A registered overlay file changed")
+            evidence = dict(stat=identity, content_sha256=None)
+            members.append(dict(file_id=file.file_id if file else str(uuid4()),
+                                role=FileRole.SIDECAR.value, source=path,
+                                destination=destination, expected=evidence, final_expected=evidence))
+            plan["reserved_paths"].extend((path, destination))
+        plan["files"].extend(members)
+        return members
+
     def _seal(self, plan, kind, clip_id):
         plan["reserved_paths"] = list(dict.fromkeys(plan["reserved_paths"]))
         parents = {str(Path(path).parent) for path in plan["reserved_paths"]}
@@ -280,7 +301,7 @@ class TrashOperations:
         return operation
 
     def prepare_trash(self, clip_id, *, admission, expected_identity=None,
-                      preserve_favorites=False):
+                      preserve_favorites=False, export_receipt=None):
         if type(preserve_favorites) is not bool:
             raise ValueError("preserve_favorites must be a boolean")
         with self.host._lock:
@@ -313,18 +334,38 @@ class TrashOperations:
                 preserve_favorites=preserve_favorites,
             )
             plan["op_id"] = str(uuid4())
-            self._manifest(plan, files, patch=False)
-            plan["moves"] = [
-                dict(
-                    source=member["source"],
-                    destination=member["destination"],
-                    expected=member["expected"],
-                )
-                for member in plan["files"]
-            ]
+            try:
+                self._manifest(plan, files, patch=False)
+                self._overlays(plan, files)
+                if export_receipt is not None:
+                    members = {m["source"]: m["expected"]["stat"] for m in plan["files"]}
+                    if members != export_receipt["sources"]:
+                        raise OSError("Source files changed after export was requested")
+                    plan["export_output"] = export_receipt["output"]
+                    self._check_export_output(plan)
+                plan["moves"] = [
+                    dict(source=m["source"], destination=m["destination"], expected=m["expected"])
+                    for m in plan["files"]
+                ]
+            except Exception:
+                if not any(folder.iterdir()):
+                    folder.rmdir()
+                raise
             return self._seal(plan, "trash", clip_id)
 
+    @staticmethod
+    def _check_export_output(plan):
+        output = plan.get("export_output")
+        if output:
+            actual = media_file_identity(output["path"])
+            if actual != output["identity"] or any(
+                    (actual["st_dev"], actual["st_ino"]) ==
+                    (m["expected"]["stat"]["st_dev"], m["expected"]["stat"]["st_ino"])
+                    for m in plan["files"]):
+                raise OSError("Verified export changed or overlaps the source bundle")
+
     def _destination(self, item, destination, admission):
+        suffixes = [path[len(item.stored_path):] for path in overlay_members(item.stored_path)]
         desired = Path(destination if destination is not None else item.original_path).absolute()
         self._parent(desired)
         if (
@@ -339,7 +380,9 @@ class TrashOperations:
                 if index == 0
                 else desired.with_name(f"{desired.stem} (restored {index}){desired.suffix}")
             )
-            if not os.path.lexists(candidate) and not os.path.lexists(manifest_path_for(candidate)):
+            if (not os.path.lexists(candidate) and not os.path.lexists(manifest_path_for(candidate))
+                    and not any(os.path.lexists(str(candidate) + s)
+                                for s in set(suffixes) | {".overlay-layout.json"})):
                 try:
                     if not self.manager.export_members_snapshot(candidate):
                         return str(candidate)
@@ -374,6 +417,8 @@ class TrashOperations:
                 plan["moves"] = [
                     dict(source=plan["source"], destination=target, expected=plan["expected_media"])
                 ]
+            for member in self._overlays(plan, files):
+                plan["moves"].append({key: member[key] for key in ("source", "destination", "expected")})
             return self._seal(plan, "restore", item.clip_id)
 
     def prepare_purge(self, trash_id, *, admission, preserve_favorites=False):
@@ -395,6 +440,7 @@ class TrashOperations:
                 created_utc=item.created_utc,
             )
             self._manifest(plan, files, patch=False)
+            self._overlays(plan, files)
             known = {member["source"] for member in plan["files"]}
             if any(entry.path not in known for entry in os.scandir(plan["folder"])):
                 raise OSError("Unknown descendants prevent purging this trash item")
@@ -422,6 +468,7 @@ class TrashOperations:
                         move["expected"],
                         validate=lambda: self._boundary(plan),
                     ):
+                        self._check_export_output(plan)
                         rename_no_replace(move["source"], move["destination"])
                 self.host._point("after_member_move", operation)
                 return
@@ -581,8 +628,15 @@ class TrashOperations:
                     )
                     if not self._matches(target, expected):
                         raise OSError("Trash output changed before commit")
+                def validate_commit():
+                    self._boundary(plan)
+                    self._check_export_output(plan)
+                    if operation.kind != "purge" and any(
+                            os.path.lexists(member["source"]) for member in plan["files"]):
+                        raise OSError("Source still exists after the move")
+
                 operation = self.manager.commit_trash_operation(
-                    op_id, validate=lambda: self._boundary(plan)
+                    op_id, validate=validate_commit
                 )
                 self.host._point("after_metadata_commit", operation)
                 if operation.kind == "purge":

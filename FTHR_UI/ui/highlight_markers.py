@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 from collections.abc import Iterable, Mapping
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, Qt, Signal
@@ -12,11 +11,13 @@ from PySide6.QtWidgets import (
     QLabel,
     QAbstractItemView,
     QListView,
+    QPushButton,
     QVBoxLayout,
 )
 
 from core.highlight_markers import HighlightMarker, normalize_highlight_markers
-from ui.style import Colors, Fonts
+from ui.dialogs import FthrMessageDialog
+from ui.style import Colors, Fonts, button_outline_qss, set_theme_style
 
 
 def format_marker_time(position_100ns: int) -> str:
@@ -111,6 +112,11 @@ class HighlightMarkersPanel(QFrame):
         self.error_label.setVisible(False)
         self.error_label.setStyleSheet(
             f'color: {Colors.TEXT_MUTED}; font-family: {Fonts.BODY};')
+        self._error_detail = ''
+        self._details_btn = QPushButton('Technical details')
+        self._details_btn.hide()
+        set_theme_style(self._details_btn, button_outline_qss)
+        self._details_btn.clicked.connect(self._show_error_details)
         self.view = QListView()
         self.view.setObjectName('highlightMarkersList')
         self.view.setModel(self.model)
@@ -124,6 +130,7 @@ class HighlightMarkersPanel(QFrame):
         layout.setSpacing(4)
         layout.addWidget(self.title_label)
         layout.addWidget(self.error_label)
+        layout.addWidget(self._details_btn, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(self.view)
 
     def _activate(self, index: QModelIndex):
@@ -132,25 +139,33 @@ class HighlightMarkersPanel(QFrame):
             self.marker_activated.emit(marker)
 
     def set_markers(self, markers, available_ids=None):
-        self.error_label.clear()
-        self.error_label.setToolTip('')
-        self.error_label.setVisible(False)
+        self._clear_error()
         self.view.setVisible(True)
         self.model.set_markers(markers, available_ids)
         self.setVisible(bool(self.model.rowCount()))
 
     def set_error(self, message: str):
         self.model.set_markers(())
-        self.error_label.setText('Highlights could not be loaded for this clip.')
-        self.error_label.setToolTip(f'<qt>{html.escape(str(message))}</qt>')
-        self.error_label.setVisible(True)
+        self._error_detail = str(message)
+        self.error_label.setText(
+            'Highlights could not be loaded. Reopen the clip to try again. If its '
+            'highlights are still missing, export a diagnostic report.')
+        self.error_label.show()
+        self._details_btn.setVisible(bool(self._error_detail))
         self.view.setVisible(False)
         self.setVisible(True)
 
+    def _show_error_details(self):
+        FthrMessageDialog.warning(self, 'Highlights unavailable', self._error_detail, plain_text=True)
+
+    def _clear_error(self):
+        self._error_detail = ''
+        self.error_label.clear()
+        self.error_label.hide()
+        self._details_btn.hide()
+
     def clear(self):
         self.model.set_markers(())
-        self.error_label.clear()
-        self.error_label.setToolTip('')
-        self.error_label.setVisible(False)
+        self._clear_error()
         self.view.setVisible(False)
         self.setVisible(False)

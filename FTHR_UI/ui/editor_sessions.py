@@ -11,6 +11,7 @@ class EditorSession:
     state: dict | None = None
     window_geometry: Any = None
     window_maximized: bool = True
+    window_normal_geometry: Any = None
 
 
 MAX_EDITOR_SESSIONS = 3

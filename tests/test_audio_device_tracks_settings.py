@@ -183,7 +183,7 @@ def test_clip_written_dispatch_uses_active_audio_generation(
         _capture_config=SimpleNamespace(active=config),
         settings_manager=settings,
         upload_manager=_Upload(),
-        capture_card=SimpleNamespace(show_error=lambda: None),
+        capture_card=SimpleNamespace(show_error=lambda _detail='': None),
         _set_status=lambda *_args: None,
     )
 

@@ -190,7 +190,7 @@ def check_source(report: Report) -> None:
             'uninstall removes the exact product autostart value')
     require(report, source, 'function LegacyInstallPresent: Boolean;',
             'legacy per-user installation detection is explicit')
-    require(report, source, 'Remove the obsolete per-user FTHR test installation',
+    require(report, source, 'Remove the obsolete per-user FTHRClips test installation',
             'legacy removal is an explicit opt-in choice')
     require(report, source, "'/REMOVELEGACY'",
             'headless legacy removal requires an explicit maintenance switch')

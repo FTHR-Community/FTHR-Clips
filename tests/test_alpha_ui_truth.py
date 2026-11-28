@@ -511,8 +511,9 @@ def test_bottom_error_bar_is_failure_only_and_can_be_muted():
             self.pushed = []
             self.cleared = False
 
-        def push(self, *args):
+        def push(self, *args, **kwargs):
             self.pushed.append(args)
+            self.details = kwargs.get('technical_detail')
 
         def clear(self):
             self.cleared = True
@@ -527,8 +528,9 @@ def test_bottom_error_bar_is_failure_only_and_can_be_muted():
     assert bar.pushed == []
 
     main.MainWindow.push_error(fake, 'CLIP SAVE FAILED', 'disk is full')
-    assert bar.pushed[0][0:2] == (
-        '[Error 014] CLIP SAVE FAILED', 'disk is full')
+    assert bar.pushed[0][0] == '[Error 014] CLIP SAVE FAILED'
+    assert 'Free space' in bar.pushed[0][1]
+    assert bar.details == 'disk is full'
 
     values['error_notifications_enabled'] = False
     main.MainWindow.push_error(fake, 'UPLOAD FAILED', 'offline')

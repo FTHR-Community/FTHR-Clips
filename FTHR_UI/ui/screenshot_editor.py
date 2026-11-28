@@ -142,13 +142,13 @@ class ScreenshotEditor(QDialog):
         self._preview_timer.setInterval(120)
         self._preview_timer.timeout.connect(self._load_preview)
         self._preview_tier = None
-        self.setWindowTitle(f'FTHR - {os.path.basename(final_image_path)}')
+        self.setWindowTitle(f'FTHRClips - {os.path.basename(final_image_path)}')
         self.setMinimumSize(900, 700)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self._setup_ui()
         self._apply_styles()
         install_fthr_titlebar(
-            self, f'FTHR - {os.path.basename(final_image_path)}')
+            self, f'FTHRClips - {os.path.basename(final_image_path)}')
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)

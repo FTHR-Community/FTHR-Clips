@@ -140,8 +140,10 @@ def test_compact_hotkeys_switch_device_without_losing_bindings(qtbot):
     qtbot.addWidget(popup)
     trigger = main.TopBarButton('Hotkeys')
     qtbot.addWidget(trigger)
+    trigger.resize(140, trigger.height())
     trigger.bindPopup(popup)
-    assert popup.width() == trigger.width() == 340
+    assert popup.width() == 340
+    assert trigger.width() == 140
     popup.show()
     assert popup._keyboard_buttons['save_clip'].isVisible()
     assert not popup._controller_buttons['save_clip'].isVisible()

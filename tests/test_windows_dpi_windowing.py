@@ -133,6 +133,25 @@ def test_native_hit_test_converts_client_point_before_child_lookup(
     # 100x25 physical at 125% becomes 80x20 logical, inside the button.
     assert frameless.native_hit_test(
         window, 200, 125, titlebar_height=40) == frameless.HT_CLIENT
+    assert frameless.native_hit_test(
+        window, 200, 125, titlebar_height=40,
+        maximize_button=button) == frameless.HT_MAXBUTTON
+    button.setEnabled(False)
+    assert frameless.native_hit_test(
+        window, 200, 125, titlebar_height=40,
+        maximize_button=button) == frameless.HT_CLIENT
+
+
+def test_compact_saved_window_size_is_distinct_from_startup_size():
+    screen = _Screen('Display', QRect(0, 0, 1600, 900))
+    saved = {'normal_geometry': {'x': 0, 'y': 0, 'width': 800, 'height': 426},
+             'maximized': False}
+    options = {'default_size': (1100, 720), 'minimum_size': (500, 400)}
+    restored, maximized, _ = restore_window_geometry(saved, [screen], screen, **options)
+    assert restored == QRect(0, 0, 800, 426)
+    assert not maximized
+    default, _, _ = restore_window_geometry({}, [screen], screen, **options)
+    assert default.size() == QRect(0, 0, 1100, 720).size()
 
 
 def test_start_system_move_reports_refusal_and_success():

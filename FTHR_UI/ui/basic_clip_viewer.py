@@ -8,6 +8,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from ui.clip_worker import CompatibilitySourceWorker
+from ui.error_bar import ErrorBar
 from ui.sliders import ClickToSeekSlider
 
 
@@ -51,9 +52,12 @@ class BasicClipViewer(QDialog):
         controls.addWidget(volume)
         layout.addLayout(controls)
         self.error = QLabel()
+        self.error.setTextFormat(Qt.TextFormat.PlainText)
         self.error.setWordWrap(True)
         layout.addWidget(self.error)
-        self.player.errorOccurred.connect(lambda *_: self.error.setText(self.player.errorString()))
+        self._playback_error = ErrorBar(self)
+        layout.addWidget(self._playback_error)
+        self.player.errorOccurred.connect(self._show_playback_error)
         self._prepare_cancel = threading.Event()
         cancelled = self._prepare_cancel
         self.destroyed.connect(lambda *_: cancelled.set())
@@ -72,8 +76,19 @@ class BasicClipViewer(QDialog):
             self.error.clear()
             if is_sdr_preview_path(self._clip_path, path):
                 self.note.setText('HDR source · SDR preview')
-            self.player.setSource(QUrl.fromLocalFile(path))
+            self._playback_error.clear()
             self.play.setEnabled(True)
+            self.player.setSource(QUrl.fromLocalFile(path))
+
+    def _show_playback_error(self, _error, detail):
+        if self._prepare_cancel.is_set():
+            return
+        self.error.clear()
+        self.play.setEnabled(False)
+        self._playback_error.push(
+            'Playback failed',
+            'Check that the original file still plays in a video player, then reopen it in FTHRClips.',
+            key='basic-playback', technical_detail=detail)
 
     def _position_changed(self, position):
         if not self.seek.isSliderDown():

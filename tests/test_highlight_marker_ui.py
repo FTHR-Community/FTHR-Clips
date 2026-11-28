@@ -6,7 +6,7 @@ from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 
 from ui.clip_viewer import TrimSlider
-from ui.highlight_markers import HighlightMarkersModel
+from ui.highlight_markers import HighlightMarkersModel, HighlightMarkersPanel
 
 
 def _marker(position, label=''):
@@ -68,3 +68,28 @@ def test_marker_membership_is_half_open_in_original_100ns_time(qtbot):
     assert timeline.highlight_available(before_deleted) is True
     assert timeline.highlight_available(at_deleted) is False
     assert timeline.highlight_available(at_eof) is False
+
+
+
+
+def test_highlight_error_shows_recovery_and_preserves_full_details(qtbot, monkeypatch):
+    panel = HighlightMarkersPanel()
+    qtbot.addWidget(panel)
+    detail = 'Malformed highlight marker: ' + '<raw-data>' * 200
+    warnings = []
+    monkeypatch.setattr('ui.highlight_markers.FthrMessageDialog.warning',
+                        lambda _parent, _title, message, **kwargs: warnings.append(
+                            (message, kwargs['plain_text'])))
+
+    panel.set_error(detail)
+    assert panel.isVisible()
+    assert panel.error_label.wordWrap()
+    assert 'Reopen the clip' in panel.error_label.text()
+    assert detail not in panel.error_label.text()
+    assert panel._details_btn.isVisible()
+    panel._details_btn.click()
+    assert warnings == [(detail, True)]
+
+    panel.clear()
+    assert not panel.isVisible()
+    assert panel._details_btn.isHidden()

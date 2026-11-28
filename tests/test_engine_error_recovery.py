@@ -507,6 +507,10 @@ def test_queued_handshake_failure_maps_public_code_by_native_evidence(
     import main
 
     events = []
+    # A timeout schedules a real retry after the fake host has left this test.
+    # Capture the callback here; the backoff suite exercises its execution.
+    retries = []
+    monkeypatch.setattr(main.QTimer, 'singleShot', lambda delay, callback: retries.append(delay))
     monkeypatch.setattr(main, 'emit_event',
                         lambda *args, **kwargs: events.append((args, kwargs)))
     host = _host(main, _Bridge(), startup_text=startup_text)
@@ -529,6 +533,7 @@ def test_queued_handshake_failure_maps_public_code_by_native_evidence(
     assert event['compatibility_error'] == expected_code
     assert event['process_generation'] == 1
     assert event['native_capture_generation'] is None
+    assert (1000 in retries) == (expected_code == 'Error 004')
 
 
 def test_initialize_race_does_not_queue_old_connect_or_shutdown_replacement(
@@ -767,7 +772,8 @@ def test_missing_hardware_encoder_is_error_001_and_not_frame_recoverable(
     main.MainWindow._check_hardware_encoding_status(host)
 
     assert pushed[0][0][0].endswith('CAPTURE FAILED')
-    assert 'HARDWARE ENCODING UNAVAILABLE' in pushed[0][0][1]
+    assert 'graphics card' in pushed[0][0][1]
+    assert 'HARDWARE ENCODING UNAVAILABLE' in pushed[0][1]['technical_detail']
     assert pushed[0][1]['key'] == 'encoder-init'
     assert pushed[0][1]['dismiss_on_action'] is False
     assert events[-1][1]['technical_cause'] == 'ENCODER_INIT_FAILED'
@@ -1715,6 +1721,57 @@ def test_backend_failure_becomes_visible_after_recovery_is_no_longer_pending():
     assert host._set_status_history[-1] == 'CAPTURE FAILED'
 
 
+def test_dxgi_can_fall_back_before_the_first_accepted_frame(monkeypatch):
+    import main
+    from core.capture_session import SourceSnapshot
+    from core.game_detector import GameWindow
+    from core.source_authority import window_identity
+
+    host, config, *_ = _health_failure_host(
+        main, snapshot_changed=True, manual_state='idle')
+    game = GameWindow(45, 101, 'Game', r'C:\Games\game.exe', 'game.exe', 'GameWindow')
+    identity = window_identity(game)
+    config = replace(config, fullscreen_game_capture='prefer-dxgi')
+    host._capture_config.request(config)
+    host._pending_launch_config = config
+    host._pending_launch_token = host._capture_config.begin_apply()
+    host._pending_launch_request = replace(
+        host._pending_launch_request, capture_config=config, source=SourceSnapshot(
+            source_mode='window', live_identity=identity, authority='manual',
+            display_name='Game', clip_group='Game', is_game_window=True))
+    host._latest_capture_intent_id = host._pending_launch_intent_id
+    host._latest_capture_intent_state = 'valid'
+    host._latest_capture_intent_consumed = False
+    host._desired_capture_request = host._pending_launch_request
+    host.settings_manager.update({
+        'capture_mode': 'window', 'target_hwnd': game.hwnd, 'target_window_identity': identity,
+    })
+    flags = main.CaptureHealthFlag
+    host.bridge.get_status = lambda: {
+        'connected': True, 'frames_captured': 0, 'capture_generation': 4,
+        'capture_health_flags': int(flags.GAME_DXGI | flags.BACKEND_FAILED | flags.TRY_GAME_WGC),
+    }
+    host._maybe_restart_for_display_mode_change = partial(
+        main.MainWindow._maybe_restart_for_display_mode_change, host)
+    monkeypatch.setattr(main, 'get_window_info', lambda *_args, **_kwargs: game)
+    monkeypatch.setattr(main.sys, 'platform', 'win32')
+    callbacks = []
+    monkeypatch.setattr(main.QTimer, 'singleShot', lambda _delay, callback: callbacks.append(callback))
+    launches = []
+    host._restart_capture_engine = lambda: launches.append(
+        main.fullscreen_game_launch_mode(host._pending_launch_request, host._fullscreen_game_recovery))
+
+    main.MainWindow._update_status(host)
+
+    assert host._latest_capture_intent_consumed
+    assert host._accepted_capture_session is None
+    assert host._set_status_history[-1] == 'RECOVERING CAPTURE'
+    assert not host._errors
+    assert len(callbacks) == 1
+    callbacks.pop()()
+    assert launches == ['wgc-recovery']
+
+
 @pytest.mark.parametrize('owner_loss', ['shutdown', 'engine'])
 def test_health_failure_owner_loss_skips_old_tail(monkeypatch, owner_loss):
     import main
@@ -2147,7 +2204,8 @@ def test_display_mode_budget_does_not_reset_before_30s_frame_progress(
 def test_exited_startup_heartbeat_does_not_revoke_worker_failure_receipt(monkeypatch):
     import main
     host = _host(main, _Bridge(), startup_text=(
-        'FTHR_STARTUP_ERROR: CAPTURE_TARGET_UNAVAILABLE: selected window is minimized'))
+        'FTHR_DIAGNOSTIC_EVENT {"event":"backend_starting","backend":"WGC_MONITOR"}\n'
+        'FTHR_STARTUP_ERROR: CAPTURE_TARGET_UNAVAILABLE: selected monitor is unavailable'))
     host._capture_settings_applying = True
     host._restart_pending = True
     started, targets, process = _run_start(monkeypatch, main, host)
@@ -2168,9 +2226,10 @@ def test_exited_startup_heartbeat_does_not_revoke_worker_failure_receipt(monkeyp
     assert host._capture_settings_applying is False
     assert host._restart_pending is False
     assert host._engine_handshake_generation is None
-    assert host._set_status_history[-1] == 'DISCONNECTED'
+    assert host._set_status_history[-1] == 'WINDOWS MONITOR CAPTURE FAILED'
     main.MainWindow._update_status(host)
-    assert host._set_status_history[-1] == 'DISCONNECTED'
+    assert host._set_status_history[-1] == 'WINDOWS MONITOR CAPTURE FAILED'
+    assert 'reselect' in host._errors[-1][1]['diagnostic_context']['user_guidance']
     assert host._errors[-1][1]['diagnostic_context']['technical_cause'] == 'CAPTURE_TARGET_UNAVAILABLE'
     # Explicit Desktop recovery gets a new receipt, not a stale busy/apply gate.
     host.settings_manager.set('capture_mode', 'desktop')
@@ -2182,6 +2241,68 @@ def test_exited_startup_heartbeat_does_not_revoke_worker_failure_receipt(monkeyp
     targets[0]()
     host._queued_callbacks.pop()()
     assert host._engine_handshake_generation is None
+    assert main.MainWindow._capture_start_failure_method(host) is None
+
+
+@pytest.mark.parametrize('authority', ['manual', 'automatic'])
+def test_obs_startup_hotkey_reports_the_current_capture_route(monkeypatch, authority):
+    import main
+
+    host = _host(main, _Bridge())
+    config = replace(host._requested_capture_config(), obs_game_capture=True)
+    host._requested_capture_config = lambda: config
+    window = {
+        'hwnd': 42, 'pid': 1234, 'process_created': 1.0,
+        'exe_path': r'C:\Games\example.exe', 'class_name': 'GameWindow',
+    }
+    host.settings_manager = _Settings(
+        capture_mode='window', target_hwnd=42, target_window_identity=window,
+        capture_source_authority=authority,
+    )
+    monkeypatch.setattr(main, 'get_window_info', lambda *_args, **_kwargs: window)
+    cards = []
+    host.capture_card = SimpleNamespace(show_error=cards.append)
+    started, targets, process = _run_start(monkeypatch, main, host)
+    assert started
+    assert host._set_status_history[-1] == 'STARTING OBS GAME CAPTURE'
+
+    main.MainWindow._save_clip(host)
+    assert cards[-1] == "OBS Game Capture isn't ready yet. Wait before saving."
+    guidance = host._errors[-1][1]['diagnostic_context']['user_guidance']
+    assert 'wait about 15 seconds, then try saving again' in guidance.lower()
+    location = 'Capture Source' if authority == 'manual' else 'Game Detection'
+    assert f'turn off OBS Game Capture in {location}' in guidance
+    assert guidance.endswith('and try again.')
+
+    host._startup_text = (
+        'FTHR_DIAGNOSTIC_EVENT {"event":"backend_fallback",'
+        '"from_backend":"OBS_GAME_CAPTURE","to_backend":"WGC_WINDOW"}\n')
+    main.MainWindow._update_status(host)
+    main.MainWindow._save_clip(host)
+    assert host._set_status_history[-1] == 'STARTING WINDOWS WINDOW CAPTURE'
+    assert cards[-1] == "Windows window capture isn't ready yet. Wait before saving."
+    assert host._errors[-1][0][1].startswith('Windows window capture is starting.')
+    assert 'SAVING' not in host._set_status_history
+
+    host._startup_text += (
+        'FTHR_STARTUP_ERROR: CAPTURE_TARGET_UNAVAILABLE: no window frames')
+    process.returncode = 1
+    targets[0]()
+    host._queued_callbacks.pop()()
+    main.MainWindow._save_clip(host)
+    assert host._set_status_history[-1] == 'WINDOWS WINDOW CAPTURE FAILED'
+    assert cards[-1] == 'Windows window capture failed. Check FTHRClips.'
+    assert 'restore or reselect the window' in host._errors[-1][0][1].lower()
+
+
+def test_failed_dxgi_attempt_replaces_earlier_obs_route():
+    from core.capture_startup_feedback import CaptureMethod, reported_capture_method
+
+    output = (
+        'FTHR_DIAGNOSTIC_EVENT {"event":"backend_starting","backend":"OBS_GAME_CAPTURE"}\n'
+        'FTHR_STARTUP_ERROR: CAPTURE_DXGI_INIT_FAILED: '
+        'startup_context={"capture_backend":"DXGI_OUTPUT_DUPLICATION"}')
+    assert reported_capture_method(output) is CaptureMethod.DXGI
 
 @pytest.mark.parametrize('next_action', ['restore', 'select-desktop', 'shutdown'])
 def test_minimized_window_handoff_retains_engine_and_retries_only_current_intent(monkeypatch, next_action):

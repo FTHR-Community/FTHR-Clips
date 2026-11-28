@@ -1,4 +1,5 @@
 #include "windows_capture_backend_policy.h"
+#include "windows_protected_capture_processes.h"
 #include "replay_encoder.h"
 
 #include <cstring>
@@ -98,7 +99,7 @@ void MinecraftJavaAutomaticModeKeepsCaptureInsideTheGame() {
     for (bool cursor : {false, true}) {
         const auto plan = fthr::PlanWindowsCaptureStartup(
             true, true, false, Preference::Auto, cursor, true);
-        CheckBackendPolicy(plan.supported && plan.primary == Backend::MinecraftJavaGame
+        CheckBackendPolicy(plan.supported && plan.primary == Backend::ObsGameCapture
                 && plan.fallback == Backend::None && !plan.focus_gated,
             "Minecraft Java Auto selects only Game Capture for either cursor setting");
     }
@@ -116,7 +117,104 @@ void MinecraftJavaAutomaticModeKeepsCaptureInsideTheGame() {
         "Game Capture only applies to a recognized, unprotected Minecraft Java HWND in Auto");
 }
 
+void RequestedObsGameCapturePreservesWindowsFallback() {
+    using Backend = fthr::WindowsCaptureBackend;
+    using Preference = fthr::WindowsCaptureBackendPreference;
+    using Fullscreen = fthr::FullscreenGameCapture;
+    using Obs = fthr::ObsGameCaptureMode;
+    Obs mode = Obs::LegacyMinecraft;
+    CheckBackendPolicy(!fthr::ParseObsGameCaptureMode("auto", mode) && mode == Obs::LegacyMinecraft,
+        "Minecraft-only behavior remains the implicit native default");
+    CheckBackendPolicy(fthr::ParseObsGameCaptureMode("on", mode) && mode == Obs::On,
+        "on requests a verified OBS attempt");
+    CheckBackendPolicy(fthr::ShouldTryObsGameCapture(mode, true, true, Preference::Auto, Fullscreen::Off)
+            && fthr::ShouldTryObsGameCapture(mode, true, true, Preference::Auto, Fullscreen::PreferDxgi),
+        "OBS can run for a selected Window and takes precedence over fullscreen DXGI preference");
+    CheckBackendPolicy(!fthr::ShouldTryObsGameCapture(mode, false, true, Preference::Auto, Fullscreen::Off)
+            && !fthr::ShouldTryObsGameCapture(mode, true, false, Preference::Auto, Fullscreen::Auto)
+            && !fthr::ShouldTryObsGameCapture(mode, true, true, Preference::Auto, Fullscreen::WgcRecovery)
+            && !fthr::ShouldTryObsGameCapture(mode, true, true, Preference::Wgc, Fullscreen::Auto)
+            && !fthr::ShouldTryObsGameCapture(mode, true, true, Preference::Dxgi, Fullscreen::Auto),
+        "desktop, protected, recovery, and forced backend routes skip OBS");
+    CheckBackendPolicy(fthr::ParseObsGameCaptureMode("off", mode) && mode == Obs::Off
+            && !fthr::ShouldTryObsGameCapture(mode, true, true, Preference::Auto, Fullscreen::Auto),
+        "off disables the requested game capture path");
+    const auto fallback = fthr::PlanWindowsCaptureStartup(true, true, false,
+        Preference::Auto, true, false, Fullscreen::PreferDxgi, true, true);
+    CheckBackendPolicy(fallback.primary == Backend::DxgiGameMonitor && fallback.fallback == Backend::WgcMonitor,
+        "the Windows fallback keeps eligible fullscreen DXGI preference");
+    CheckBackendPolicy(!fthr::IsObsGameCaptureExecutableEligible(L"")
+            && !fthr::IsObsGameCaptureExecutableEligible(L"CS2.EXE")
+            && !fthr::IsObsGameCaptureExecutableEligible(L"VALORANT-Win64-Shipping.exe")
+            && fthr::IsObsGameCaptureExecutableEligible(L"javaw.exe"),
+        "OBS excludes protected and unidentified executables");
+    for (const auto* exe : {L"ROBLOXPlayerBeta.EXE", L"samp.exe",
+             L"LeagueClientUx.exe", L"gta-sa.exe", L"destiny2.exe"}) {
+        CheckBackendPolicy(!fthr::IsObsGameCaptureExecutableEligible(exe),
+            "skip executables marked Game Capture blocked by OBS");
+    }
+    for (const auto* name : {L"Chrome_WidgetWin_0", L"Chrome_WidgetWin_1",
+             L"GAMINGSERVICESUI_HOSTING_WINDOW_CLASS", L""}) {
+        CheckBackendPolicy(!fthr::IsObsGameCaptureClassEligible(name),
+            "skip blocked or unidentified window classes");
+    }
+    CheckBackendPolicy(fthr::IsObsGameCaptureExecutableEligible(L"osu!.exe")
+            && fthr::IsObsGameCaptureExecutableEligible(L"League of Legends.exe")
+            && fthr::IsObsGameCaptureExecutableEligible(L"Terraria.exe")
+            && fthr::IsObsGameCaptureClassEligible(L"Chrome_WidgetWin_10"),
+        "launcher and class exclusions use exact matches; advisory entries remain eligible");
+}
+
+void FullscreenGameBackendOrderRequiresAnEligibleDisplayAndTarget() {
+    using Backend = fthr::WindowsCaptureBackend;
+    using Preference = fthr::WindowsCaptureBackendPreference;
+    using Mode = fthr::FullscreenGameCapture;
+    for (bool protected_game : {true, false}) {
+        const Backend usual = protected_game ? Backend::WgcMonitor : Backend::WgcWindow;
+        const auto automatic = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+            Preference::Auto, true, false, Mode::Auto, true);
+        CheckBackendPolicy(automatic.primary == usual && automatic.fallback == Backend::DxgiGameMonitor,
+            "eligible fullscreen games can recover to focus-gated DXGI");
+        const auto prefer = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+            Preference::Auto, true, false, Mode::PreferDxgi, true);
+        CheckBackendPolicy(prefer.primary == Backend::DxgiGameMonitor && prefer.focus_gated
+            && prefer.fallback == Backend::WgcMonitor, "DXGI startup failure retains verified monitor capture through WGC");
+        const auto recovery = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+            Preference::Auto, true, false, Mode::WgcRecovery, false, true);
+        const auto windowed = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+            Preference::Auto, true, false, Mode::WgcRecovery, true, false);
+        CheckBackendPolicy(recovery.primary == Backend::WgcMonitor && recovery.focus_gated
+                && recovery.fallback == Backend::None,
+            "runtime recovery uses gated monitor WGC even when DXGI is unavailable");
+        CheckBackendPolicy(windowed.primary == Backend::WgcWindow && windowed.fallback == Backend::None,
+            "windowed recovery keeps the selected HWND when fullscreen coverage is absent");
+        for (bool eligible : {true, false}) {
+            const auto no_cursor = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+                Preference::Auto, false, false, Mode::PreferDxgi, eligible);
+            CheckBackendPolicy(no_cursor.primary == usual && no_cursor.fallback == Backend::None,
+                "DXGI game preference respects cursor exclusion");
+        }
+        const auto ineligible = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+            Preference::Auto, true, false, Mode::PreferDxgi, false);
+        const auto forced_wgc = fthr::PlanWindowsCaptureStartup(true, true, protected_game,
+            Preference::Wgc, true, false, Mode::PreferDxgi, true);
+        CheckBackendPolicy(ineligible.primary == usual && ineligible.fallback == Backend::None
+            && forced_wgc.primary == usual && forced_wgc.fallback == Backend::None,
+            "HDR, rotated and non-fullscreen sources and forced WGC keep the usual game backend");
+    }
+}
+
 void MissingCaptureTargetsHaveStableStartupErrorIdentity() {
+    fthr::FullscreenGameCapture mode{};
+    CheckBackendPolicy(fthr::ParseFullscreenGameCapture("wgc-recovery", mode)
+            && mode == fthr::FullscreenGameCapture::WgcRecovery,
+        "the supervisor can launch a bounded WGC recovery");
+    for (bool window_mode : {false, true}) {
+        const auto missing = fthr::PlanWindowsCaptureStartup(window_mode, false, false,
+            fthr::WindowsCaptureBackendPreference::Auto, true, false, mode, false, true);
+        CheckBackendPolicy(!missing.supported,
+            "game recovery without a window target cannot select a monitor");
+    }
     CheckBackendPolicy(
         std::strcmp(fthr::ReplayStartupErrorName(
                         fthr::ReplayStartupError::CaptureTargetUnavailable),
@@ -372,6 +470,36 @@ int RunWindowsCaptureBackendPolicyTests() {
     WindowModeRequiresAnExactWindowCaptureTarget();
     ProtectedWindowsPauseWithoutChangingTheCaptureSource();
     MinecraftJavaAutomaticModeKeepsCaptureInsideTheGame();
+    RequestedObsGameCapturePreservesWindowsFallback();
+    FullscreenGameBackendOrderRequiresAnEligibleDisplayAndTarget();
+    {
+        fthr::FullscreenGameImageProbe probe;
+        const auto start = fthr::FullscreenGameImageProbe::Clock::now();
+        using namespace std::chrono_literals;
+        CheckBackendPolicy(!probe.Missing(false, 19, start)
+            && !probe.Missing(true, 19, start)
+            && probe.Missing(true, 19, start + 8s),
+            "the cached pre-fullscreen image has a bounded wait for a fresh replacement");
+        CheckBackendPolicy(!probe.Missing(true, 20, start + 9s)
+            && !probe.Missing(true, 20, start + 18s, 1)
+            && !probe.Missing(true, 20, start + 90s, 1),
+            "a still image and an isolated input stay healthy");
+        CheckBackendPolicy(!probe.Missing(true, 21, start + 91s, 1)
+            && !probe.Missing(true, 21, start + 94s, 2)
+            && !probe.Missing(true, 21, start + 96s, 3)
+            && !probe.Missing(true, 21, start + 98s, 4)
+            && probe.Missing(true, 21, start + 99s, 5),
+            "no fresh source during sustained input is detected after prior valid frames");
+        CheckBackendPolicy(!probe.Missing(false, 21, start + 100s, 6)
+            && !probe.Missing(true, 21, start + 101s, 7)
+            && !probe.Missing(true, 22, start + 102s, 7)
+            && !probe.Missing(true, 22, start + 110s, 7),
+            "focus loss discards prior input evidence");
+        fthr::FullscreenGameImageProbe startup;
+        CheckBackendPolicy(!startup.Missing(true, 25, start)
+            && !startup.Missing(true, 25, start + 90s),
+            "a positive source timestamp on the first eligible observation seeds a static scene");
+    }
     MissingCaptureTargetsHaveStableStartupErrorIdentity();
     WgcSizeMismatchPreservesSourceSpecificRecoveryPolicy();
     WgcMonitorGeometryDebouncesFocusTransitions();

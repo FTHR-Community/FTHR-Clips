@@ -79,6 +79,7 @@ def test_hardware_shader_matches_cpu_color_math_and_updates_paused_frame(qtbot):
 
 def test_hardware_player_keeps_gpu_output_during_slider_changes(qtbot, monkeypatch, tmp_path):
     import subprocess
+    from core.editable_overlays import overlay_asset_path, save_editable_layout
     from core.ffmpeg_tools import get_ffmpeg_exe
     from PySide6.QtMultimedia import QMediaPlayer
     from ui import clip_viewer
@@ -91,6 +92,14 @@ def test_hardware_player_keeps_gpu_output_during_slider_changes(qtbot, monkeypat
         'testsrc2=size=640x360:rate=60', '-t', '4', '-c:v', 'libopenh264',
         '-pix_fmt', 'yuv420p', str(clip),
     ], check=True, timeout=20)
+    suffix = '.overlay-image-1.png'
+    image = QImage(64, 64, QImage.Format.Format_RGB32)
+    image.fill(QColor('#99ff22'))
+    assert image.save(str(overlay_asset_path(clip, suffix)))
+    save_editable_layout(clip, {
+        'version': 1, 'width': 640, 'height': 360,
+        'layers': [{'suffix': suffix, 'rect': {'x': .1, 'y': .1, 'w': .4, 'h': .4}}],
+    })
     monkeypatch.setattr(clip_viewer, 'discover_playback_sources', lambda _path, cancelled=None: ())
     viewer = ClipViewer(str(clip), None)
     qtbot.addWidget(viewer)
@@ -104,6 +113,13 @@ def test_hardware_player_keeps_gpu_output_during_slider_changes(qtbot, monkeypat
         assert source != QUrl()
         player.play()
         qtbot.waitUntil(lambda: player.playbackState() == QMediaPlayer.PlaybackState.PlayingState)
+        assert viewer._video_renderer == 'native'
+        overlay = viewer.video_widget.editable_overlays
+        bounds = viewer._editable_overlay_bounds()
+        point = overlay._display_rect(bounds, overlay._layout['layers'][0]['rect']).center().toPoint()
+        rendered = viewer._video_clip_frame.grab()
+        ratio = rendered.devicePixelRatio()
+        assert rendered.toImage().pixelColor(round(point.x() * ratio), round(point.y() * ratio)) == QColor('#99ff22')
         before_frames = viewer._native_frame_count
         before_conversions = viewer.video_widget.preview_performance_snapshot()['conversion_count']
         for value in range(-80, 81, 20):

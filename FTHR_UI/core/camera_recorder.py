@@ -1190,7 +1190,7 @@ class CameraRecorder:
     def _iter_segment_frames(self, end_time: float, duration_sec: float, *,
                              expected_generation: int | None = None,
                              expected_device_index: int | None = None,
-                             output_fps: float | None = None):
+                             output_fps: float | None = None, segment_info=None):
         start_time = end_time - duration_sec
         tolerance = max(0.25, 2.0 / output_fps) if output_fps else 0.0
         with self._lock:
@@ -1210,6 +1210,14 @@ class CameraRecorder:
             # leaves the clip without a camera overlay.
             if (not frames or frames[0][0] > start_time + tolerance
                     or frames[-1][0] < end_time - tolerance):
+                return
+            # A still-image provider reuses one immutable encoded buffer for
+            # every sample. Check the entire retained interval before folding it.
+            if segment_info is not None and all(buf is frames[0][1] for _, buf in frames):
+                image = _cv2.imdecode(frames[0][1], _cv2.IMREAD_COLOR)
+                if image is not None:
+                    segment_info['still'] = True
+                    yield image
                 return
             frame = None
             cursor = 0
@@ -1243,7 +1251,10 @@ class CameraRecorder:
                       fps: float = DEFAULT_FPS, *,
                       expected_generation: int | None = None,
                       expected_device_index: int | None = None,
-                      align_to_clock: bool = False) -> bool:
+                      align_to_clock: bool = False, segment_info=None) -> bool:
+        """Write a camera segment, optionally folding a proven still for an editable layer."""
+        if segment_info is not None:
+            segment_info.clear()
         if not _AVAILABLE:
             return False
         frames = self._iter_segment_frames(
@@ -1251,11 +1262,14 @@ class CameraRecorder:
             expected_generation=expected_generation,
             expected_device_index=expected_device_index,
             output_fps=fps if align_to_clock else None,
+            **({'segment_info': segment_info} if segment_info is not None else {}),
         )
         frame = next(frames, None)
         if frame is None:
             return False
         h, w = frame.shape[:2]
+        if segment_info is not None:
+            segment_info.update(width=w, height=h)
         fourcc = _cv2.VideoWriter_fourcc(*'mp4v')
         writer = _cv2.VideoWriter(path, fourcc, fps, (w, h))
         try:

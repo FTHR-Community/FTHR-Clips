@@ -26,3 +26,10 @@ def test_error_bar_title_format_includes_code():
     assert format_error_title('clip save failed') == (
         '[Error 014] CLIP SAVE FAILED')
     assert format_error_title('routine notice') == 'ROUTINE NOTICE'
+
+
+def test_every_documented_error_has_recovery_guidance():
+    from core.error_guidance import error_guidance
+
+    for failure in APP_FAILURE_CODES:
+        assert error_guidance(failure.title), failure.code

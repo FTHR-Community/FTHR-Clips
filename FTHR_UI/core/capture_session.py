@@ -223,6 +223,7 @@ class SourceSnapshot:
     display_name: str = ''
     clip_group: str = ''
     monitor_identity: str = ''
+    is_game_window: bool = False
 
     def __post_init__(self):
         if (not isinstance(self.source_mode, str)
@@ -236,6 +237,10 @@ class SourceSnapshot:
             object.__setattr__(self, 'exe_path', canonical_exe_path(self.exe_path))
         object.__setattr__(self, 'live_identity', _identity(self.live_identity))
         object.__setattr__(self, 'authority', self.authority)
+        if not isinstance(self.is_game_window, bool) or (
+                self.is_game_window and (
+                    self.source_mode != 'window' or not self.live_identity)):
+            raise CaptureSnapshotError('game capture requires a live window identity')
         for field_name in ('display_name', 'clip_group', 'monitor_identity'):
             value = getattr(self, field_name)
             if value is None:
@@ -255,6 +260,7 @@ class SourceSnapshot:
             'display_name': self.display_name,
             'clip_group': self.clip_group,
             'monitor_identity': self.monitor_identity,
+            'is_game_window': self.is_game_window,
         }
 
 
@@ -355,12 +361,14 @@ def _validate_capture_config(config: object) -> CaptureConfig:
             raise ValueError('scaling is invalid')
         if config.capture_backend not in ('auto', 'dxgi', 'wgc'):
             raise ValueError('capture_backend is invalid')
+        if config.fullscreen_game_capture not in ('off', 'auto', 'prefer-dxgi'):
+            raise ValueError('fullscreen_game_capture is invalid')
         for field_name in ('audio_enabled', 'multiband_enabled',
                            'separate_audio_enabled', 'microphone_mono',
                            'application_audio_tracks_enabled', 'crop_enabled',
                            'keep_system_audio_backup',
                            'allow_replay_gaps', 'allow_low_fps_clips',
-                           'capture_cursor'):
+                           'capture_cursor', 'obs_game_capture'):
             if not isinstance(getattr(config, field_name), bool):
                 raise ValueError(f'{field_name} must be boolean')
         for field_name in ('audio_device_tracks', 'encoder'):
@@ -422,6 +430,8 @@ def _validate_capture_config(config: object) -> CaptureConfig:
         allow_low_fps_clips=config.allow_low_fps_clips,
         capture_cursor=config.capture_cursor,
         capture_backend=config.capture_backend,
+        fullscreen_game_capture=config.fullscreen_game_capture,
+        obs_game_capture=config.obs_game_capture,
     )
 
 
@@ -574,6 +584,8 @@ def _config_dict(config: CaptureConfig) -> dict[str, object]:
         'allow_low_fps_clips': config.allow_low_fps_clips,
         'capture_cursor': config.capture_cursor,
         'capture_backend': config.capture_backend,
+        'fullscreen_game_capture': config.fullscreen_game_capture,
+        'obs_game_capture': config.obs_game_capture,
     }
 
 
@@ -604,6 +616,15 @@ class ResolvedCaptureRequest:
             raise CaptureSnapshotError('source must be a SourceSnapshot')
         object.__setattr__(self, 'capture_config',
                            _validate_capture_config(self.capture_config))
+        if self.capture_config.obs_game_capture and (
+                self.source.source_mode != 'window' or not self.source.live_identity
+                or self.capture_config.capture_backend != 'auto'):
+            raise CaptureSnapshotError('obs_game_capture requires a live window and automatic backend selection')
+        if (self.capture_config.fullscreen_game_capture != 'off'
+                and (not self.source.is_game_window
+                     or self.capture_config.capture_backend != 'auto')):
+            raise CaptureSnapshotError(
+                'fullscreen_game_capture requires a game window with automatic backend selection')
         if not _is_int(self.mic_gain_percent) or not 0 <= self.mic_gain_percent <= 200:
             raise CaptureSnapshotError('microphone gain must be an integer from 0 to 200')
         if not isinstance(self.camera, CameraSnapshot):

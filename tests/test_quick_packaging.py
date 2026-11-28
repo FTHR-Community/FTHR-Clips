@@ -56,7 +56,7 @@ def test_shared_interface_assets_have_linux_package_paths():
     entries = {entry['path']: entry for entry in manifest['assets']}
     for path in bundled_paths:
         relative = path.removeprefix('FTHR_UI/')
-        assert f'usr/share/fthrclips/{relative}' in entries[path]['artifact_paths'].get('linux', [])
+        assert f'_internal/{relative}' in entries[path]['artifact_paths'].get('linux', [])
 
 
 @pytest.mark.parametrize('spec_name, platform', [

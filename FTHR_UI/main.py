@@ -28,8 +28,10 @@ import os
 import shutil
 import tempfile
 import threading
+import weakref
+from contextlib import ExitStack
 from html import escape
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from datetime import datetime
 from uuid import uuid4
@@ -89,7 +91,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QSpinBox,
     QToolButton, QButtonGroup, QFileDialog, QLineEdit, QMenu,
-    QSystemTrayIcon, QLayout, QDialog, QMessageBox,
+    QSystemTrayIcon, QLayout, QDialog, QMessageBox, QStyle, QStyleOptionButton,
 )
 from PySide6.QtCore import (QUrl, QProcess,
     QTimer, Signal, Qt, QPoint, QSize, QRect, QEvent,
@@ -98,7 +100,9 @@ from PySide6.QtCore import (QUrl, QProcess,
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap, QFontDatabase, QCursor, QPainter, QPen, QColor, QIcon, QBrush, QPalette, QAction
 
 from version import __version__ as APP_VERSION, APP_NAME
-from core import linux_tools
+from core import linux_tools, linux_runtime
+from core.compositor import detect_compositor
+from core.wayland_screenshot_portal import WaylandScreenshotPortal
 from core.capture_bridge import CaptureBridge
 from core.save_trace import SAVE_TRACE_ENABLED, mark_save_trace
 from core.capture_highlights import (
@@ -173,10 +177,17 @@ from core.capture_health import (
     CaptureHealthMonitor,
     CaptureHealthState,
     evaluate_save_admission,
+    FullscreenGameRecovery,
+    GAME_RECOVERY_FLAGS,
+    fullscreen_game_launch_mode,
 )
 from core.error_recovery import RecoveryTracker
 from core.file_recovery import next_available_output_path, OutputPathTooLongError, retry_file_operation
+from core.capture_startup_feedback import (
+    CaptureLaunchRoute, CaptureMethod, reported_capture_method,
+)
 from core.error_codes import APP_FAILURE_CODE_BY_TITLE, format_error_title
+from core.error_guidance import error_guidance
 from core.diagnostics import get_logger
 from core.field_diagnostics import (
     DiagnosticError,
@@ -227,6 +238,7 @@ from core.game_detector import (
     is_fthr_application_executable,
     is_capture_window_valid,
     is_capture_window_renderable,
+    is_probable_game,
     matching_custom_game_rule,
     normalise_custom_game_rules,
 )
@@ -234,6 +246,8 @@ from core.source_authority import identity_matches, window_identity
 from core.focus_monitor import FocusMonitor
 from core.presets_manager import PresetsManager, PRESET_KEYS
 from core.settings_manager import (
+    TRASH_SOURCE_AFTER_EDITOR_EXPORT,
+    normalize_obs_game_capture_executable,
     SettingsManager, StoragePathError, clips_directory_from,
     clips_directory_lexical_from,
     default_clips_directory, ensure_storage_directory,
@@ -249,6 +263,7 @@ from core.windows_monitor import (
     is_monitor_capture_identity,
     is_monitor_selection_sentinel,
     resolve_monitor_selection,
+    resolve_game_window_monitor,
     validate_engine_monitor_argument,
 )
 from core.screenshot_target import (
@@ -264,12 +279,14 @@ from core.library_ownership import add_import_root, remove_import_root
 from core.mic_recorder import MicRecorder, write_wav
 from core.camera_overlay import (
     DEFAULT_IMAGE_OVERLAY_RECT, DEFAULT_OVERLAY_RECT,
-    clamp_overlay_rect, image_overlay_layers, legacy_overlay_rect,
+    clamp_overlay_rect, fit_overlay_rect, image_overlay_layers, legacy_overlay_rect,
     new_image_overlay_layer,
+)
+from core.editable_overlays import (
+    CAMERA_SUFFIX, KEYBOARD_SUFFIX, EditableOverlayCapture,
 )
 from core.third_party_keyboard import (
     DEFAULT_KEYBOARD_COLOR,
-    DEFAULT_KEYBOARD_INTENSITY,
     DEFAULT_KEYBOARD_OVERLAY_RECT,
     KEYBOARD_BROWSER_MAX_SIZE,
     KEYBOARD_COMPOSITE_FPS,
@@ -317,11 +334,12 @@ from core.x11_monitor import (
 )
 from ui.capture_card_client import CaptureCardClient
 from ui.error_bar import ErrorBar
+from core.uninstall_shutdown import is_shutdown_message
 from ui.frameless_window_windows import (
-    apply_native_resize_style,
-    decode_nchittest_point,
-    native_hit_test,
+    snap_window_event,
+    snap_window_flags,
     start_system_move,
+    windows_native_message,
 )
 from ui.frameless_window_linux import install_resize_filter
 from core.window_geometry import (
@@ -341,12 +359,14 @@ from ui.library_album_sidebar import AlbumSidebar
 from core.plugin_runtime import PluginRuntime
 from core.capture_compatibility import (
     apply_capture_policy, border_free_capture_enabled, capture_policy_is_current,
+    wgc_capture_enabled,
 )
 from ui.camera_overlay_editor import (
     UnifiedOverlayPreview,
 )
 from ui.keyboard_overlay_preview import KeyboardSourcePreview
 from ui.game_crop_dialog import GameCropDialog
+from ui.obs_game_capture_exclusions import ObsGameCaptureExclusionsDialog
 from ui.capture_settings_widget import (
     _enumerate_capturable_windows,
 )
@@ -1433,8 +1453,10 @@ class SourcePopup(_PopupPanel):
 
     source_changed = Signal(str, int)   # (mode, hwnd)
     source_authority_changed = Signal(str)
+    portal_picker_requested = Signal()
     restart_needed = Signal()
     summary_changed = Signal(str)
+    obs_game_capture_changed = Signal(str, object)
 
     def __init__(self, settings_manager: SettingsManager, parent=None):
         super().__init__(parent)
@@ -1501,6 +1523,24 @@ class SourcePopup(_PopupPanel):
         win_row.addWidget(self.refresh_btn)
         layout.addLayout(win_row)
 
+        if sys.platform == 'win32':
+            self.manual_obs_game_capture_row = QWidget()
+            obs_row = QHBoxLayout(self.manual_obs_game_capture_row)
+            obs_row.setContentsMargins(0, 0, 0, 0)
+            obs_row.setSpacing(Sizes.SPACE_3)
+            obs_label = QLabel('Use OBS Game Capture')
+            set_theme_style(obs_label, lambda: label_body(Colors.TEXT, Fonts.SIZE_BODY))
+            obs_row.addWidget(obs_label, 1)
+            self.manual_obs_game_capture_switch = _ToggleSwitch(
+                self.sm.get('manual_obs_game_capture', True) is not False)
+            self.manual_obs_game_capture_switch.setAccessibleName(obs_label.text())
+            obs_hint = 'Try OBS Game Capture for windows you select here.'
+            obs_label.setToolTip(obs_hint)
+            self.manual_obs_game_capture_switch.setToolTip(obs_hint)
+            self.manual_obs_game_capture_switch.toggled.connect(
+                self._on_manual_obs_game_capture_toggled)
+            obs_row.addWidget(self.manual_obs_game_capture_switch)
+            layout.addWidget(self.manual_obs_game_capture_row)
 
         # Monitor selector (desktop mode only)
         self.monitor_combo = _DropdownCombo()
@@ -1586,6 +1626,10 @@ class SourcePopup(_PopupPanel):
         self.monitor_combo.activated.connect(self._claim_manual_on_same_choice)
         layout.addWidget(self.monitor_combo)
 
+        self.portal_picker_button = QPushButton()
+        self.portal_picker_button.clicked.connect(self.portal_picker_requested)
+        layout.addWidget(self.portal_picker_button)
+
         self._save_error = QLabel('Capture source could not be saved. Try again.')
         self._save_error.setWordWrap(True)
         set_theme_style(self._save_error, lambda: label_body(Colors.ERROR, Fonts.SIZE_BODY))
@@ -1593,14 +1637,20 @@ class SourcePopup(_PopupPanel):
         layout.addWidget(self._save_error)
 
         self._update_window_visibility()
-        if self.cur_mode == 'window':
+        if self.cur_mode == 'window' and sys.platform == 'win32':
             self._refresh_windows()
 
     def _update_window_visibility(self):
         show = (self.cur_mode == 'window')
-        self.window_combo.setVisible(show)
-        self.refresh_btn.setVisible(show)
-        self.monitor_combo.setVisible(not show)
+        portal_screen = sys.platform.startswith('linux') and detect_compositor() in ('kwin', 'gnome')
+        portal_window = sys.platform.startswith('linux') and show
+        self.window_combo.setVisible(show and sys.platform == 'win32')
+        self.refresh_btn.setVisible(show and sys.platform == 'win32')
+        if sys.platform == 'win32':
+            self.manual_obs_game_capture_row.setVisible(show)
+        self.monitor_combo.setVisible(not show and not portal_screen)
+        self.portal_picker_button.setText('Choose window…' if show else 'Choose screen…')
+        self.portal_picker_button.setVisible(portal_window or portal_screen)
         self._fit_to_visible_content()
 
     def _fit_to_visible_content(self):
@@ -1653,15 +1703,31 @@ class SourcePopup(_PopupPanel):
         self.restart_needed.emit()
         self._emit_summary()
 
+    def _on_manual_obs_game_capture_toggled(self, enabled: bool) -> None:
+        key = 'manual_obs_game_capture'
+        previous = self.sm.get(key, True) is not False
+        if not self._save_source(**{key: enabled}):
+            with QSignalBlocker(self.manual_obs_game_capture_switch):
+                self.manual_obs_game_capture_switch.setChecked(previous)
+            return
+        self.obs_game_capture_changed.emit(key, previous)
+
     def _claim_manual_on_same_choice(self, _idx: int) -> None:
         """Treat activation of the already-current item as explicit manual intent."""
         if str(self.sm.get('capture_source_authority', 'manual')).lower() == 'automatic':
             if self._save_source(capture_source_authority='manual'):
                 self.source_authority_changed.emit('manual')
+                if sys.platform == 'win32' and self.sm.get('capture_mode') == 'window':
+                    self.restart_needed.emit()
 
     def _on_mode_changed(self, idx):
         if idx == 1:
-            if not self._save_source(capture_source_authority='manual'):
+            source = {'capture_source_authority': 'manual'}
+            if sys.platform.startswith('linux'):
+                source.update(capture_mode='window', target_hwnd=0, target_window_identity=None,
+                              target_window_name='Window selected in desktop dialog',
+                              target_clip_group='Window')
+            if not self._save_source(**source):
                 self.mode_combo.blockSignals(True)
                 self.mode_combo.setCurrentIndex(0)
                 self.mode_combo.blockSignals(False)
@@ -1669,7 +1735,12 @@ class SourcePopup(_PopupPanel):
             self.source_authority_changed.emit('manual')
             self.cur_mode = 'window'
             self._update_window_visibility()
-            self._refresh_windows()
+            if sys.platform.startswith('linux'):
+                self.cur_hwnd = 0
+                self._emit_summary()
+                self.restart_needed.emit()
+            else:
+                self._refresh_windows()
             return
         if not self.set_capture_desktop():
             self.mode_combo.blockSignals(True)
@@ -1738,7 +1809,9 @@ class SourcePopup(_PopupPanel):
         identity = window_identity(window)
         changed = (self.sm.get('capture_mode') != 'window'
                    or self.sm.get('target_hwnd') != hwnd
-                   or self.sm.get('target_window_identity') != identity)
+                   or self.sm.get('target_window_identity') != identity
+                   or (sys.platform == 'win32' and not automatic
+                       and self.sm.get('capture_source_authority') == 'automatic'))
         if not self._save_source(
                 capture_mode='window', target_hwnd=hwnd,
                 target_window_identity=identity,
@@ -1758,10 +1831,11 @@ class SourcePopup(_PopupPanel):
             label = ('★ ' if window.get('is_game') else '') + window.get(
                 'display_name', window.get('title', 'Window'))
             icon = window.get('icon')
-            if icon:
-                self.window_combo.addItem(icon, label)
-            else:
-                self.window_combo.addItem(label)
+            with QSignalBlocker(self.window_combo):
+                if icon:
+                    self.window_combo.insertItem(existing, icon, label)
+                else:
+                    self.window_combo.insertItem(existing, label)
             self.window_combo.setItemData(
                 existing, escape(str(window.get('title', '') or '')),
                 Qt.ItemDataRole.ToolTipRole)
@@ -1841,6 +1915,7 @@ class GameDetectionPopup(_PopupPanel):
     custom_games_changed = Signal(object)
     summary_changed = Signal(str)
     manage_allowed_games = Signal()
+    obs_game_capture_changed = Signal(str, object)
 
     def __init__(self, settings_manager: SettingsManager,
                  hotkey_manager: HotkeyManager, parent=None):
@@ -1912,6 +1987,30 @@ class GameDetectionPopup(_PopupPanel):
         self.fallback_check = self.fallback_switch
         fallback_row.addWidget(self.fallback_switch)
         layout.addLayout(fallback_row)
+
+        if sys.platform == 'win32':
+            obs_row = QHBoxLayout()
+            obs_row.setSpacing(12)
+            obs_label = QLabel('Attempt to use OBS Game Capture')
+            set_theme_style(obs_label, lambda: label_body(Colors.TEXT, Fonts.SIZE_BODY))
+            obs_row.addWidget(obs_label, 1)
+            self.attempt_obs_game_capture_switch = _ToggleSwitch(
+                self.sm.get('attempt_obs_game_capture', True) is not False)
+            self.attempt_obs_game_capture_switch.setAccessibleName(obs_label.text())
+            obs_hint = 'Try OBS Game Capture for games selected by Game Detection.'
+            obs_label.setToolTip(obs_hint)
+            self.attempt_obs_game_capture_switch.setToolTip(obs_hint)
+            self.attempt_obs_game_capture_switch.toggled.connect(
+                self._on_attempt_obs_game_capture_toggled)
+            obs_row.addWidget(self.attempt_obs_game_capture_switch)
+            layout.addLayout(obs_row)
+            self.attempt_obs_game_capture_save_error = QLabel(
+                'This setting could not be saved. Try again.')
+            self.attempt_obs_game_capture_save_error.setWordWrap(True)
+            set_theme_style(self.attempt_obs_game_capture_save_error,
+                            lambda: label_body(Colors.ERROR, Fonts.SIZE_BODY))
+            self.attempt_obs_game_capture_save_error.hide()
+            layout.addWidget(self.attempt_obs_game_capture_save_error)
 
         allowed_games_button = QPushButton('Manage allowed games')
         allowed_games_button.setAccessibleName('Manage allowed games')
@@ -2317,7 +2416,7 @@ class GameDetectionPopup(_PopupPanel):
         preview = screen.grabWindow(hwnd) if screen is not None and hwnd else QPixmap()
         if preview.isNull():
             self._set_browser_status(
-                'Start or select this game first so FTHR can capture a crop preview.',
+                'Start or select this game first so FTHRClips can capture a crop preview.',
                 error=True)
             return
         label = str(rule.get('title_contains', '')
@@ -2379,6 +2478,17 @@ class GameDetectionPopup(_PopupPanel):
         self.sm.set('game_detection_fallback_desktop', bool(checked))
         self.sm.save_settings()
 
+    def _on_attempt_obs_game_capture_toggled(self, enabled: bool) -> None:
+        key = 'attempt_obs_game_capture'
+        previous = self.sm.get(key, True) is not False
+        saved = _persist_setting_changes(self.sm, {key: enabled})
+        self.attempt_obs_game_capture_save_error.setVisible(not saved)
+        if not saved:
+            with QSignalBlocker(self.attempt_obs_game_capture_switch):
+                self.attempt_obs_game_capture_switch.setChecked(previous)
+            return
+        self.obs_game_capture_changed.emit(key, previous)
+
     def _sync_state(self):
         self.enabled_switch.blockSignals(True)
         self.enabled_switch.setChecked(self._enabled)
@@ -2404,22 +2514,39 @@ class GameDetectionPopup(_PopupPanel):
 class TopBarButton(ThemedDropdownButton):
     """Readable capture toolbar control with a shared dropdown arrow."""
 
-    def __init__(self, text: str, parent=None):
+    def __init__(self, text: str, parent=None, *, compact_text: str | None = None):
+        self._compact_text = compact_text or text
         super().__init__(text, parent)
         self.setFixedHeight(Sizes.CAPTURE_CONTROL_H)
-        self.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.refresh_theme()
         self.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
 
     def bindPopup(self, popup):
-        """Keep each trigger and its panel the same width."""
+        """Size the panel for its contents independently of the trigger."""
         preferred_width = popup.minimumWidth()
         popup.ensurePolished()
         popup.layout().activate()
         width = max(preferred_width, popup.minimumWidth(), popup.sizeHint().width(),
                     popup.minimumSizeHint().width())
         popup.setFixedWidth(width)
-        self.setFixedWidth(width)
+
+    def minimumSizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self._compact_text) + 46,
+                     Sizes.CAPTURE_CONTROL_H)
+
+    def paintEvent(self, event):
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
+        metrics = option.fontMetrics
+        available = max(0, option.rect.width() - 46)
+        if metrics.horizontalAdvance(option.text) > available:
+            option.text = metrics.elidedText(self._compact_text, Qt.TextElideMode.ElideRight,
+                                             available)
+        painter = QPainter(self)
+        self.style().drawControl(QStyle.ControlElement.CE_PushButton, option, painter, self)
+        paint_dropdown_arrow(painter, self.rect(), self._dropdown_expanded)
+        painter.end()
 
     def setText(self, text):
         super().setText(text)
@@ -2634,6 +2761,9 @@ class MainWindow(QMainWindow):
         self._screenshot_capture_process = None
         self._screenshot_capture_paths = None
         self._screenshot_save_worker = None
+        self._screenshot_portal = None
+        self._screenshot_portal_paths = None
+        self._screenshot_portal_offer_paths = None
         self._lifecycle_log = get_logger('lifecycle')
         self._diagnostics = get_diagnostic_session()
         self._last_capture_health_event_at = 0.0
@@ -2648,8 +2778,7 @@ class MainWindow(QMainWindow):
         self._editor_sessions = []
         self._backup_admission_snapshot = ((), ())
 
-        # Frameless window --
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setWindowFlags(snap_window_flags(Qt.WindowType.FramelessWindowHint))
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
 
         self.settings_manager = SettingsManager()
@@ -2880,8 +3009,14 @@ class MainWindow(QMainWindow):
             self._pump_admission_transition)
 
         if getattr(sys, 'frozen', False):
-            bundled_engine = Path(sys._MEIPASS) / 'engine' / 'FTHRClips.exe'
+            if sys.platform == 'win32':
+                bundled_engine = Path(sys._MEIPASS) / 'engine' / 'FTHRClips.exe'
+            else:
+                bundled_engine = Path(sys._MEIPASS) / 'FTHRclips'
             self.engine_path = bundled_engine if bundled_engine.is_file() else None
+        elif sys.platform.startswith('linux'):
+            engine = Path(__file__).resolve().parents[1] / 'FTHRcapture_linux' / 'build' / 'FTHRclips'
+            self.engine_path = engine if engine.is_file() else None
         else:
             self.engine_path = find_source_engine(Path(__file__).parent.parent)
         if self.engine_path:
@@ -2954,7 +3089,7 @@ class MainWindow(QMainWindow):
         self._drag_pos: QPoint | None = None
 
         self.setWindowTitle(f'{APP_NAME} {APP_VERSION}')
-        self.setMinimumSize(1100, 720)
+        self.setMinimumSize(*((500, 400) if sys.platform == 'win32' else (1100, 720)))
         self._desired_maximized = True
         self._restore_window_geometry()
 
@@ -3009,6 +3144,7 @@ class MainWindow(QMainWindow):
         primary = app.primaryScreen() if app is not None else None
         rect, maximized, screen = restore_window_geometry(
             saved, screens, primary, default_size=(1100, 720),
+            minimum_size=(self.minimumWidth(), self.minimumHeight()),
             default_maximized=True)
         self.setGeometry(rect)
         self._desired_maximized = bool(maximized)
@@ -3048,7 +3184,9 @@ class MainWindow(QMainWindow):
             payload['screen_name'] = name
             rect, _maximized, _screen = restore_window_geometry(
                 payload, screens, app.primaryScreen(),
-                default_size=(1100, 720), default_maximized=False)
+                default_size=(1100, 720),
+                minimum_size=(self.minimumWidth(), self.minimumHeight()),
+                default_maximized=False)
             self.setGeometry(rect)
             recovered = True
         emit_event(
@@ -3152,19 +3290,19 @@ class MainWindow(QMainWindow):
         if icon.isNull():
             icon = self.windowIcon()
         if icon.isNull():
-            print('[Lifecycle] System tray unavailable: FTHR icon could not load')
+            print('[Lifecycle] System tray unavailable: FTHRClips icon could not load')
             return False
 
         tray = QSystemTrayIcon(icon, self)
         tray.setToolTip('FTHRClips — replay capture is running')
         menu = QMenu()
-        open_action = QAction('Open FTHR', menu)
+        open_action = QAction('Open FTHRClips', menu)
         open_action.triggered.connect(self.restore_main_window)
         save_action = QAction('Save Clip', menu)
         save_action.triggered.connect(self._on_hotkey_save_clip)
         library_action = QAction('Open Clips', menu)
         library_action.triggered.connect(self._open_clip_library)
-        exit_action = QAction('Exit FTHR', menu)
+        exit_action = QAction('Exit FTHRClips', menu)
         exit_action.triggered.connect(self.request_full_exit)
         menu.addAction(open_action)
         menu.addAction(save_action)
@@ -3220,7 +3358,7 @@ class MainWindow(QMainWindow):
         if session is None:
             FthrMessageDialog.warning(
                 self, 'Diagnostic report unavailable',
-                'This FTHR session did not initialize diagnostics. Restart FTHR '
+                'This FTHRClips session did not initialize diagnostics. Restart FTHRClips '
                 'and reproduce the problem before exporting a report.')
             return
         timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
@@ -3241,7 +3379,7 @@ class MainWindow(QMainWindow):
                 detail=f'{type(error).__name__}: {error}')
             FthrMessageDialog.warning(
                 self, 'Diagnostic export failed',
-                'FTHR could not create the report. Choose another writable '
+                'FTHRClips could not create the report. Choose another writable '
                 f'folder and try again.\n\n{type(error).__name__}: {error}')
             return
         from ui.diagnostic_report import DiagnosticReportDialog
@@ -3461,7 +3599,8 @@ class MainWindow(QMainWindow):
             self._queue_capture_settings_restart)
         self.cap_settings_popup.summary_changed.connect(self._on_cap_summary_changed)
 
-        self.cap_btn = TopBarButton(self.cap_settings_popup.get_summary())
+        self.cap_btn = TopBarButton(
+            self.cap_settings_popup.get_summary(), compact_text='Capture')
         self.cap_btn.bindPopup(self.cap_settings_popup)
         self.cap_btn.clicked.connect(self._toggle_cap_settings)
         mc.addWidget(self.cap_btn, 3)
@@ -3470,8 +3609,11 @@ class MainWindow(QMainWindow):
         self.source_popup = SourcePopup(self.settings_manager, self)
         self.source_popup.restart_needed.connect(
             self._queue_capture_settings_restart)
+        self.source_popup.obs_game_capture_changed.connect(
+            self._on_obs_game_capture_preference_changed)
         self.source_popup.source_authority_changed.connect(
             self._on_manual_capture_source_intent)
+        self.source_popup.portal_picker_requested.connect(self._reopen_portal_picker)
         self.source_btn = TopBarButton('Source')
         self.source_btn.bindPopup(self.source_popup)
         self.source_btn.clicked.connect(self._toggle_source)
@@ -3484,6 +3626,8 @@ class MainWindow(QMainWindow):
                 getattr(self, '_admission_policy', None)))
         self.game_detection_popup.configuration_changed.connect(
             self._on_game_detection_configuration_changed)
+        self.game_detection_popup.obs_game_capture_changed.connect(
+            self._on_obs_game_capture_preference_changed)
         self.game_detection_popup.custom_games_changed.connect(
             self._on_custom_game_rules_changed)
         self.game_detection_popup.summary_changed.connect(
@@ -3491,7 +3635,7 @@ class MainWindow(QMainWindow):
         self.game_detection_popup.manage_allowed_games.connect(
             lambda: self._open_settings_category(8))
         self.game_detection_btn = TopBarButton(
-            self.game_detection_popup.get_summary())
+            self.game_detection_popup.get_summary(), compact_text='Game detection')
         self._on_game_detection_summary_changed(
             self.game_detection_popup.get_summary())
         self.game_detection_btn.bindPopup(self.game_detection_popup)
@@ -3499,6 +3643,7 @@ class MainWindow(QMainWindow):
         mc.addWidget(self.game_detection_btn, 2)
 
         self.record_btn = QPushButton('Record')
+        self.record_btn.setEnabled(sys.platform == 'win32')
         self.record_btn.setFixedHeight(Sizes.CAPTURE_CONTROL_H)
         self.record_btn.setSizePolicy(QSizePolicy.Policy.MinimumExpanding, QSizePolicy.Policy.Fixed)
         self.record_btn.setCursor(
@@ -3609,10 +3754,10 @@ class MainWindow(QMainWindow):
         self.min_btn.clicked.connect(self.showMinimized)
         tb.addWidget(self.min_btn)
 
-        self._is_maximized = False
         self.max_btn = QPushButton()
         self.max_btn.setObjectName('winBtn')
         self.max_btn.setFixedSize(46, Sizes.UNIFIED_BAR_H)
+        self.max_btn.setAccessibleName('Maximize or restore')
         _max_ico = _load_icon('maximize.png', 14)
         if not _max_ico.isNull():
             self.max_btn.setIcon(_max_ico)
@@ -3671,6 +3816,19 @@ class MainWindow(QMainWindow):
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(0)
 
+        library_toolbar_layout = body_layout
+        if sys.platform == 'win32':
+            # Keep all library controls reachable in narrower Snap zones.
+            toolbar_scroll = QScrollArea()
+            toolbar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+            toolbar_scroll.setWidgetResizable(True)
+            toolbar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            toolbar_host = QWidget()
+            library_toolbar_layout = QVBoxLayout(toolbar_host)
+            library_toolbar_layout.setContentsMargins(0, 0, 0, 0)
+            toolbar_scroll.setWidget(toolbar_host)
+            body_layout.addWidget(toolbar_scroll)
+
         scroll = QScrollArea()
         self.clip_scroll_area = scroll
         scroll.setWidgetResizable(True)
@@ -3680,7 +3838,16 @@ class MainWindow(QMainWindow):
                                   metadata_manager=self.clip_metadata_manager, autostart=False,
                                   clip_actions_provider=self._clip_plugin_actions,
                                   bulk_clip_actions_provider=self._bulk_clip_plugin_actions,
-                                  toolbar_layout=body_layout)
+                                  toolbar_layout=library_toolbar_layout)
+        if sys.platform == 'win32':
+            horizontal = toolbar_scroll.horizontalScrollBar()
+
+            def update_toolbar_height(*_):
+                scrollbar_height = horizontal.sizeHint().height() if horizontal.maximum() else 0
+                toolbar_scroll.setFixedHeight(toolbar_host.sizeHint().height() + scrollbar_height)
+
+            horizontal.rangeChanged.connect(update_toolbar_height)
+            update_toolbar_height()
         self.clip_grid.set_readiness_checker(self._clip_readiness.can_access)
         self.clip_grid.clip_opened.connect(self._on_clip_opened)
         from ui.editor_preload_policy import EditorPreloadPolicy
@@ -3913,6 +4080,10 @@ class MainWindow(QMainWindow):
             self._queue_capture_settings_restart)
         page.capture_cursor_changed.connect(
             self._queue_capture_settings_restart)
+        page.fullscreen_game_capture_changed.connect(
+            self._queue_capture_settings_restart)
+        page.obs_game_capture_changed.connect(
+            self._on_obs_game_capture_preference_changed)
         page.audio_capture_changed.connect(
             self._on_audio_capture_changed)
         page.audio_capture_mode_changed.connect(
@@ -4120,7 +4291,8 @@ class MainWindow(QMainWindow):
         self._drag_pos = None
 
     def _bar_double_click(self, event):
-        self._toggle_maximize()
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._toggle_maximize()
 
     def _toggle_maximize(self):
         if self.isMaximized():
@@ -4150,51 +4322,29 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._connect_window_screen_signals)
         if sys.platform != 'win32':
             install_resize_filter(self.windowHandle())
-        if not getattr(self, '_native_style_applied', False):
-            self._native_style_applied = True
-            # Defer SetWindowPos(SWP_FRAMECHANGED) to after the event loop starts.
-            # Calling it synchronously inside showEvent sends WM_NCCALCSIZE back
-            # into nativeEvent while Qt is mid-show, causing a crash.
-            if sys.platform == 'win32':
-                QTimer.singleShot(0, self._apply_native_style)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        support = getattr(self, 'kofi_widget', None)
+        if sys.platform == 'win32' and support is not None:
+            label = ('Help us keep the app free and open for everyone'
+                     if event.size().width() >= 700 else 'Support')
+            if support.text() != label:
+                support.setText(label)
 
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
             QTimer.singleShot(0, self._refresh_background_ui_pause_state)
 
-    def _apply_native_style(self):
-        """Apply WS_THICKFRAME so native resize/Aero-snap work on the frameless window."""
-        apply_native_resize_style(self)
-
     def nativeEvent(self, eventType, message):
-        # Returning (False, 0) lets Qt's WndProc continue with default
-        # processing after the read-only message inspection below.
-        if eventType == b'windows_generic_MSG':
-            try:
-                import ctypes, ctypes.wintypes
-                ptr = int(message)
-                if ptr:
-                    msg = ctypes.wintypes.MSG.from_address(ptr)
-                    msg_type = msg.message
-                    from core.uninstall_shutdown import is_shutdown_message
-                    if is_shutdown_message(msg_type):
-                        QTimer.singleShot(0, self.request_full_exit)
-                        return True, 0
-                    if msg_type == 0x0084:  # WM_NCHITTEST
-                        cx, cy = decode_nchittest_point(msg.lParam)
-                        hit = native_hit_test(
-                            self, cx, cy,
-                            titlebar_height=Sizes.UNIFIED_BAR_H,
-                            resize_border=6)
-                        if hit is not None:
-                            return True, hit
-            except Exception:
-                # Native hit testing must safely defer to Qt's WndProc when a
-                # transient native value is unavailable. Logging this mouse
-                # hot path would create unbounded diagnostic spam.
-                pass
-        return False, 0  # not handled — Qt WndProc continues normally
+        msg = windows_native_message(eventType, message)
+        if msg is not None and is_shutdown_message(msg.message):
+            QTimer.singleShot(0, self.request_full_exit)
+            return True, 0
+        return snap_window_event(
+            self, msg, titlebar_height=Sizes.TITLE_BAR_H,
+            maximize_button=getattr(self, 'max_btn', None))
 
     def eventFilter(self, obj, event):
         from PySide6.QtCore import QEvent
@@ -4240,6 +4390,20 @@ class MainWindow(QMainWindow):
             self.source_popup.show_below(
                 self._ultra_page.source if self._ultra_performance else self.source_btn)
         self._sync_topbar_dropdown_arrows()
+
+    def _reopen_portal_picker(self):
+        if self._capture_resources_busy() or self._capture_settings_applying:
+            self.push_error('CAPTURE BUSY', 'Choose a source after the current recording or save finishes.',
+                            level='warning')
+            return
+        if self.source_popup.cur_mode == 'desktop':
+            try:
+                (Path.home() / '.fthr' / 'portal_screencast_token').unlink(missing_ok=True)
+            except OSError as error:
+                self.push_error('SOURCE PICKER UNAVAILABLE', str(error), level='warning')
+                return
+        self.source_popup.hide()
+        self._restart_capture_engine(reopen_portal=True)
 
     def _toggle_game_detection(self):
         self.game_detection_popup._sync_state()
@@ -4326,10 +4490,20 @@ class MainWindow(QMainWindow):
 
     def _open_settings_category(self, index: int):
         if not self._set_main_page(1):
-            return
+            return False
         page = getattr(self, '_settings_page_widget', None)
         if page is not None and hasattr(page, 'navigate_category_to'):
             page.navigate_category_to(index)
+            return True
+        return False
+
+    def _open_upload_settings(self):
+        self.restore_main_window()
+        if not self._open_settings_category(0):
+            return
+        page = self._settings_page_widget
+        page._ensure_category(0)
+        page.upload_settings_section.expand()
 
     def _setup_keyboard_navigation(self):
         from core.navigation_bindings import navigation_bindings_for
@@ -4616,6 +4790,7 @@ class MainWindow(QMainWindow):
         viewer._teardown_player(wait_for_workers=False)
         session.window_geometry = window_geometry
         session.window_maximized = window_maximized
+        session.window_normal_geometry = viewer.normalGeometry() if window_maximized else None
         session.state = state
         self._active_clip_viewer = None
         self._active_editor_session = None
@@ -5099,10 +5274,39 @@ class MainWindow(QMainWindow):
                 self.push_error('Uploaded file kept', result.error or 'Automatic Trash was refused.', level='warning')
         self._request_clip_trash(path, expected_identity, completed, automatic=True)
 
+    def _prepare_export_trash(self, path):
+        from core.library_ownership import MediaOwnership, classify_media_path
+        from core.overlay_members import source_bundle_revision
+
+        path = os.path.abspath(path)
+        admission = self._rename_settings()
+        if classify_media_path(path, admission['owned_root'], admission['imported_roots']) != MediaOwnership.FTHR_OWNED:
+            return None
+        revision = source_bundle_revision(path)
+        binding = self.clip_metadata_manager.resolve_media(path)
+        clip_id = binding.clip_id if binding else None
+
+        def completed(result):
+            if result.succeeded:
+                self.clip_grid.remove_trashed_paths(((path, revision[path]),))
+                self.statusBar().showMessage('Export verified. Source clip moved to Trash.', 8000)
+            else:
+                self.push_error('Export saved. Source move to Trash incomplete.',
+                                result.error or 'Check the source in the library and Trash.',
+                                level='warning')
+
+        def verified(output, verified_identity):
+            receipt = dict(sources=revision, output=dict(path=os.path.abspath(output),
+                                                         identity=dict(verified_identity)))
+            self._ui_call.emit(lambda: self._request_clip_trash(
+                path, revision[path], completed, captured_clip_id=clip_id, export_receipt=receipt))
+
+        return verified
+
     def _request_clip_trash(self, path, expected_identity, completed, *, editor_page=None,
                             automatic=False, preserve_favorites=False, detailed=False,
                             captured_clip_id=None, explicit_review=False,
-                            adopt_legacy=False):
+                            adopt_legacy=False, export_receipt=None):
         self._request_library_trash_operation('trash', completed, path=path,
                                              expected_identity=expected_identity,
                                               editor_page=editor_page, automatic=automatic,
@@ -5110,7 +5314,7 @@ class MainWindow(QMainWindow):
                                               detailed=detailed,
                                               captured_clip_id=captured_clip_id,
                                               explicit_review=explicit_review,
-                                              adopt_legacy=adopt_legacy)
+                                              adopt_legacy=adopt_legacy, export_receipt=export_receipt)
 
     def _request_trash_restore(self, trash_id, completed, *, destination=None):
         self._request_library_trash_operation('restore', completed, trash_id=trash_id, destination=destination)
@@ -5204,7 +5408,7 @@ class MainWindow(QMainWindow):
                                          destination=None, expected_identity=None, editor_page=None,
                                          automatic=False, preserve_favorites=False,
                                          detailed=False, captured_clip_id=None,
-                                         explicit_review=False, adopt_legacy=False):
+                                         explicit_review=False, adopt_legacy=False, export_receipt=None):
         preload = getattr(self, '_editor_preload', None)
         if preload is not None:
             preload.clear(suspend=True)
@@ -5458,7 +5662,8 @@ class MainWindow(QMainWindow):
                     operation = self._file_operations.prepare_trash(
                         binding.clip_id, admission=admission,
                         expected_identity=expected_identity,
-                        preserve_favorites=preserve_favorites)
+                        preserve_favorites=preserve_favorites,
+                        **({'export_receipt': export_receipt} if export_receipt is not None else {}))
                 elif pending is not None:
                     operation = pending
                 elif kind == 'restore':
@@ -5537,6 +5742,7 @@ class MainWindow(QMainWindow):
             return
         state['reopen_clip_details'] = True
         geometry, maximized = viewer.geometry(), viewer.isMaximized()
+        normal_geometry = viewer.normalGeometry() if maximized else None
 
         def completed(result):
             if getattr(self, '_shutdown_requested', False):
@@ -5555,6 +5761,7 @@ class MainWindow(QMainWindow):
             session = self._add_editor_session(target)
             session.state = state
             session.window_geometry, session.window_maximized = geometry, maximized
+            session.window_normal_geometry = normal_geometry
             self._show_editor_session(session, QPixmap(), restore_geometry=True)
 
         self.clip_grid._dispatch_rename(old_path, new_path, allow_linked, completed)
@@ -7659,25 +7866,33 @@ class MainWindow(QMainWindow):
             self._show_screenshot_error('STORAGE_UNAVAILABLE', str(error))
             return
 
+        is_wayland = (
+            sys.platform != 'win32' and bool(os.environ.get('WAYLAND_DISPLAY')))
         screen = self._resolve_screenshot_screen(selected_monitor)
-        if screen is None:
-            self._fail_screenshot_request(
-                paths,
-                'MONITOR_NOT_FOUND',
-                'The configured capture monitor is unavailable. FTHR did not '
-                'fall back to another display.',
-            )
-            return
-
-        if sys.platform != 'win32' and os.environ.get('WAYLAND_DISPLAY'):
-            # grim is a Wayland backend, not an X11 probe. Always name the
-            # selected output so multi-monitor captures stay deterministic.
+        if is_wayland:
+            # grim is a Wayland backend, not an X11 probe. Run it asynchronously
+            # and always name the exact selected output; plain `grim` would
+            # combine all outputs into one image.
             grim = linux_tools.path('grim')
-            output_name = qt_screen_name(screen)
+            output_name = qt_screen_name(screen) if screen is not None else ''
             if grim and output_name:
                 self._start_grim_screenshot(
                     paths, selected_monitor, grim, output_name)
                 return
+            reason = (
+                'The configured replay monitor is not available to grim.'
+                if grim else 'grim is not installed or could not be found.')
+            self._offer_wayland_portal_screenshot(paths, reason)
+            return
+
+        if screen is None:
+            self._fail_screenshot_request(
+                paths,
+                'MONITOR_NOT_FOUND',
+                'The configured capture monitor is unavailable. FTHRClips did not '
+                'fall back to another display.',
+            )
+            return
 
         self._capture_selected_qt_screen(paths, selected_monitor)
 
@@ -7755,11 +7970,77 @@ class MainWindow(QMainWindow):
 
         if timed_out:
             detail = 'grim exceeded the 5-second capture deadline'
-        print(
-            '[Screenshot] grim capture failed; trying the selected Qt '
-            f'screen instead: {detail or f"exit code {exit_code}"}')
-        self._capture_selected_qt_screen(paths, selected_monitor)
+        reason = detail or f'grim exited with code {exit_code}'
+        self._offer_wayland_portal_screenshot(paths, reason)
 
+
+    def _offer_wayland_portal_screenshot(self, paths, reason: str) -> None:
+        """Offer a compositor-selected still without claiming replay monitor."""
+
+        self._screenshot_portal_offer_paths = paths
+        detail = (
+            'FTHRClips could not capture the configured replay monitor with grim. '
+            'CHOOSE SCREENSHOT opens your desktop screenshot permission dialog; '
+            'the compositor chooses the screenshot content independently of '
+            f'the replay monitor. Reason: {str(reason)[:300]}')
+        print(f'[Screenshot] Portal choice offered: {detail}')
+        self.push_error(
+            'CAPTURE UNAVAILABLE',
+            detail,
+            level='warning',
+            actions=[(
+                'CHOOSE SCREENSHOT',
+                lambda target=paths: self._start_wayland_portal_screenshot(
+                    target),
+            )],
+        )
+        QTimer.singleShot(
+            60_000,
+            lambda target=paths: self._expire_wayland_portal_offer(target),
+        )
+
+    def _expire_wayland_portal_offer(self, paths) -> None:
+        if (self._screenshot_portal_offer_paths is paths
+                and self._screenshot_portal is None):
+            self._screenshot_portal_offer_paths = None
+            self._fail_screenshot_request(
+                paths,
+                'SCREENSHOT_NOT_SELECTED',
+                'No compositor screenshot was requested; no image was saved.',
+            )
+
+    def _start_wayland_portal_screenshot(self, paths) -> None:
+        if (self._shutdown_requested
+                or self._screenshot_portal_offer_paths is not paths
+                or self._screenshot_portal is not None):
+            return
+        self._screenshot_portal_offer_paths = None
+        portal_holder = {}
+
+        def completed(succeeded, detail):
+            self._on_wayland_portal_screenshot_finished(
+                paths, portal_holder.get('portal'), succeeded, detail)
+
+        portal = WaylandScreenshotPortal(paths.staged, completed, self)
+        portal_holder['portal'] = portal
+        self._screenshot_portal = portal
+        self._screenshot_portal_paths = paths
+        portal.start()
+
+    def _on_wayland_portal_screenshot_finished(
+            self, paths, portal, succeeded: bool, detail: str) -> None:
+        if (self._shutdown_requested
+                or self._screenshot_portal is not portal
+                or self._screenshot_portal_offer_paths is not None):
+            paths.staged.unlink(missing_ok=True)
+            return
+        self._screenshot_portal = None
+        self._screenshot_portal_paths = None
+        if succeeded:
+            self._publish_screenshot(paths)
+        else:
+            self._fail_screenshot_request(
+                paths, 'PORTAL_SCREENSHOT_FAILED', detail)
 
     def _capture_selected_qt_screen(self, paths, selected_monitor: str) -> None:
         # Resolve the current stable Windows monitor identity before capture.
@@ -7768,7 +8049,7 @@ class MainWindow(QMainWindow):
             self._fail_screenshot_request(
                 paths,
                 'MONITOR_NOT_FOUND',
-                'The configured capture monitor is unavailable. FTHR did not '
+                'The configured capture monitor is unavailable. FTHRClips did not '
                 'fall back to another display.',
             )
             return
@@ -7861,6 +8142,18 @@ class MainWindow(QMainWindow):
         """Bound screenshot-worker cleanup during full application shutdown."""
 
         self._screenshot_pending_requests = 0
+        offer_paths = self._screenshot_portal_offer_paths
+        self._screenshot_portal_offer_paths = None
+        if offer_paths is not None:
+            offer_paths.staged.unlink(missing_ok=True)
+        portal = self._screenshot_portal
+        portal_paths = self._screenshot_portal_paths
+        self._screenshot_portal = None
+        self._screenshot_portal_paths = None
+        if portal is not None:
+            portal.close()
+            if portal_paths is not None:
+                portal_paths.staged.unlink(missing_ok=True)
         process = self._screenshot_capture_process
         paths = self._screenshot_capture_paths
         self._screenshot_capture_process = None
@@ -8715,6 +9008,23 @@ class MainWindow(QMainWindow):
                 and getattr(self, '_file_operations_ready', True)):
             self._capture_settings_timer.start()
 
+    def _on_obs_game_capture_preference_changed(self, key: str, previous: object) -> None:
+        """Apply an OBS preference only when it changes the selected source's route."""
+        if (sys.platform != 'win32'
+                or self.settings_manager.get('capture_mode') != 'window'
+                or wgc_capture_enabled(self)):
+            return
+        values = self._capture_global_defaults_snapshot()
+        try:
+            source = self._capture_source_snapshot(values)
+        except (ValueError, OSError):
+            # An unavailable source snapshot leaves the active capture unchanged.
+            return
+        using_obs = MainWindow._use_obs_game_capture(source, values)
+        was_using_obs = MainWindow._use_obs_game_capture(source, {**values, key: previous})
+        if using_obs != was_using_obs:
+            self._queue_capture_settings_restart()
+
     def _on_capture_settings_restart_requested(self):
         """Admit one settings/source intent through the real Main owner.
 
@@ -8896,6 +9206,10 @@ class MainWindow(QMainWindow):
                 'allow_replay_gaps': True,
                 'allow_low_fps_clips': True,
                 'capture_cursor': True,
+                'prefer_dxgi_for_fullscreen_games': False,
+                'attempt_obs_game_capture': True,
+                'manual_obs_game_capture': True,
+                'obs_game_capture_exclusions': [],
                 'application_audio_exclusions': [],
                 'keep_system_audio_backup': True,
         }.items():
@@ -8933,13 +9247,18 @@ class MainWindow(QMainWindow):
         except (TypeError, ValueError):
             hwnd = 0
         saved_identity = values.get('target_window_identity')
+        if sys.platform.startswith('linux') and not hwnd and authority == 'manual':
+            return SourceSnapshot(source_mode='window', authority='manual',
+                                  display_name='Window selected in desktop dialog',
+                                  clip_group='Window')
         live_window = (get_window_info(hwnd, own_pid=os.getpid())
                        if hwnd and sys.platform == 'win32' else None)
         if sys.platform == 'win32' and (
                 not hwnd or not identity_matches(saved_identity, live_window)):
             raise ValueError(
                 'The selected window is missing or no longer matches its saved identity')
-        source = live_window or getattr(self, '_active_game_window', None)
+        active_game = getattr(self, '_active_game_window', None)
+        source = live_window or active_game
         if source is None and hasattr(self, 'source_popup'):
             popup = self.source_popup
             index = popup.window_combo.currentIndex()
@@ -8971,12 +9290,38 @@ class MainWindow(QMainWindow):
         clip_group = str(values.get('target_clip_group', '') or '')
         if not clip_group and source_map:
             clip_group = clip_group_for_source(source_map)
+        is_game_window = bool(isinstance(live_window, GameWindow) and (
+            (authority == 'automatic' and isinstance(active_game, GameWindow)
+             and identity_matches(live_identity, active_game))
+            or is_probable_game(
+                live_window, values.get('game_detection_custom_games', ()),
+                allow_borderless_fallback=False)
+        ))
         return SourceSnapshot(
             source_mode='window', exe_path=exe_path or None,
             live_identity=live_identity, authority=authority,
             display_name=display_name or 'Game', clip_group=clip_group or 'Game',
             monitor_identity=str(values.get('capture_monitor', '') or ''),
+            is_game_window=is_game_window,
         )
+
+    @staticmethod
+    def _fullscreen_game_capture_mode(source: SourceSnapshot, preference) -> str:
+        if sys.platform != 'win32' or not source.is_game_window:
+            return 'off'
+        return 'prefer-dxgi' if preference is True else 'auto'
+
+    @staticmethod
+    def _use_obs_game_capture(source, settings) -> bool:
+        if sys.platform != 'win32' or source is None or source.source_mode != 'window':
+            return False
+        if not source.live_identity or not source.live_identity.get('pid'):
+            return False
+        exe = normalize_obs_game_capture_executable(source.exe_path)
+        preference = ('attempt_obs_game_capture' if source.authority == 'automatic'
+                      else 'manual_obs_game_capture')
+        return bool(exe and settings.get(preference, True) is True
+                    and exe not in settings.get('obs_game_capture_exclusions', []))
 
     def _begin_capture_intent(self) -> int:
         """Replace the latest pending intent before resolving its inputs."""
@@ -9066,7 +9411,7 @@ class MainWindow(QMainWindow):
         try:
             return bool(
                 int(bridge.get_status().get('capture_health_flags', 0) or 0)
-                & int(CaptureHealthFlag.BACKEND_FAILED
+                & int(CaptureHealthFlag.BACKEND_FAILED | GAME_RECOVERY_FLAGS
                       | CaptureHealthFlag.RECONFIGURE_REQUIRED))
         except (AttributeError, OSError, RuntimeError):
             return True
@@ -9189,6 +9534,9 @@ class MainWindow(QMainWindow):
         if source is None or source.source_mode != 'window':
             return True
         identity = source.live_identity
+        if sys.platform.startswith('linux') and identity is None:
+            # The portal validates the selected window when it opens the stream.
+            return source.authority == 'manual'
         if not isinstance(identity, dict) and identity is not None:
             identity = dict(identity)
         identity = identity or {}
@@ -9461,7 +9809,12 @@ class MainWindow(QMainWindow):
         if sys.platform == 'win32' or monitor.casefold().startswith(
                 (r'\\?\display#', r'\\.\display')):
             choices = enumerate_windows_monitors()
-            selection = resolve_monitor_selection(monitor, choices)
+            if sys.platform == 'win32' and source.is_game_window:
+                hwnd = int((source.live_identity or {}).get('hwnd', 0))
+                selection = resolve_game_window_monitor(hwnd, choices)
+                source = replace(source, monitor_identity=selection.path)
+            else:
+                selection = resolve_monitor_selection(monitor, choices)
             if not selection.path:
                 raise MonitorSelectionError(selection)
             if selection.persist_required:
@@ -9485,6 +9838,9 @@ class MainWindow(QMainWindow):
             preset=int(values.get('encoder_preset', 4)),
             scaling=str(values.get('scaling_mode', 'stretch')),
             crop=crop, custom_clip_lengths=values.get('custom_clip_lengths', []),
+            fullscreen_game_capture=MainWindow._fullscreen_game_capture_mode(
+                source, values.get('prefer_dxgi_for_fullscreen_games')),
+            obs_game_capture=MainWindow._use_obs_game_capture(source, values),
         )
         config = apply_capture_policy(self, config)
         camera = CameraSnapshot(
@@ -10994,12 +11350,23 @@ class MainWindow(QMainWindow):
             else:
                 bitrate = BITRATE_PRESETS[resolution].get(
                     quality, BITRATE_PRESETS[resolution]['high'])
+        window_source = None
+        if sys.platform == 'win32' and self.settings_manager.get('capture_mode') == 'window':
+            try:
+                window_source = MainWindow._capture_source_snapshot(self)
+            except ValueError:
+                # The request resolver checks live window identity before launch.
+                pass
         monitor = str(self.settings_manager.get('capture_monitor', '') or '')
         if (sys.platform == 'win32'
                 or monitor.casefold().startswith((
                     r'\\?\display#', r'\\.\display'))):
             current_choices = enumerate_windows_monitors()
-            selection = resolve_monitor_selection(monitor, current_choices)
+            if window_source is not None and window_source.is_game_window:
+                hwnd = int((window_source.live_identity or {}).get('hwnd', 0))
+                selection = resolve_game_window_monitor(hwnd, current_choices)
+            else:
+                selection = resolve_monitor_selection(monitor, current_choices)
             if not selection.path:
                 # This failure is deliberately raised before CaptureConfig is
                 # handed to start_engine, so no unresolved value can reach the
@@ -11060,7 +11427,11 @@ class MainWindow(QMainWindow):
             application_audio = False
             audio_device_tracks = []
         post_roll_seconds = configured_post_roll_seconds(self.settings_manager)
-        return CaptureConfig(
+        fullscreen_game_capture = 'off'
+        if window_source is not None:
+            fullscreen_game_capture = MainWindow._fullscreen_game_capture_mode(
+                window_source, self.settings_manager.get('prefer_dxgi_for_fullscreen_games'))
+        config = CaptureConfig(
             fps=fps,
             buffer_seconds=compute_buffer_seconds(
                 self.clip_duration, self.settings_manager.get('custom_clip_lengths', []),
@@ -11091,7 +11462,7 @@ class MainWindow(QMainWindow):
                 if sys.platform == 'win32' else ''),
             microphone_endpoint_id=str(
                 self.settings_manager.get('mic_device_id') or ''),
-            playback_endpoint_id=str(self.settings_manager.get('playback_device_id') or '') if sys.platform == 'win32' else '',
+            playback_endpoint_id=str(self.settings_manager.get('playback_device_id') or ''),
             microphone_mono=bool(self.settings_manager.get('mic_downmix_mono', False)) if sys.platform == 'win32' else False,
             normal_clip_seconds=self.clip_duration,
             post_roll_seconds=post_roll_seconds,
@@ -11108,7 +11479,10 @@ class MainWindow(QMainWindow):
                 self.settings_manager.get('allow_low_fps_clips', True) is True),
             capture_cursor=(
                 self.settings_manager.get('capture_cursor', True) is not False),
+            fullscreen_game_capture=fullscreen_game_capture,
+            obs_game_capture=MainWindow._use_obs_game_capture(window_source, self.settings_manager),
         )
+        return apply_capture_policy(self, config)
 
     def _apply_active_audio_state(self, config: CaptureConfig) -> None:
         # Windows captures microphones natively; Python recording is for Linux.
@@ -11132,6 +11506,8 @@ class MainWindow(QMainWindow):
             'monitor': values['monitor'] or 'unavailable:not_configured',
             'capture_backend': values['capture_backend'],
             'capture_cursor': values['capture_cursor'],
+            'fullscreen_game_capture': values['fullscreen_game_capture'],
+            'obs_game_capture': values['obs_game_capture'],
             'codec': values['codec'],
             'capture_resolution': {
                 'width': values['width'], 'height': values['height'],
@@ -11635,7 +12011,27 @@ class MainWindow(QMainWindow):
             return False
 
         try:
+            game_recovery = FullscreenGameRecovery.for_request(
+                request, getattr(self, '_fullscreen_game_recovery', None))
+            self._fullscreen_game_recovery = game_recovery
+            launch_game_mode = fullscreen_game_launch_mode(request, game_recovery)
+            launch_obs_capture = (launch_config.obs_game_capture
+                                  and not (game_recovery and game_recovery.attempts))
+            window_source = capture_mode == 'window'
+            source_method = (CaptureMethod.WINDOW_SOURCE if window_source
+                             else CaptureMethod.MONITOR_SOURCE)
+            planned_method = source_method
+            if launch_obs_capture:
+                planned_method = CaptureMethod.OBS
+            elif launch_config.capture_backend == 'dxgi':
+                planned_method = CaptureMethod.DXGI
+            elif launch_config.capture_backend == 'wgc':
+                planned_method = (CaptureMethod.WINDOWS_WINDOW if window_source
+                                  else CaptureMethod.WINDOWS_MONITOR)
             requested_diagnostics = self._diagnostic_capture_config(launch_config)
+            requested_diagnostics['launch_obs_game_capture'] = bool(launch_obs_capture)
+            if launch_game_mode != launch_config.fullscreen_game_capture:
+                requested_diagnostics['launch_fullscreen_game_capture'] = launch_game_mode
             if self._diagnostics is not None:
                 self._diagnostics.update_summary(
                     'requested_configuration', requested_diagnostics)
@@ -11724,7 +12120,7 @@ class MainWindow(QMainWindow):
 
             capture_monitor = launch_config.monitor
             engine_monitor_arg = capture_monitor
-            if sys.platform != 'win32' and is_native_x11_session():
+            if sys.platform != 'win32' and capture_mode == 'desktop' and is_native_x11_session():
                 xrandr = linux_tools.path('xrandr')
                 if not xrandr:
                     detail = linux_tools.missing_message('xrandr')
@@ -11798,10 +12194,7 @@ class MainWindow(QMainWindow):
                     if not launch_failure_is_current():
                         return False
                     return False
-            # Win32 source identity was validated above. Preserve window intent all
-            # the way to native startup; Linux retains its historical zero-HWND mode.
-            mode_arg        = '1' if (capture_mode == 'window'
-                                      and (target_hwnd or sys.platform == 'win32')) else '0'
+            mode_arg        = '1' if capture_mode == 'window' else '0'
             hwnd_arg        = str(target_hwnd)
 
             # 0 = stretch (default), 1 = fit (letterbox/pillarbox)
@@ -11927,6 +12320,11 @@ class MainWindow(QMainWindow):
                 '--capture-cursor', '1' if launch_config.capture_cursor else '0'))
             if sys.platform == 'win32':
                 engine_args.extend(('--capture-backend', launch_config.capture_backend))
+                engine_args.extend(('--fullscreen-game-capture', launch_game_mode))
+                engine_args.extend(('--obs-game-capture', 'on' if launch_obs_capture else 'off'))
+                if launch_config.obs_game_capture:
+                    engine_args.extend(('--obs-game-target-pid',
+                                        str(request.source.live_identity['pid'])))
             if sys.platform == 'win32':
                 engine_args.extend(native_audio_policy_arguments(
                     audio_enabled=launch_config.audio_enabled,
@@ -12049,7 +12447,7 @@ class MainWindow(QMainWindow):
                     },
                 )
                 return False
-            # Poll for up to 10 seconds off the Qt thread during hardware startup.
+            # Allow the bounded OBS attach and teardown before Windows fallback initializes.
             # Dispatch UI changes through _ui_call. A generation check prevents an old
             # polling worker from disconnecting a replacement engine after a restart.
             process_owner = self.engine_process
@@ -12057,9 +12455,19 @@ class MainWindow(QMainWindow):
             startup_owner = getattr(self, '_engine_startup_output', None)
             self._engine_process_generation = _my_gen
             self._engine_handshake_generation = _my_gen
+            if sys.platform == 'win32':
+                self._capture_launch_route = CaptureLaunchRoute(
+                    _my_gen, planned_method, source_method,
+                    automatic=request.source.authority == 'automatic')
+                self._confirmed_capture_method = None
+                self._set_status(planned_method.starting_status, status_idle_qss())
+                if not launch_attempt_is_current():
+                    return False
 
             def _poll_connect():
-                for _ in range(60):
+                # Budget for the native 24-second first-frame wait, helper
+                # teardown, and a complete ordinary Windows capture startup.
+                for _ in range(240 if launch_obs_capture else 60):
                     time.sleep(0.15)
                     if not self._owns_engine_attempt(
                             _my_gen, process_owner, bridge_owner):
@@ -12132,7 +12540,10 @@ class MainWindow(QMainWindow):
                             self._pending_launch_token = apply_token
                             self._pending_launch_admission_epoch = (
                                 launch_admission_epoch)
-                            self._set_status('STARTING CAPTURE', status_idle_qss())
+                            method = MainWindow._current_capture_method(self)
+                            self._set_status(
+                                method.starting_status if method else 'STARTING CAPTURE',
+                                status_idle_qss())
                             # Native endpoint discovery is intentionally
                             # deferred until the normal engine is already
                             # running. Settings-page construction must not
@@ -12214,6 +12625,10 @@ class MainWindow(QMainWindow):
                 failure_title = (
                     'CAPTURE FAILED' if explicit_native_failure
                     else 'ENGINE NOT RESPONDING')
+                capture_failure_method = (
+                    (reported_capture_method(startup_output) or source_method)
+                    if sys.platform == 'win32' and failure.code.startswith('CAPTURE_')
+                    else None)
                 technical_error = getattr(
                     DiagnosticError, failure.code,
                     DiagnosticError.ENGINE_HANDSHAKE_TIMEOUT)
@@ -12252,7 +12667,15 @@ class MainWindow(QMainWindow):
                     self._set_capture_apply_state(False)
                     if not launch_failure_is_current():
                         return
-                    self._set_status('DISCONNECTED', status_warning_qss())
+                    MainWindow._clear_capture_save_notice(self)
+                    if not launch_failure_is_current():
+                        return
+                    if capture_failure_method:
+                        self._capture_start_failure = (
+                            self._engine_gen, capture_failure_method)
+                    self._set_status(
+                        capture_failure_method.failed_status if capture_failure_method
+                        else 'DISCONNECTED', status_warning_qss())
                     if not launch_failure_is_current():
                         return
                     self.push_error(
@@ -12280,6 +12703,10 @@ class MainWindow(QMainWindow):
                                 'awaiting_replacement_engine'
                                 if not explicit_native_failure
                                 else 'manual_restart_required'),
+                            'user_guidance': (capture_failure_method.failure_guidance
+                                              if capture_failure_method else None),
+                            'user_title': (capture_failure_method.failed_status
+                                           if capture_failure_method else None),
                         },
                     )
                     if not launch_failure_is_current():
@@ -12350,6 +12777,31 @@ class MainWindow(QMainWindow):
         except (OSError, ValueError, AttributeError):
             return ''
 
+    def _current_capture_method(self, flags=0, *, terminal=False) -> CaptureMethod | None:
+        launch = getattr(self, '_capture_launch_route', None)
+        if launch is None or launch.generation != getattr(self, '_engine_gen', None):
+            return None
+        if flags & CaptureHealthFlag.GAME_DXGI:
+            return CaptureMethod.DXGI
+        if flags & CaptureHealthFlag.TRY_WINDOWS_AFTER_OBS:
+            return CaptureMethod.OBS
+        output = getattr(self, '_engine_startup_output', None)
+        reported = (reported_capture_method(self._read_engine_startup_output(output))
+                    if output is not None else None)
+        if reported is not None:
+            self._confirmed_capture_method = reported
+        return (getattr(self, '_confirmed_capture_method', None)
+                or (launch.source_method if terminal else launch.planned))
+
+    def _capture_start_failure_method(self) -> CaptureMethod | None:
+        failed = getattr(self, '_capture_start_failure', None)
+        return failed[1] if failed and failed[0] == getattr(self, '_engine_gen', None) else None
+
+    def _clear_capture_save_notice(self) -> None:
+        remove = getattr(getattr(self, 'error_bar', None), 'remove_by_key', None)
+        if callable(remove):
+            remove('clip-capture-unavailable')
+
     def _close_engine_startup_output(self):
         capture = self._engine_startup_output
         self._engine_startup_output = None
@@ -12378,6 +12830,8 @@ class MainWindow(QMainWindow):
         self._refresh_capture_summary()
         self._engine_handshake_generation = None
         self._engine_gen = getattr(self, '_engine_gen', 0) + 1
+        self._capture_launch_route = None
+        self._capture_start_failure = None
         process = self.engine_process
         bridge = getattr(self, 'bridge', None)
         graceful_requested = False
@@ -12489,7 +12943,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _restart_capture_engine(self, *, allow_recording_prepare: bool = False,
-                                _prepared_request=None):
+                                _prepared_request=None, reopen_portal=False):
         if not getattr(self, '_file_operations_ready', True):
             return
         if _prepared_request is None:
@@ -12530,7 +12984,7 @@ class MainWindow(QMainWindow):
         # The process and IPC can remain alive after the capture thread exits.
         # Identical requested settings do not make that backend reusable: a
         # resize needs new source textures and encoder geometry even at SOURCE.
-        restart_required = MainWindow._capture_backend_requires_restart(self)
+        restart_required = reopen_portal or MainWindow._capture_backend_requires_restart(self)
         if (not restart_required and active is not None
                 and MainWindow._capture_native_inputs_equivalent(
                     request, active.request)
@@ -12629,7 +13083,7 @@ class MainWindow(QMainWindow):
         generation = getattr(self, '_engine_gen', None)
         return bool(
             flags & int(CaptureHealthFlag.RECONFIGURE_REQUIRED
-                        | CaptureHealthFlag.BACKEND_FAILED)
+                        | CaptureHealthFlag.BACKEND_FAILED | GAME_RECOVERY_FLAGS)
             and not MainWindow._display_mode_recovery_blocked(self)
             and getattr(self, '_display_mode_restart_pending', False)
             and getattr(self, '_display_mode_restart_pending_generation', None)
@@ -12725,15 +13179,36 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(1000 * (2 ** count), retry)
         return True
 
+    def _fullscreen_game_recovery_plan(self, flags):
+        request = (getattr(self, '_pending_launch_request', None)
+                   or getattr(getattr(self, '_accepted_capture_session', None), 'request', None))
+        if not flags & GAME_RECOVERY_FLAGS or request is None:
+            return None
+        recovery = FullscreenGameRecovery.for_request(
+            request, getattr(self, '_fullscreen_game_recovery', None))
+        if (recovery is None
+                or request.source_intent_revision != getattr(self, '_source_intent_revision', 0)):
+            return None
+        source = request.source
+        settings = self.settings_manager
+        if (settings.get('capture_mode', 'desktop') != source.source_mode
+                or settings.get('target_hwnd', 0) != source.live_identity.get('hwnd')
+                or settings.get('capture_source_authority', 'manual') != source.authority
+                or not identity_matches(settings.get('target_window_identity'),
+                                        source.live_identity)):
+            return None
+        return recovery.plan_retry(flags, capture_cursor=request.capture_config.capture_cursor)
+
     def _maybe_restart_for_display_mode_change(self, status):
         # Some drivers report a failed acquire/texture instead of a resize
         # notification. Apply the same bounded process recovery to either.
-        recovery_flags = int(CaptureHealthFlag.RECONFIGURE_REQUIRED
-                             | CaptureHealthFlag.BACKEND_FAILED)
+        recovery_flags = (CaptureHealthFlag.RECONFIGURE_REQUIRED
+                          | CaptureHealthFlag.BACKEND_FAILED | GAME_RECOVERY_FLAGS)
+        flags = CaptureHealthFlag(status.get('capture_health_flags', 0) or 0)
         if (sys.platform != 'win32'
                 or not status.get('connected')
                 or status.get('is_recording')
-                or not int(status.get('capture_health_flags', 0) or 0) & recovery_flags
+                or not flags & recovery_flags
                 or MainWindow._display_mode_recovery_blocked(self)):
             return
         generation = getattr(self, '_engine_gen', None)
@@ -12749,9 +13224,15 @@ class MainWindow(QMainWindow):
         # The preceding health snapshot still contains the progress preceding
         # this failure. The next observation can clear that evidence.
         MainWindow._maybe_reset_display_mode_recovery_budget(self)
-        attempts = list(getattr(self, '_display_mode_restart_times', []))
-        if len(attempts) >= 3:
-            return
+        game_retry = MainWindow._fullscreen_game_recovery_plan(self, flags)
+        if flags & GAME_RECOVERY_FLAGS:
+            if game_retry is None:
+                return
+            previous_attempts = len(game_retry.attempts) - 1
+        else:
+            previous_attempts = len(getattr(self, '_display_mode_restart_times', []))
+            if previous_attempts >= 3:
+                return
         native_generation = status.get('capture_generation')
         self._display_mode_restart_generation = generation
         self._display_mode_restart_pending = True
@@ -12792,11 +13273,12 @@ class MainWindow(QMainWindow):
                 if not owns_recovery():
                     return
                 live_status = bridge.get_status()
-                flags = int(live_status.get('capture_health_flags', 0) or 0)
+                flags = CaptureHealthFlag(live_status.get('capture_health_flags', 0) or 0)
                 if (live_status.get('connected') is False
                         or live_status.get('is_recording')
                         or live_status.get('capture_generation') != native_generation
-                        or not flags & recovery_flags):
+                        or not flags & recovery_flags
+                        or bool(flags & GAME_RECOVERY_FLAGS) != (game_retry is not None)):
                     return
                 if source_mode == 'window' and source_hwnd:
                     live_window = get_window_info(
@@ -12811,16 +13293,24 @@ class MainWindow(QMainWindow):
                 # Window and bridge probes can invoke external providers.
                 if not owns_recovery():
                     return
-                attempts = list(getattr(self, '_display_mode_restart_times', []))
-                if len(attempts) >= 3:
-                    return
-                self._display_mode_restart_times = attempts + [time.monotonic()]
+                if game_retry is not None:
+                    if MainWindow._fullscreen_game_recovery_plan(self, flags) != game_retry:
+                        return
+                    self._fullscreen_game_recovery = game_retry
+                    reason = game_retry.attempts[-1]
+                    attempt = len(game_retry.attempts)
+                else:
+                    attempts = list(getattr(self, '_display_mode_restart_times', []))
+                    if len(attempts) >= 3:
+                        return
+                    self._display_mode_restart_times = attempts + [time.monotonic()]
+                    reason = ('capture_reconfigure'
+                              if flags & CaptureHealthFlag.RECONFIGURE_REQUIRED
+                              else 'capture_backend_failed')
+                    attempt = len(attempts) + 1
                 attempted = True
-                reason = ('capture_reconfigure'
-                          if flags & int(CaptureHealthFlag.RECONFIGURE_REQUIRED)
-                          else 'capture_backend_failed')
                 emit_event('engine', 'automatic_restart', state='RECOVERING',
-                           reason=reason, attempt=len(attempts) + 1,
+                           reason=reason, attempt=attempt,
                            process_generation=generation)
                 self._restart_capture_engine()
             finally:
@@ -12831,7 +13321,7 @@ class MainWindow(QMainWindow):
                             and getattr(self, '_display_mode_restart_generation', None)
                             == generation):
                         self._display_mode_restart_generation = None
-        QTimer.singleShot(750 * (2 ** len(attempts)), restart)
+        QTimer.singleShot(750 * (2 ** previous_attempts), restart)
 
     def _on_encoder_config_changed(self):
         self._queue_capture_settings_restart()
@@ -13248,7 +13738,10 @@ class MainWindow(QMainWindow):
 
     def _reset_manual_record_button(self) -> None:
         if hasattr(self, 'record_btn'):
-            self.record_btn.setEnabled(sys.platform == 'win32')
+            self.record_btn.setEnabled(
+                sys.platform == 'win32' or bool(self.bridge and
+                    self.bridge.get_status().get('capture_health_flags', 0)
+                    & CaptureBridge.MANUAL_RECORDING_CAPABILITY))
             self.record_btn.setText('Record')
             self.record_btn.setToolTip(
                 'Start a manual recording while replay capture stays active')
@@ -13570,7 +14063,7 @@ class MainWindow(QMainWindow):
                         < 256 * 1024 * 1024):
                     self.push_error(
                         'RECORDING STOPPED — LOW DISK SPACE',
-                        'Less than 256 MB remained, so FTHR stopped safely.',
+                        'Less than 256 MB remained, so FTHRClips stopped safely.',
                         level='warning',
                     )
                     self._stop_manual_recording()
@@ -13859,6 +14352,8 @@ class MainWindow(QMainWindow):
                     or getattr(self, '_shutdown_complete', False)):
                 return
             self._set_status('RECORDING SAVED', status_active_qss())
+            emit_event('recording', 'manual_recording_finalized',
+                       actual_video_presentation_seconds=duration_seconds)
             QTimer.singleShot(2500, self._update_status)
             self.capture_card.show_recording_saved(
                 recording.name, duration_seconds=duration_seconds)
@@ -14051,7 +14546,7 @@ class MainWindow(QMainWindow):
             return
         self._pending_post_roll = None
         self._post_roll_timer.stop()
-        self.capture_card.show_error()
+        self.capture_card.show_error('Capture changed before the clip was ready.')
         self.push_error('CLIP NOT SAVED', reason, level='warning')
         emit_event('clip_save', 'post_roll_cancelled', state='CANCELLED',
                    reason=reason)
@@ -14103,21 +14598,19 @@ class MainWindow(QMainWindow):
         if preload is not None:
             preload.clear(suspend=True)
         if _admission_call(self, '_admission_transition_active'):
-            self._show_save_busy_feedback()
+            MainWindow._show_capture_save_unavailable(
+                self, 'Capture is changing. Try saving again once capture is ready.')
             return
         if self._manual_record_state in ('preparing', 'starting', 'stopping'):
-            self._show_save_busy_feedback()
+            MainWindow._show_capture_save_unavailable(
+                self, 'The recording is changing state. Try saving again once it is ready.')
             return
         accepted_session = getattr(self, '_accepted_capture_session', None)
         accepted_request = (accepted_session.request
                             if accepted_session is not None else None)
         if accepted_request is None:
-            self._show_save_busy_feedback()
-            self.push_error(
-                'CAPTURE UNAVAILABLE',
-                'Capture has not produced an accepted session yet; no clip was saved.',
-                level='warning',
-            )
+            MainWindow._show_capture_save_unavailable(
+                self, 'Capture is unavailable. Restore or reselect the source, then restart capture.')
             return
         owner_current = self._accepted_session_owner_is_current(accepted_session)
         if not owner_current:
@@ -14134,29 +14627,20 @@ class MainWindow(QMainWindow):
                 accepted_request = accepted_session.request
                 owner_current = self._accepted_session_owner_is_current(accepted_session)
         if post_roll is not None and accepted_session is not post_roll.session:
-            self.capture_card.show_error()
+            self.capture_card.show_error('Capture changed before the clip was ready.')
             self.push_error(
                 'CLIP NOT SAVED',
                 'Capture changed before the additional seconds could be saved.',
                 level='warning')
             return
         if not owner_current:
-            self._show_save_busy_feedback()
-            self.push_error(
-                'CAPTURE UNAVAILABLE',
-                'The accepted capture session no longer owns the live native '
-                'process or capture generation; no clip was saved.',
-                level='warning',
-            )
+            MainWindow._show_capture_save_unavailable(
+                self, 'Capture is changing. Try saving again once capture is ready.')
             return
         is_connected = getattr(self.bridge, 'is_connected', lambda: False)
         if not self.bridge or not is_connected():
-            self.push_error(
-                'CAPTURE UNAVAILABLE',
-                'The capture engine is not connected, so there is no replay buffer '
-                'available to save.',
-                level='error',
-            )
+            MainWindow._show_capture_save_unavailable(
+                self, 'Capture is disconnected. Restart capture and try again.')
             return
 
         pending = getattr(self, '_pending_post_roll', None)
@@ -14170,13 +14654,18 @@ class MainWindow(QMainWindow):
         admission = evaluate_save_admission(
             self._capture_health_snapshot, duration_seconds)
         if not admission.allowed:
-            self.capture_card.show_error()
-            self.push_error(
-                'CLIP NOT SAVED',
-                admission.reason,
-                level='error',
-                actions=[('RESTART CAPTURE', self._restart_capture_engine)],
-            )
+            if (getattr(self._capture_health_snapshot, 'state', None)
+                    is CaptureHealthState.FAILED
+                    and MainWindow._current_capture_method(self, terminal=True)):
+                MainWindow._show_capture_save_unavailable(self, admission.reason)
+            else:
+                self.capture_card.show_error('No gameplay is ready to save yet.')
+                self.push_error(
+                    'CLIP NOT SAVED',
+                    admission.reason,
+                    level='error',
+                    actions=[('RESTART CAPTURE', self._restart_capture_engine)],
+                )
             self._capture_health_log.warning(
                 'Save rejected by capture health: state=%s reason=%s',
                 (self._capture_health_snapshot.state.value
@@ -14231,7 +14720,7 @@ class MainWindow(QMainWindow):
         try:
             clips_root = clips_directory_from(self.settings_manager)
         except StoragePathError as error:
-            self.capture_card.show_error()
+            self.capture_card.show_error('Check the save error in FTHRClips.')
             self.push_error('CLIP SAVE FAILED', str(error), level='error')
             return
         capture_mode = accepted_request.source.source_mode
@@ -14251,7 +14740,7 @@ class MainWindow(QMainWindow):
                 stem_suffix=f'_clip_from_{timestamp}')
             clips_folder = output_path.parent
         except OutputPathTooLongError:
-            self.capture_card.show_error()
+            self.capture_card.show_error('The clip’s folder path is too long.')
             self.push_error(
                 'CLIP PATH TOO LONG',
                 'The clip folder is too long even with a shortened filename. '
@@ -14259,7 +14748,7 @@ class MainWindow(QMainWindow):
                 actions=[('OPEN FOLDER', self._open_clips_folder)])
             return
         except OSError as exc:
-            self.capture_card.show_error()
+            self.capture_card.show_error('Check the save error in FTHRClips.')
             self.push_error('CLIP SAVE FAILED', str(exc), level='error')
             return
 
@@ -14268,7 +14757,7 @@ class MainWindow(QMainWindow):
         except OSError as e:
             # Read-only home / OneDrive lock / full disk — without this the
             # exception escapes the hotkey slot and the user sees nothing.
-            self.capture_card.show_error()
+            self.capture_card.show_error('Check the save error in FTHRClips.')
             self.push_error(
                 'CLIP SAVE FAILED',
                 f'Cannot create {clips_folder}: {e}',
@@ -14277,7 +14766,7 @@ class MainWindow(QMainWindow):
             return
         allowed, reason = self._storage_admission(clips_folder)
         if not allowed:
-            self.capture_card.show_error()
+            self.capture_card.show_error('Your clip storage limit was reached.')
             self.push_error('STORAGE LIMIT', reason, level='warning')
             return
         print(f"Saving clip: {output_path.name}  ({duration_seconds}s)")
@@ -14312,6 +14801,10 @@ class MainWindow(QMainWindow):
             detached_effects = {}
         save_context = {
             'skip_clip_effects': skip_clip_effects,
+            'editable_overlays_enabled': not skip_clip_effects and bool(
+                self.settings_manager.get('editable_overlays_enabled', False)),
+            'editable_overlays_save_preview': bool(
+                self.settings_manager.get('editable_overlays_save_preview', False)),
             'mic_end_time': mic_end_time,
             'post_roll': post_roll is not None,
             'crop_profile': crop_profile,
@@ -14331,14 +14824,12 @@ class MainWindow(QMainWindow):
             # A response callback can replace accepted A while the old response
             # pump runs. Recheck both owners at the final command boundary so a
             # native save is never issued for a session that no longer owns it.
-            if (not self._accepted_session_owner_is_current(accepted_session)
-                    or self._save_state.is_busy()):
+            if self._save_state.is_busy():
                 self._show_save_busy_feedback()
-                self.push_error(
-                    'CLIP SAVE DEFERRED',
-                    'The capture session changed while the save was being admitted; '
-                    'try again after the current transition finishes.',
-                    level='warning')
+                return
+            if not self._accepted_session_owner_is_current(accepted_session):
+                MainWindow._show_capture_save_unavailable(
+                    self, 'Capture is changing. Try saving again once capture is ready.')
                 return
 
             owner_bridge = self.bridge
@@ -14352,12 +14843,16 @@ class MainWindow(QMainWindow):
                         accepted_session)
                     or self.bridge is not owner_bridge
                     or self._save_state.is_busy()):
-                self._show_save_busy_feedback()
                 if post_roll is not None:
                     self.push_error(
                         'CLIP NOT SAVED',
                         'Capture changed before the additional seconds could be saved.',
                         level='warning')
+                elif self._save_state.is_busy():
+                    self._show_save_busy_feedback()
+                else:
+                    MainWindow._show_capture_save_unavailable(
+                        self, 'Capture is changing. Try saving again once capture is ready.')
                 return
 
             mark_save_trace('ui_save_command_begin')
@@ -14375,7 +14870,7 @@ class MainWindow(QMainWindow):
                     'clip_save', 'save_rejected', state='REJECTED',
                     requested_duration_seconds=duration_seconds,
                     reason='engine_did_not_accept_command')
-                self.capture_card.show_error()
+                self.capture_card.show_error('The recorder is busy. Try saving again shortly.')
                 self.push_error(
                     'CLIP SAVE FAILED',
                     'The capture engine is busy or unavailable and did not '
@@ -14432,12 +14927,44 @@ class MainWindow(QMainWindow):
                 requested_duration_seconds=duration_seconds,
                 reason='request_exception',
                 error_type=type(e).__name__)
-            self.capture_card.show_error()
+            self.capture_card.show_error('Check the save error in FTHRClips.')
             self.push_error(
                 'CLIP SAVE FAILED',
                 f'Unexpected error: {e}',
                 level='error',
             )
+
+    def _show_capture_save_unavailable(self, reason: str) -> None:
+        failed_method = MainWindow._capture_start_failure_method(self)
+        applying = getattr(getattr(self, '_capture_config', None), 'status', None)
+        starting_method = (MainWindow._current_capture_method(self)
+                           if applying is ApplyStatus.APPLYING else None)
+        if failed_method is None and starting_method is None:
+            health = getattr(self, '_capture_health_snapshot', None)
+            if getattr(health, 'state', None) is CaptureHealthState.FAILED:
+                failed_method = MainWindow._current_capture_method(
+                    self, getattr(self, '_last_capture_method_flags', 0), terminal=True)
+        if failed_method:
+            card_text = f'{failed_method.value} failed. Check FTHRClips.'
+            detail = failed_method.failure_guidance
+            self._set_status(failed_method.failed_status, status_warning_qss())
+        elif starting_method:
+            card_text = f"{starting_method.value} isn't ready yet. Wait before saving."
+            detail = starting_method.starting_guidance(
+                automatic=self._capture_launch_route.automatic)
+            self._set_status(starting_method.starting_status, status_idle_qss())
+        else:
+            card_text = 'Capture unavailable. Check FTHRClips.'
+            detail = reason
+        card = getattr(self, 'capture_card', None)
+        if card is not None:
+            card.show_error(card_text)
+        self.push_error(
+            'CAPTURE UNAVAILABLE', detail, level='warning',
+            key='clip-capture-unavailable',
+            diagnostic_context={'user_guidance': detail,
+                                'user_title': (failed_method.failed_status if failed_method else
+                                               starting_method.starting_status if starting_method else None)})
 
     def _show_save_busy_feedback(self):
         """Visible answer to a hotkey we refused. Never confirms a clip."""
@@ -14528,7 +15055,7 @@ class MainWindow(QMainWindow):
                 elapsed_ms=round(op.total_latency_ms or
                                  (time.monotonic() - op.requested_at) * 1000),
                 detail=outcome.detail or 'native clip save failed')
-            self.capture_card.show_error()
+            self.capture_card.show_error('Check the save error in FTHRClips.')
             self._set_status('SAVE FAILED', status_warning_qss())
             QTimer.singleShot(3000, self._update_status)
             self.push_error(
@@ -14663,7 +15190,11 @@ class MainWindow(QMainWindow):
                         requested_duration_seconds=requested,
                         actual_video_presentation_seconds=actual,
                         reason='actual_video_duration_below_minimum')
-                    self.capture_card.show_error()
+                    self.capture_card.show_error('Too little gameplay yet. Wait before saving.')
+                    detail = ('FTHRClips captured less than half a second of video. '
+                              'Wait a few seconds, then press your save shortcut again.')
+                    self.push_error('CLIP NOT SAVED', detail, level='warning',
+                                    diagnostic_context={'user_guidance': detail})
                     self._set_status('SAVE REJECTED (<0.5s)', status_warning_qss())
                     return
                 if classification == 'partial':
@@ -14733,7 +15264,7 @@ class MainWindow(QMainWindow):
 
         if not is_completed_video_path(output_path):
             print(f'[Save] Refused non-final clip path from engine: {output_path.name}')
-            self.capture_card.show_error()
+            self.capture_card.show_error('FTHRClips couldn’t find a finished clip.')
             self._set_status('SAVE FAILED', status_warning_qss())
             self.push_error(
                 'CLIP WAS NOT SAVED',
@@ -14762,7 +15293,7 @@ class MainWindow(QMainWindow):
             if not output_path.is_file() or output_stat.st_size == 0:
                 print(f'[Save] CLIP_SAVED but the file is missing or empty: '
                       f'{output_path.name}')
-                self.capture_card.show_error()
+                self.capture_card.show_error('FTHRClips couldn’t find a finished clip.')
                 self._set_status('SAVE FAILED', status_warning_qss())
                 QTimer.singleShot(3000, self._update_status)
                 self.push_error(
@@ -14952,6 +15483,10 @@ class MainWindow(QMainWindow):
                 op.context.get('camera_runtime_receipt')),
             'effects': copy.deepcopy(retained_effects),
             'skip_clip_effects': bool(op.context.get('skip_clip_effects', False)),
+            'editable_overlays_enabled': bool(
+                op.context.get('editable_overlays_enabled', False)),
+            'editable_overlays_save_preview': bool(
+                op.context.get('editable_overlays_save_preview', False)),
             'post_roll': bool(op.context.get('post_roll')),
             'audio_mode': audio_mode,
             'audio_enabled': bool(audio_enabled),
@@ -15291,7 +15826,7 @@ class MainWindow(QMainWindow):
             if was_published:
                 return
             if key in getattr(self, '_save_duration_reports', {}):
-                self.capture_card.show_error()
+                self.capture_card.show_error('FTHRClips couldn’t finish the clip.')
             set_status = getattr(self, '_set_status', None)
             if callable(set_status):
                 set_status('FINALIZATION FAILED', status_warning_qss())
@@ -15549,7 +16084,7 @@ class MainWindow(QMainWindow):
         if not detail:
             detail = 'The upload service did not provide a failure reason.'
         if title == 'UPLOAD NOT CONFIGURED':
-            actions = [('OPEN UPLOAD SETTINGS', self.restore_main_window)]
+            actions = [('OPEN UPLOAD SETTINGS', self._open_upload_settings)]
         elif title == 'UPLOAD FAILED' and clip_path:
             actions = [
                 ('RETRY NOW',
@@ -15557,7 +16092,7 @@ class MainWindow(QMainWindow):
         else:
             actions = []
         if title == 'UPLOAD FAILED':
-            self.capture_card.show_upload_failed(detail)
+            self.capture_card.show_upload_failed('Check the upload error in FTHRClips.')
         self.push_error(
             title,
             detail,
@@ -15573,7 +16108,7 @@ class MainWindow(QMainWindow):
             'UPLOAD CONNECTION FAILED',
             detail,
             level='error',
-            actions=[('OPEN UPLOAD SETTINGS', self.restore_main_window)],
+            actions=[('OPEN UPLOAD SETTINGS', self._open_upload_settings)],
         )
 
     # Mic post-mux --
@@ -15656,6 +16191,8 @@ class MainWindow(QMainWindow):
                         return
                     self._released = True
                     timing_ok = True
+                    editable_staging = None
+                    overlay_files = ExitStack()
                     try:
                         try:
                             if capture_job is not None:
@@ -15667,6 +16204,10 @@ class MainWindow(QMainWindow):
                                         'Finalization source changed before timing validation',
                                         base_clip_usable=False)
                                     timing_ok = False
+                            if timing_ok and MainWindow._has_editable_overlay_job():
+                                editable_staging = MainWindow._stage_editable_overlays(
+                                    host, clip_path, worker_args[2], worker_args[1],
+                                    overlay_files)
                             if timing_ok:
                                 cfr_ok = host._normalize_clip_to_cfr(clip_path)
                                 if cfr_ok is False:
@@ -15688,6 +16229,9 @@ class MainWindow(QMainWindow):
                                 f'Required presentation timing normalization failed: {error}',
                                 base_clip_usable=False)
                         if timing_ok and capture_job is not None:
+                            if editable_staging is not None:
+                                MainWindow._publish_editable_overlays(
+                                    host, clip_path, capture_job, *editable_staging)
                             host._persist_capture_highlights_worker(
                                 clip_path, capture_job)
                     finally:
@@ -15695,6 +16239,11 @@ class MainWindow(QMainWindow):
                         # same clip a second time. Keep this true even when
                         # normalization records a failure, so the failure
                         # state remains the single source of truth.
+                        try:
+                            overlay_files.close()
+                        except OSError as error:
+                            host._record_finalization_warning(
+                                clip_path, f'Editable overlay staging could not be cleared: {error}')
                         self.normalized = True
                         original_ready.set()
 
@@ -16046,10 +16595,11 @@ class MainWindow(QMainWindow):
                 return
 
         self._apply_crop(clip_path, ffmpeg, crop_profile)
-        self._apply_image_overlay(clip_path, ffmpeg)
-        self._apply_keyboard_overlay(
-            clip_path, ffmpeg, clip_end_time, duration_seconds)
-        self._apply_camera_overlay(clip_path, ffmpeg, clip_end_time, duration_seconds)
+        if not MainWindow._has_editable_overlay_job():
+            self._apply_image_overlay(clip_path, ffmpeg)
+            self._apply_keyboard_overlay(
+                clip_path, ffmpeg, clip_end_time, duration_seconds)
+            self._apply_camera_overlay(clip_path, ffmpeg, clip_end_time, duration_seconds)
 
     @staticmethod
     def _cfr_video_args(clip_path: str) -> list[str]:
@@ -16404,10 +16954,11 @@ class MainWindow(QMainWindow):
             # Always apply post-processing to whatever clip exists now
             # (either the muxed version or the original if mux failed).
             self._apply_crop(clip_path, ffmpeg, crop_profile)
-            self._apply_image_overlay(clip_path, ffmpeg)
-            self._apply_keyboard_overlay(
-                clip_path, ffmpeg, mic_end_time, duration_seconds)
-            self._apply_camera_overlay(clip_path, ffmpeg, mic_end_time, duration_seconds)
+            if not MainWindow._has_editable_overlay_job():
+                self._apply_image_overlay(clip_path, ffmpeg)
+                self._apply_keyboard_overlay(
+                    clip_path, ffmpeg, mic_end_time, duration_seconds)
+                self._apply_camera_overlay(clip_path, ffmpeg, mic_end_time, duration_seconds)
         finally:
             # Always unblock the upload worker, regardless of success or failure.
             if clip_ready is not None:
@@ -16437,7 +16988,47 @@ class MainWindow(QMainWindow):
         effects = capture_job.get('effects')
         return effects if isinstance(effects, dict) else None
 
-    def _apply_image_overlay(self, clip_path: str, ffmpeg: str) -> None:
+    @staticmethod
+    def _has_editable_overlay_job() -> bool:
+        job = getattr(_FINALIZATION_CONTEXT, 'capture_job', None)
+        return bool(job and job.get('editable_overlays_enabled'))
+
+    def _stage_editable_overlays(self, clip_path: str, clip_end_time: float,
+                                 duration_seconds: int, files: ExitStack):
+        try:
+            ffmpeg = get_ffmpeg_exe()
+            metadata = probe_video_metadata(clip_path)
+            duration = min(duration_seconds, metadata.duration_seconds) if (
+                metadata is not None and metadata.duration_seconds) else duration_seconds
+            folder = files.enter_context(tempfile.TemporaryDirectory(
+                prefix='.fthr-overlay-', dir=Path(clip_path).parent))
+            staging = EditableOverlayCapture(clip_path, folder)
+            # Take the dynamic sources before a long capture leaves their rings.
+            self._apply_camera_overlay(
+                clip_path, ffmpeg, clip_end_time, duration, staging=staging)
+            self._apply_keyboard_overlay(
+                clip_path, ffmpeg, clip_end_time, duration, staging=staging)
+            self._apply_image_overlay(clip_path, ffmpeg, staging=staging)
+            return staging, ffmpeg
+        except (OSError, RuntimeError, ValueError) as error:
+            self._record_finalization_warning(
+                clip_path, f'Editable overlay sources could not be staged: {error}')
+            return None
+
+    def _publish_editable_overlays(self, clip_path: str, capture_job: dict,
+                                   staging, ffmpeg: str) -> None:
+        try:
+            if media_identity(clip_path) != capture_job.get('owned_identity'):
+                raise OSError('The clip changed before its overlay sources could be published')
+            warning = staging.publish(
+                ffmpeg, save_preview=capture_job.get('editable_overlays_save_preview', False))
+            if warning:
+                self._record_finalization_warning(clip_path, warning)
+        except (OSError, RuntimeError, ValueError) as error:
+            self._record_finalization_warning(
+                clip_path, f'Editable overlay sources could not be saved: {error}')
+
+    def _apply_image_overlay(self, clip_path: str, ffmpeg: str, *, staging=None) -> None:
         effects = self._captured_effects()
         enabled = (
             bool(effects.get('image_overlay_enabled', False))
@@ -16460,6 +17051,19 @@ class MainWindow(QMainWindow):
                     clip_path,
                     f'Image overlay source is missing: {Path(layer["path"]).name}')
         if not valid_layers:
+            return
+
+        if staging is not None:
+            for index, layer in enumerate(valid_layers, 1):
+                try:
+                    staging.add_image(
+                        layer['path'], f'.overlay-image-{index}.png',
+                        clamp_overlay_rect(layer.get('rect'), DEFAULT_IMAGE_OVERLAY_RECT),
+                        fit=layer.get('fit', 'fit'), opacity=layer.get('opacity', 100),
+                        ffmpeg=ffmpeg)
+                except (OSError, RuntimeError, ValueError) as error:
+                    self._record_finalization_warning(
+                        clip_path, f'Image overlay source could not be saved: {error}')
             return
 
         clip_w, clip_h = self._clip_dimensions(clip_path, ffmpeg)
@@ -16547,7 +17151,7 @@ class MainWindow(QMainWindow):
 
     def _apply_keyboard_overlay(self, clip_path: str, ffmpeg: str,
                                 clip_end_time: float,
-                                duration_sec: int) -> None:
+                                duration_sec: float, *, staging=None) -> None:
         """Composite timestamp-matched keyboard frames using the preview chroma key.
 
         Stream the source ring into the compositor. A missing source preserves
@@ -16561,7 +17165,7 @@ class MainWindow(QMainWindow):
             dict(effects.get('third_party_keyboard', {}))
             if effects is not None else
             third_party_keyboard_settings(self.settings_manager))
-        if not config['enabled']:
+        if not config.get('enabled', False):
             return
         capture = getattr(self, '_keyboard_overlay_capture', None)
         if capture is None:
@@ -16571,14 +17175,18 @@ class MainWindow(QMainWindow):
 
         tmp_dir = tempfile.mkdtemp(
             prefix='.fthr-keyboard-', dir=os.path.dirname(clip_path))
-        output_path = os.path.join(tmp_dir, 'output.mp4')
+        output_path = os.path.join(
+            tmp_dir, 'keyboard.mkv' if staging is not None else 'output.mp4')
         process = None
         try:
             clip_w, clip_h = self._clip_dimensions(clip_path, ffmpeg)
             rect = clamp_overlay_rect(
                 config.get('rect'), DEFAULT_KEYBOARD_OVERLAY_RECT)
-            keyboard_w = max(64, int(clip_w * rect['w'])) & ~1
-            keyboard_h = max(48, int(clip_h * rect['h'])) & ~1
+            aspect = getattr(capture, 'source_aspect', None)
+            if aspect:
+                rect = fit_overlay_rect(rect, aspect, clip_w / clip_h)
+            keyboard_w = max(2, round(clip_w * rect['w'])) & ~1
+            keyboard_h = max(2, round(clip_h * rect['h'])) & ~1
             keyboard_x = max(0, int(clip_w * rect['x']))
             keyboard_y = max(0, int(clip_h * rect['y']))
             filter_complex = (
@@ -16593,19 +17201,30 @@ class MainWindow(QMainWindow):
 
             stream_state = {'wrote_frame': False, 'error': None}
             writer_thread = None
+            raw_input = [
+                '-f', 'rawvideo', '-pix_fmt', 'rgba',
+                '-video_size', f'{keyboard_w}x{keyboard_h}',
+                '-framerate', str(KEYBOARD_COMPOSITE_FPS), '-i', '-',
+            ]
+            common = [ffmpeg, '-y', '-loglevel', 'error']
+            if staging is not None:
+                command = [
+                    *common, *raw_input, '-c:v', 'ffv1', '-level', '3',
+                    '-pix_fmt', 'bgra', output_path,
+                ]
+            else:
+                command = sdr_command([
+                    *common, '-i', clip_path, *raw_input,
+                    '-filter_complex', filter_complex,
+                    '-map', '[vout]', '-map', '0:a?',
+                    '-map_metadata', '0', '-map_chapters', '0',
+                    '-movflags', 'use_metadata_tags',
+                    *MainWindow._cfr_video_args(clip_path),
+                    *postprocess_video_args(active_codec, ffmpeg=ffmpeg),
+                    '-c:a', 'copy', output_path], clip_path)
             with tempfile.TemporaryFile() as ffmpeg_log:
                 process = subprocess.Popen(
-                    sdr_command([ffmpeg, '-y', '-loglevel', 'error', '-i', clip_path,
-                     '-f', 'rawvideo', '-pix_fmt', 'rgba',
-                     '-video_size', f'{keyboard_w}x{keyboard_h}',
-                     '-framerate', str(KEYBOARD_COMPOSITE_FPS), '-i', '-',
-                     '-filter_complex', filter_complex,
-                     '-map', '[vout]', '-map', '0:a?',
-                     '-map_metadata', '0', '-map_chapters', '0',
-                     '-movflags', 'use_metadata_tags',
-                     *MainWindow._cfr_video_args(clip_path),
-                     *postprocess_video_args(active_codec, ffmpeg=ffmpeg),
-                     '-c:a', 'copy', output_path], clip_path),
+                    command,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     # A PIPE can fill while Python is blocked writing raw
@@ -16678,7 +17297,9 @@ class MainWindow(QMainWindow):
                     clip_path,
                     'Keyboard overlay source had no recent frames; the base clip was retained.')
                 return
-            if returncode == 0:
+            if returncode == 0 and staging is not None:
+                os.replace(output_path, staging.stage(KEYBOARD_SUFFIX, rect, fit='stretch'))
+            elif returncode == 0:
                 self._replace_finalization_output(output_path, clip_path)
                 self._rebind_manifest_after_owned_replace(clip_path)
                 print(f'[KeyboardOverlay] Applied to {os.path.basename(clip_path)}')
@@ -16714,7 +17335,8 @@ class MainWindow(QMainWindow):
                 pass
 
     def _apply_camera_overlay(self, clip_path: str, ffmpeg: str,
-                               clip_end_time: float, duration_sec: int) -> None:
+                               clip_end_time: float, duration_sec: float, *,
+                               staging=None) -> None:
         capture_job = getattr(_FINALIZATION_CONTEXT, 'capture_job', None)
         if isinstance(capture_job, dict) and capture_job.get('skip_clip_effects'):
             return
@@ -16746,7 +17368,7 @@ class MainWindow(QMainWindow):
                           bool(self.settings_manager.get('camera_enabled', False)))
         if not camera_enabled:
             return
-        from core.camera_recorder import CameraRecorder
+        from core.camera_recorder import CameraRecorder, KEEP_SECONDS
         recorder = CameraRecorder()
         camera_receipt = (
             getattr(_FINALIZATION_CONTEXT, 'capture_job', {}).get(
@@ -16781,11 +17403,17 @@ class MainWindow(QMainWindow):
             prefix='.fthr-finalize-', dir=os.path.dirname(clip_path))
         cam_path = os.path.join(tmp_dir, 'camera.mp4')
 
-        timing = ({'align_to_clock': True}
-                  if isinstance(capture_job, dict) and capture_job.get('post_roll')
-                  else {})
+        # The camera ring is shorter than long replay windows. Preserve its
+        # retained tail at the original clip-relative time in editable mode.
+        captured_duration = min(duration_sec, KEEP_SECONDS - 1) if (
+            staging is not None) else duration_sec
+        timing = ({'align_to_clock': True} if staging is not None or (
+            isinstance(capture_job, dict) and capture_job.get('post_roll')) else {})
+        segment_info = {}
+        if staging is not None:
+            timing['segment_info'] = segment_info
         if not recorder.write_segment(
-                cam_path, clip_end_time, duration_sec, 30.0,
+                cam_path, clip_end_time, captured_duration, 30.0,
                 expected_generation=expected_generation,
                 expected_device_index=expected_device_index, **timing):
             self._record_finalization_warning(
@@ -16808,11 +17436,25 @@ class MainWindow(QMainWindow):
                 self.settings_manager.get('camera_size', 'medium'),
             )
         rect = clamp_overlay_rect(saved_rect)
-        cam_w = max(64, int(clip_w * rect['w'])) & ~1
-        cam_h = max(48, int(clip_h * rect['h'])) & ~1
+        if segment_info.get('width') and segment_info.get('height'):
+            rect = fit_overlay_rect(rect, segment_info['width'] / segment_info['height'], clip_w / clip_h)
+        if staging is not None:
+            try:
+                os.replace(cam_path, staging.stage(
+                    CAMERA_SUFFIX, rect, offset_seconds=duration_sec - captured_duration,
+                    still=segment_info.get('still', False)))
+            except OSError as error:
+                self._record_finalization_warning(
+                    clip_path, f'Camera overlay source could not be saved: {error}')
+            finally:
+                Path(cam_path).unlink(missing_ok=True)
+                Path(tmp_dir).rmdir()
+            return
+        cam_w = max(2, round(clip_w * rect['w'])) & ~1
+        cam_h = max(2, round(clip_h * rect['h'])) & ~1
         overlay_x = max(0, int(clip_w * rect['x']))
         overlay_y = max(0, int(clip_h * rect['y']))
-        overlay_pos = f'{overlay_x}:{overlay_y}'
+        overlay_pos = f'{overlay_x}+({cam_w}-overlay_w)/2:{overlay_y}+({cam_h}-overlay_h)/2'
 
         out_path = os.path.join(tmp_dir, 'output.mp4')
 
@@ -16822,8 +17464,7 @@ class MainWindow(QMainWindow):
                  '-i', clip_path,
                  '-i', cam_path,
                  '-filter_complex',
-                  f'[1:v]scale={cam_w}:{cam_h}:force_original_aspect_ratio=decrease,'
-                  f'pad={cam_w}:{cam_h}:(ow-iw)/2:(oh-ih)/2[cam];'
+                  f'[1:v]scale={cam_w}:{cam_h}:force_original_aspect_ratio=decrease:force_divisible_by=2[cam];'
                   f'[0:v][cam]overlay={overlay_pos}[vout]',
                  '-map', '[vout]', '-map', '0:a?',
                  '-map_metadata', '0', '-map_chapters', '0',
@@ -16997,6 +17638,8 @@ class MainWindow(QMainWindow):
             self._apply_crop(clip_path, ffmpeg, crop_profile)
             emit_event('clip_save', 'crop_stage_completed',
                        elapsed_ms=round((time.monotonic() - stage_started) * 1000))
+            if MainWindow._has_editable_overlay_job():
+                return
             stage_started = time.monotonic()
             self._apply_image_overlay(clip_path, ffmpeg)
             emit_event('clip_save', 'image_overlay_stage_completed',
@@ -17222,6 +17865,10 @@ class MainWindow(QMainWindow):
             return
         is_connected = getattr(self.bridge, 'is_connected', lambda: False)
         if not self.bridge or not is_connected():
+            failed_method = MainWindow._capture_start_failure_method(self)
+            if failed_method:
+                self._set_status(failed_method.failed_status, status_warning_qss())
+                return
             if (self.engine_process is None
                     and getattr(self._capture_config, 'status', None)
                     is ApplyStatus.FAILED):
@@ -17264,7 +17911,11 @@ class MainWindow(QMainWindow):
                         expected_config=getattr(
                             self._capture_config, 'active', None))
                     return
+            method = (MainWindow._current_capture_method(self)
+                      if getattr(self, '_engine_handshake_generation', None)
+                      == getattr(self, '_engine_gen', None) else None)
             self._set_status(
+                method.starting_status if method else
                 self._capture_pending_text() if self._capture_settings_applying else 'CONNECTING',
                 status_idle_qss(),
             )
@@ -17273,6 +17924,10 @@ class MainWindow(QMainWindow):
         status = self.bridge.get_status()
         current_native_generation = int(
             status.get('capture_generation', 0) or 0)
+        if (sys.platform.startswith('linux') and hasattr(self, 'record_btn')
+                and self._manual_record_state == 'idle'):
+            self.record_btn.setEnabled(bool(status.get('capture_health_flags', 0)
+                                            & CaptureBridge.MANUAL_RECORDING_CAPABILITY))
         if current_native_generation > 0:
             self._retain_terminal_response_owner_cache(
                 self.engine_process, self.bridge,
@@ -17321,6 +17976,7 @@ class MainWindow(QMainWindow):
         if self.is_capturing:
             frames = status.get('frames_captured', 0)
             backend_generation = status.get('capture_generation', 0)
+            self._last_capture_method_flags = status.get('capture_health_flags', 0) or 0
             snapshot = self._capture_health.observe(
                 connected=True,
                 frame_count=frames,
@@ -17465,6 +18121,9 @@ class MainWindow(QMainWindow):
                         self._set_capture_apply_state(False)
                         if not capture_continuation_is_owned():
                             return
+                        MainWindow._clear_capture_save_notice(self)
+                        if not capture_continuation_is_owned():
+                            return
                     actual = {
                         'actual_codec': codec or pending_config.codec,
                         'capture_generation': status.get(
@@ -17585,6 +18244,23 @@ class MainWindow(QMainWindow):
                                     self, '_pending_manual_record_path', None)
                                 != failure_manual_path):
                             return
+                        failed_request = getattr(self, '_pending_launch_request', None)
+                        failure_flags = CaptureHealthFlag(status.get('capture_health_flags', 0))
+                        method = MainWindow._current_capture_method(
+                            self, failure_flags, terminal=True)
+                        if method:
+                            self._capture_start_failure = (failure_generation, method)
+                        if (failure_manual_state == 'idle'
+                                and failure_flags & GAME_RECOVERY_FLAGS
+                                and failed_request is not None
+                                and self._latest_intent_owns_request(failed_request)
+                                and MainWindow._fullscreen_game_recovery_plan(
+                                    self, failure_flags) is not None):
+                            # DXGI can exhaust recovery before it has published
+                            # any valid frame. Release this failed Apply so its
+                            # own backend fallback can enter the restart gate.
+                            self._consume_capture_intent(failed_request, state='recovering')
+                            self._maybe_restart_for_display_mode_change(status)
                         if failure_manual_state == 'preparing':
                             self._fail_manual_recording(
                                 'The recording quality profile did not become healthy.')
@@ -17626,14 +18302,27 @@ class MainWindow(QMainWindow):
             resize_restart_active = (
                 MainWindow._display_mode_resize_restart_is_active(
                     self, status))
+            starting_method = (MainWindow._current_capture_method(
+                self, self._last_capture_method_flags)
+                if snapshot.state is CaptureHealthState.INITIALIZING
+                or (snapshot.state is CaptureHealthState.DEGRADED
+                    and getattr(self, '_pending_launch_config', None) is not None)
+                else None)
+            startup_failure_method = MainWindow._capture_start_failure_method(self)
+            failed_method = startup_failure_method
+            if failed_method is None and snapshot.state is CaptureHealthState.FAILED:
+                failed_method = MainWindow._current_capture_method(
+                    self, self._last_capture_method_flags, terminal=True)
+            failed = snapshot.state is CaptureHealthState.FAILED or startup_failure_method is not None
             failure_owner = (getattr(self, '_engine_gen', None), backend_generation)
-            if snapshot.state is not CaptureHealthState.FAILED:
+            if not failed:
                 self._reported_capture_backend_failure = None
-            if (snapshot.state is CaptureHealthState.FAILED
+            if (failed
                     and not resize_restart_active
                     and getattr(self, '_reported_capture_backend_failure', None)
                     != failure_owner):
                 self._reported_capture_backend_failure = failure_owner
+                MainWindow._clear_capture_save_notice(self)
                 # Linux capture backends publish their terminal reason in
                 # engine_string so portal failures are actionable.
                 self.push_error(
@@ -17655,8 +18344,13 @@ class MainWindow(QMainWindow):
                         'process_generation': getattr(
                             self, '_engine_process_generation', None),
                         'backend_generation': backend_generation,
-                        'recovery_kind': 'capture_backend',
-                        'recovery_status': 'awaiting_stable_progress',
+                        'recovery_kind': ('engine_lineage' if startup_failure_method
+                                          else 'capture_backend'),
+                        'recovery_status': ('awaiting_replacement_engine' if startup_failure_method
+                                            else 'awaiting_stable_progress'),
+                        'user_guidance': (failed_method.failure_guidance
+                                          if failed_method else None),
+                        'user_title': (failed_method.failed_status if failed_method else None),
                     },
                 )
 
@@ -17685,7 +18379,7 @@ class MainWindow(QMainWindow):
                 CaptureHealthState.INITIALIZING: 'STARTING CAPTURE',
                 CaptureHealthState.HEALTHY: 'CAPTURING',
                 CaptureHealthState.DEGRADED: ('CAPTURING' if sys.platform == 'win32' else 'CAPTURE DEGRADED'),
-                CaptureHealthState.CONTENT_SUSPECT: ('CAPTURING' if sys.platform == 'win32' else 'CAPTURE DEGRADED — DARK / UNIFORM'),
+                CaptureHealthState.CONTENT_SUSPECT: 'CHECKING CAPTURE — DARK OR UNIFORM PICTURE',
                 CaptureHealthState.STALLED: 'CAPTURE STALLED',
                 CaptureHealthState.FAILED: 'CAPTURE FAILED',
                 CaptureHealthState.RECOVERING: 'RECOVERING CAPTURE',
@@ -17693,16 +18387,24 @@ class MainWindow(QMainWindow):
             }
             new_text = (
                 self._capture_pending_text()
-                if self._capture_settings_applying else
+                if self._capture_settings_applying and not starting_method else
                 'RECOVERING CAPTURE' if resize_restart_active else
+                failed_method.failed_status if failed_method else
+                starting_method.starting_status if starting_method else
+                'CHECK GAME VIDEO — TRY BORDERLESS FULLSCREEN' if (
+                    snapshot.state in {CaptureHealthState.CONTENT_SUSPECT, CaptureHealthState.STALLED}
+                    and status.get('capture_health_flags', 0) & int(CaptureHealthFlag.GAME_DXGI)) else
+                'CAPTURE PAUSED' if snapshot.state is CaptureHealthState.DEGRADED
+                and status.get('capture_health_flags', 0) & int(CaptureHealthFlag.PAUSED) else
                 state_text[snapshot.state]
             )
             style = (status_idle_qss()
-                     if self._capture_settings_applying or resize_restart_active
+                     if self._capture_settings_applying or resize_restart_active or starting_method
+                     else status_warning_qss()
+                     if failed_method
                      else status_active_qss()
                      if (snapshot.state is CaptureHealthState.HEALTHY
-                         or (snapshot.state in (
-                             CaptureHealthState.DEGRADED, CaptureHealthState.CONTENT_SUSPECT)))
+                         or snapshot.state is CaptureHealthState.DEGRADED)
                      else status_idle_qss()
                      if snapshot.state in {
                          CaptureHealthState.INITIALIZING,
@@ -17744,12 +18446,15 @@ class MainWindow(QMainWindow):
             return
         if self._background_ui_paused:
             return
+        display_text = (text.capitalize().replace('obs game capture', 'OBS Game Capture')
+                        .replace('Obs game capture', 'OBS Game Capture')
+                        .replace('dxgi', 'DXGI').replace('Dxgi', 'DXGI'))
         if getattr(self, '_ultra_performance', False):
-            self._ultra_page.status.setText(text.capitalize())
+            self._ultra_page.status.setText(display_text)
             if self._ultra_page.status.styleSheet() != style:
                 self._ultra_page.status.setStyleSheet(style)
             self._refresh_ultra_details()
-        self.status_label.setText(text.capitalize())
+        self.status_label.setText(display_text)
         # Skip the QSS reapply when the style didn't change (CONNECTING ticks
         # every 500ms during reconnect would otherwise re-style on every tick).
         if getattr(self, '_last_status_style', None) != style:
@@ -17976,12 +18681,11 @@ class MainWindow(QMainWindow):
 
     def _show_hotkey_warning(self, title: str, detail: str,
                              level: str) -> None:
-        """Show native Windows hotkey warnings without adding public codes."""
+        """Show desktop hotkey warnings without adding public codes."""
         normalized_title = str(title or '').strip().upper()
         action = [('OPEN HOTKEYS', self._toggle_hotkeys)]
-        if (sys.platform != 'win32'
-                or not normalized_title.startswith(
-                    ('HOTKEY ', 'CONTROLLER HOTKEY '))):
+        if (sys.platform == 'win32' and not normalized_title.startswith(
+                ('HOTKEY ', 'CONTROLLER HOTKEY '))):
             self.push_error(title, detail, level, actions=action)
             return
 
@@ -17991,14 +18695,15 @@ class MainWindow(QMainWindow):
                     'error_notifications_enabled', True))):
             return
 
-        bounded_detail = str(detail or
-                             'The shortcut could not be activated.')[:240]
+        detail = str(detail or 'The shortcut could not be activated.')
         error_bar = getattr(self, 'error_bar', None)
         if error_bar is None:
-            print(f'[Hotkey] {normalized_title}: {bounded_detail}')
+            print(f'[Hotkey] {normalized_title}: {detail}')
             return
         error_bar.push(
-            normalized_title[:80], bounded_detail, level or 'warning', action)
+            normalized_title, error_guidance(normalized_title) or
+            'Open Hotkeys and check the shortcut. If another app uses those keys, choose a different combination.',
+            level or 'warning', action, technical_detail=detail)
 
     def _show_camera_unavailable(self, detail: str) -> None:
         """Show a camera warning without adding a public error code."""
@@ -18006,9 +18711,9 @@ class MainWindow(QMainWindow):
             return
         self.error_bar.push(
             'CAMERA UNAVAILABLE',
-            str(detail or 'Camera could not be opened.')[:240],
+            error_guidance('CAMERA UNAVAILABLE'),
             'warning',
-            [('OPEN CAMERA SETTINGS', self._toggle_settings_page)],
+            [('OPEN CAMERA SETTINGS', lambda: self._open_settings_category(3))], technical_detail=detail,
         )
 
     def _show_playback_unavailable(self) -> None:
@@ -18018,7 +18723,7 @@ class MainWindow(QMainWindow):
         self.error_bar.push(
             'PLAYBACK UNAVAILABLE',
             'The playback component could not load. Reinstall the complete '
-            'supported FTHR package or export diagnostics for support.',
+            'supported FTHRClips package or export diagnostics for support.',
             'warning',
             [('EXPORT DIAGNOSTICS', self._export_diagnostic_report)],
         )
@@ -18031,18 +18736,18 @@ class MainWindow(QMainWindow):
                    diagnostic_context: dict | None = None) -> None:
         normalized_title = str(title or '').strip().upper()
         failure = APP_FAILURE_CODE_BY_TITLE.get(normalized_title)
-        if failure is None:
-            return
-
         context = dict(diagnostic_context or {})
         normalized_detail = str(detail or '').strip()
-        if not normalized_detail:
-            normalized_detail = 'No additional failure reason was provided.'
+        guidance = (context.get('user_guidance') or
+                    error_guidance(normalized_title, cause=context.get('technical_cause', ''),
+                                   detail=normalized_detail))
+        if failure is None and not guidance:
+            return  # Routine notices have their own UI.
 
         def bounded_text(value, limit=160):
             return None if value is None else str(value)[:limit]
 
-        public_code = failure.code
+        public_code = failure.code if failure else None
         recovery_kind = context.get('recovery_kind')
         encoder_recovery = (
             key == 'encoder-init'
@@ -18121,15 +18826,14 @@ class MainWindow(QMainWindow):
             print(f'[Lifecycle] {level.upper()}: {title}: {normalized_detail}')
             return
         display_title = format_error_title(normalized_title)
-        if key is None and dismiss_on_action:
-            # Keep the historical positional call path for lightweight test
-            # hosts and existing ErrorBar-compatible fakes.
-            self.error_bar.push(
-                display_title, normalized_detail, level, actions or [])
-        else:
-            self.error_bar.push(
-                display_title, normalized_detail, level, actions or [],
-                key=key, dismiss_on_action=dismiss_on_action)
+        if public_code and context.get('user_title'):
+            display_title = f"[{public_code}] {context['user_title']}"
+        options = {}
+        if key is not None or not dismiss_on_action:
+            options.update(key=key, dismiss_on_action=dismiss_on_action)
+        if normalized_detail and normalized_detail != guidance:
+            options['technical_detail'] = normalized_detail
+        self.error_bar.push(display_title, guidance or normalized_detail, level, actions or [], **options)
 
     # Hardware encoding detection
 
@@ -18172,7 +18876,7 @@ class MainWindow(QMainWindow):
                 'CAPTURE FAILED',
                 'HARDWARE ENCODING UNAVAILABLE: no hardware replay encoder is '
                 f'active (codec={codec or "unknown"}). Encoder initialization '
-                'failed; capture must be restarted. FTHR does not silently switch '
+                'failed; capture must be restarted. FTHRClips does not silently switch '
                 'to a shorter raw replay buffer.',
                 level='error',
                 actions=[('RESTART ENGINE', self._restart_capture_engine)],
@@ -18342,7 +19046,7 @@ class MainWindow(QMainWindow):
                 Qt.TransformationMode.SmoothTransformation,
             ))
             return
-        self._logo_label.setText('FTHR')
+        self._logo_label.setText('FTHRClips')
         set_theme_style(self._logo_label, lambda: (label_display(Colors.TEXT, Fonts.SIZE_H2, Fonts.TRACK_HEADING)))
 
     def _apply_theme(self):
@@ -18854,6 +19558,7 @@ class MainWindow(QMainWindow):
                        upload_enabled=upload_on, metadata_manager=self.clip_metadata_manager,
                        linked_import=self.clip_grid.is_linked_import(clip_path),
                        upload_coordinator=upload_coordinator, trash_handler=self._request_clip_trash,
+                       export_trash_prepare=getattr(self, '_prepare_export_trash', None),
                        rename_handler=self._rename_from_editor)
         preload = getattr(self, '_editor_preload', None)
         if preload is not None:
@@ -18921,7 +19626,14 @@ class MainWindow(QMainWindow):
         # without a nested exec() loop or an OS-minimized dialog on the shell.
         if restore_geometry and session.window_geometry is not None:
             if session.window_maximized:
-                viewer.move(session.window_geometry.topLeft())
+                normal = session.window_normal_geometry
+                screen = QApplication.screenAt(session.window_geometry.center())
+                if (normal is not None and normal.isValid() and screen is not None
+                        and screen.availableGeometry().contains(normal)):
+                    if normal != viewer.normalGeometry():
+                        viewer.setGeometry(normal)
+                else:
+                    viewer.move(session.window_geometry.topLeft())
             else:
                 viewer.setGeometry(session.window_geometry)
         if (restore_geometry and session.window_geometry is not None
@@ -19183,6 +19895,8 @@ class _SettingsPage(QWidget):
     replay_storage_changed    = Signal()
     replay_gap_policy_changed = Signal()
     capture_cursor_changed    = Signal()
+    fullscreen_game_capture_changed = Signal()
+    obs_game_capture_changed = Signal(str, object)
     capture_effects_changed   = Signal()
     audio_capture_changed     = Signal(bool)
     audio_capture_mode_changed = Signal(str)
@@ -19222,6 +19936,8 @@ class _SettingsPage(QWidget):
         'camera_device_combo': 3,
         'capture_card_mode_combo': 0,
         'clear_image_overlays_btn': 3,
+        'editable_overlays_check': 3,
+        'editable_overlays_preview_check': 3,
         'clips_directory_edit': 10,
         'close_to_tray_check': 0,
         'codec_combo': 1,
@@ -19283,6 +19999,8 @@ class _SettingsPage(QWidget):
         'allow_replay_gaps_check': 1,
         'allow_low_fps_clips_check': 1,
         'capture_cursor_check': 1,
+        'prefer_dxgi_for_fullscreen_games_check': 1,
+        'obs_game_capture_exclusions_button': 1,
         'library_storage_panel': 10,
         'library_backup_panel': 10,
         'remove_image_overlay_btn': 3,
@@ -19489,7 +20207,7 @@ class _SettingsPage(QWidget):
         packaged = is_packaged_launch()
         self.autostart_check.setEnabled(packaged)
         self.autostart_check.setToolTip(
-            'Available in installed FTHR builds.' if packaged else
+            'Available in installed FTHRClips builds.' if packaged else
             'Development runs never modify Windows startup registration.')
         self.autostart_check.setChecked(read_enabled())
 
@@ -19608,6 +20326,7 @@ class _SettingsPage(QWidget):
         # Top category tab bar --
         tab_bar = QFrame()
         tab_bar.setObjectName('settingsTabBar')
+        self._category_bar = tab_bar
         tab_layout = QHBoxLayout(tab_bar)
         tab_layout.setContentsMargins(16, 6, 16, 6)
         tab_layout.setSpacing(0)
@@ -19615,6 +20334,7 @@ class _SettingsPage(QWidget):
 
         from ui.settings_search import SettingsSearchField, SettingsSearchResults
         self.settings_search = SettingsSearchField(self)
+        self.settings_search.setMinimumWidth(112)
         tab_layout.addWidget(self.settings_search, 1)
         tab_layout.addSpacing(Sizes.SPACE_4)
 
@@ -19650,7 +20370,7 @@ class _SettingsPage(QWidget):
             btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
             btn.setCheckable(True)
             btn.setObjectName('settingsTabBtn')
-            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
+            btn.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
             btn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
             self._tab_group.addButton(btn, i)
             self._tab_buttons.append(btn)
@@ -19736,10 +20456,24 @@ class _SettingsPage(QWidget):
         self._category_scroll.widget().ensurePolished()
         for button in self._tab_buttons:
             button.ensurePolished()
-            button.setFixedWidth(max(button.sizeHint().width(),
-                button.fontMetrics().horizontalAdvance(button.text()) + 28))
+            text_width = button.fontMetrics().horizontalAdvance(button.text())
+            button.setMinimumWidth(max(44, text_width + 11))
+            button.setMaximumWidth(max(button.sizeHint().width(), text_width + 28))
         self._category_scroll.setFixedHeight(
             self._category_scroll.widget().sizeHint().height() + 16)
+        self._resize_category_search()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._resize_category_search()
+
+    def _resize_category_search(self):
+        tabs_width = sum(self._tab_buttons[index].minimumWidth()
+                         for index in self._top_categories)
+        margins = self._category_bar.layout().contentsMargins()
+        available = self.width() - margins.left() - margins.right() - Sizes.SPACE_4
+        search_width = max(self.settings_search.minimumWidth(), available - tabs_width)
+        self.settings_search.setMaximumWidth(min(280, search_width))
 
     def _sync_settings_navigation(self, index):
         tab = self._tab_buttons[1 if index in self._clip_subcategories else index]
@@ -19987,7 +20721,7 @@ class _SettingsPage(QWidget):
             bool(self.sm.get('close_to_tray', True)))
         self.close_to_tray_check.setVisible(sys.platform == 'win32')
         self.close_to_tray_check.setToolTip(
-            'X hides FTHR in the system tray. The power button fully shuts '
+            'X hides FTHRClips in the system tray. The power button fully shuts '
             'down capture; Minimize stays on the taskbar.')
         self.close_to_tray_check.toggled.connect(
             self._on_close_to_tray_toggled)
@@ -20039,6 +20773,7 @@ class _SettingsPage(QWidget):
         layout.addLayout(capture_card_row)
 
         upload_section, layout = folded_settings_section('Uploads')
+        self.upload_settings_section = upload_section
         self._defer_general_section(
             upload_section, layout, '_upload_settings_widget', self._make_upload_settings_widget)
 
@@ -20377,7 +21112,7 @@ class _SettingsPage(QWidget):
                         else:
                             old_settings.pop(key, None)
                 error = StoragePathError(
-                    'FTHR could not save the new storage location. Your current '
+                    'FTHRClips could not save the new storage location. Your current '
                     'library remains selected; choose a writable settings folder '
                     'and try again. No files were moved.')
                 self._report_storage_change_failure(error)
@@ -20385,7 +21120,7 @@ class _SettingsPage(QWidget):
         except (OSError, TypeError, ValueError) as error:
             self._report_storage_change_failure(
                 error if isinstance(error, StoragePathError) else StoragePathError(
-                    'FTHR could not use the selected storage folder. Choose a '
+                    'FTHRClips could not use the selected storage folder. Choose a '
                     'valid writable folder in Settings. No files were moved.'))
             return False
 
@@ -20452,7 +21187,7 @@ class _SettingsPage(QWidget):
                     else:
                         old_settings.pop(key, None)
             self._report_storage_change_failure(StoragePathError(
-                'FTHR could not save the manual recording folder. Your current '
+                'FTHRClips could not save the manual recording folder. Your current '
                 'folder remains selected. No files were moved.'))
             return
         if external_roots is not None:
@@ -20612,7 +21347,7 @@ class _SettingsPage(QWidget):
                 row.addWidget(use_default)
             return row_widget, edit
 
-        from ui.settings_layout import folded_settings_section
+        from ui.settings_layout import SettingHelp, folded_settings_section
         root_layout = layout
         folders_section, layout = folded_settings_section('Folders', expanded=True)
 
@@ -20621,7 +21356,7 @@ class _SettingsPage(QWidget):
         storage_row, self.clips_directory_edit = _folder_row(
             'Clips folder', self._storage_path_for_display(
                 'clips_directory', clips_directory_from),
-            'Choose where FTHR stores clips, screenshots, exports, and shares.',
+            'Choose where FTHRClips stores clips, screenshots, exports, and shares.',
             self._on_clips_folder_browse,
             self._on_clips_folder_use_default)
         layout.addWidget(storage_row)
@@ -20632,6 +21367,23 @@ class _SettingsPage(QWidget):
             'Choose where manual recordings are written.',
             self._on_recording_folder_browse)
         layout.addWidget(recording_row)
+
+        exports_section, layout = folded_settings_section('Editor exports', expanded=True)
+        self.trash_source_after_export_check = QCheckBox('Move source clip to Trash after export')
+        self.trash_source_after_export_check.setChecked(
+            self.sm.get(TRASH_SOURCE_AFTER_EDITOR_EXPORT, False) is True)
+        set_theme_style(self.trash_source_after_export_check, checkbox_qss)
+        export_hint = ('After an editor export is verified, move the library clip and its '
+                       'associated files to Library Trash, where they can be restored.')
+        self.trash_source_after_export_check.setAccessibleDescription(export_hint)
+        self.trash_source_after_export_check.toggled.connect(self._on_trash_source_after_export_toggled)
+        layout.addWidget(SettingHelp(self.trash_source_after_export_check, export_hint))
+        self.trash_source_after_export_save_error = QLabel('This setting could not be saved. Try again.')
+        self.trash_source_after_export_save_error.setWordWrap(True)
+        set_theme_style(self.trash_source_after_export_save_error,
+                        lambda: label_body(Colors.ERROR, Fonts.SIZE_BODY))
+        self.trash_source_after_export_save_error.hide()
+        layout.addWidget(self.trash_source_after_export_save_error)
 
         replay_section, layout = folded_settings_section('Replay buffer')
         from ui.replay_storage import ReplayStorageWidget
@@ -20663,6 +21415,7 @@ class _SettingsPage(QWidget):
 
         root_layout.setSpacing(12)
         root_layout.addWidget(folders_section)
+        root_layout.addWidget(exports_section)
         root_layout.addWidget(replay_section)
         if library_panels:
             root_layout.addWidget(library_section)
@@ -20683,6 +21436,18 @@ class _SettingsPage(QWidget):
         wrapper_layout.addWidget(scroll)
 
         return wrapper
+
+    def _on_trash_source_after_export_toggled(self, enabled: bool) -> None:
+        key = TRASH_SOURCE_AFTER_EDITOR_EXPORT
+        previous = self.sm.get(key, False) is True
+        self.sm.set(key, enabled)
+        if self.sm.save_settings() is False:
+            self.sm.set(key, previous)
+            with QSignalBlocker(self.trash_source_after_export_check):
+                self.trash_source_after_export_check.setChecked(previous)
+            self.trash_source_after_export_save_error.show()
+            return
+        self.trash_source_after_export_save_error.hide()
 
     def _make_clip_page(self):
         page = QWidget()
@@ -20790,6 +21555,37 @@ class _SettingsPage(QWidget):
                         lambda: label_body(Colors.ERROR, Fonts.SIZE_BODY))
         self.capture_cursor_save_error.hide()
         layout.addWidget(self.capture_cursor_save_error)
+        if sys.platform == 'win32':
+            self.prefer_dxgi_for_fullscreen_games_check = QCheckBox(
+                'Prefer DXGI for fullscreen games')
+            self.prefer_dxgi_for_fullscreen_games_check.setChecked(
+                self.sm.get('prefer_dxgi_for_fullscreen_games', False) is True)
+            set_theme_style(self.prefer_dxgi_for_fullscreen_games_check, checkbox_qss)
+            fullscreen_hint = (
+                'Try DXGI first when a game selected in Window mode fills its display. '
+                'DXGI captures that entire display while the game is focused. It requires '
+                'an unrotated SDR display and Capture cursor enabled. Changing this can '
+                'restart the replay buffer.')
+            self.prefer_dxgi_for_fullscreen_games_check.setAccessibleDescription(
+                fullscreen_hint)
+            self.prefer_dxgi_for_fullscreen_games_check.toggled.connect(
+                self._on_prefer_dxgi_for_fullscreen_games_toggled)
+            layout.addWidget(SettingHelp(
+                self.prefer_dxgi_for_fullscreen_games_check, fullscreen_hint))
+            self.fullscreen_game_capture_save_error = QLabel(
+                'This setting could not be saved. Try again.')
+            self.fullscreen_game_capture_save_error.setWordWrap(True)
+            set_theme_style(self.fullscreen_game_capture_save_error,
+                            lambda: label_body(Colors.ERROR, Fonts.SIZE_BODY))
+            self.fullscreen_game_capture_save_error.hide()
+            layout.addWidget(self.fullscreen_game_capture_save_error)
+            self.obs_game_capture_exclusions_button = QPushButton(
+                'OBS Game Capture exclusions')
+            set_theme_style(self.obs_game_capture_exclusions_button, button_outline_qss)
+            self.obs_game_capture_exclusions_button.clicked.connect(
+                self._open_obs_game_capture_exclusions)
+            layout.addWidget(self.obs_game_capture_exclusions_button,
+                             alignment=Qt.AlignmentFlag.AlignLeft)
         self.allow_replay_gaps_check = QCheckBox('Save clips with gaps')
         self.allow_replay_gaps_check.setChecked(
             self.sm.get('allow_replay_gaps', True) is True)
@@ -20940,6 +21736,31 @@ class _SettingsPage(QWidget):
             return
         self.capture_cursor_save_error.hide()
         self.capture_cursor_changed.emit()
+
+    def _on_prefer_dxgi_for_fullscreen_games_toggled(self, enabled: bool) -> None:
+        key = 'prefer_dxgi_for_fullscreen_games'
+        previous = self.sm.get(key, False) is True
+        self.sm.set(key, enabled)
+        if self.sm.save_settings() is False:
+            self.sm.set(key, previous)
+            with QSignalBlocker(self.prefer_dxgi_for_fullscreen_games_check):
+                self.prefer_dxgi_for_fullscreen_games_check.setChecked(previous)
+            self.fullscreen_game_capture_save_error.show()
+            return
+        self.fullscreen_game_capture_save_error.hide()
+        self.fullscreen_game_capture_changed.emit()
+
+    def _open_obs_game_capture_exclusions(self) -> None:
+        key = 'obs_game_capture_exclusions'
+        dialog = ObsGameCaptureExclusionsDialog(
+            self.sm.get(key, []),
+            lambda exclusions: _persist_setting_changes(self.sm, {key: exclusions}),
+            self,
+        )
+        dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dialog.exclusions_changed.connect(
+            lambda previous: self.obs_game_capture_changed.emit(key, previous))
+        dialog.exec()
 
     def _on_allow_replay_gaps_toggled(self, enabled: bool) -> None:
         previous = self.sm.get('allow_replay_gaps', True) is True
@@ -21102,7 +21923,7 @@ class _SettingsPage(QWidget):
         self.notification_sounds_check = QCheckBox('Enable notification sounds')
         set_theme_style(self.notification_sounds_check, checkbox_qss)
         self.notification_sounds_check.setToolTip(
-            'Toggle every FTHR notification sound on or off without changing '
+            'Toggle every FTHRClips notification sound on or off without changing '
             'the individual volume levels.')
         self.notification_sounds_check.toggled.connect(
             self._on_notification_sounds_toggled)
@@ -21115,7 +21936,7 @@ class _SettingsPage(QWidget):
         mon_lbl.setFixedWidth(150)
         mon_row.addWidget(mon_lbl)
         self.notif_monitor_combo = _DropdownCombo()
-        self.notif_monitor_combo.addItem('Automatic', userData='auto')
+        self.notif_monitor_combo.addItem('Automatic (primary monitor)', userData='auto')
         for s in QApplication.screens():
             g = s.availableGeometry()
             self.notif_monitor_combo.addItem(
@@ -21237,7 +22058,7 @@ class _SettingsPage(QWidget):
         self.playback_combo.setMinimumWidth(0)
         self.playback_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         set_theme_style(self.playback_combo, combo_qss)
-        self.playback_combo.addItem('Windows default', '')
+        self.playback_combo.addItem('Windows default' if sys.platform == 'win32' else 'System default', '')
         self.playback_combo.currentIndexChanged.connect(self._on_playback_device_changed)
         playback_row.addWidget(self.playback_combo, 1)
         refresh_playback = QPushButton('Refresh')
@@ -21250,13 +22071,13 @@ class _SettingsPage(QWidget):
         playback_row.addWidget(refresh_playback)
         outer.addLayout(playback_row)
         outer.addSpacing(Sizes.SPACE_3)
-        hint = QLabel('If this device disconnects, capture switches to the Windows default.')
+        hint = QLabel('If this device disconnects, capture switches to the Windows default.'
+                      if sys.platform == 'win32' else 'Select the output used by the apps you want to record.')
         hint.setWordWrap(True)
         self.playback_hint = hint
         outer.addWidget(hint)
         outer.addSpacing(12)
-        if sys.platform == 'win32':
-            QTimer.singleShot(0, self._populate_playback_devices)
+        QTimer.singleShot(0, self._populate_playback_devices)
 
         if sys.platform == 'win32':
             self.extra_audio_group = QWidget()
@@ -22007,6 +22828,11 @@ class _SettingsPage(QWidget):
         frame = CameraRecorder().latest_frame
         if frame is None:
             return
+        last_frame = self.__dict__.get('_preview_camera_frame_ref')
+        if (last_frame is not None and last_frame() is frame
+                and isinstance(preview, UnifiedOverlayPreview) and not preview._camera_pixmap.isNull()):
+            return
+        self._preview_camera_frame_ref = weakref.ref(frame)
         import cv2 as _cv2
         from PySide6.QtGui import QImage, QPixmap as _QPixmap
         source_h, source_w = frame.shape[:2]
@@ -22607,8 +23433,8 @@ class _SettingsPage(QWidget):
                 if engine:
                     completed = subprocess.run(
                         [str(engine), '--list-playback-devices'], capture_output=True,
-                        text=True, encoding='utf-8', timeout=5,
-                        creationflags=subprocess.CREATE_NO_WINDOW)
+                        text=True, encoding='utf-8', timeout=7,
+                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
                     if completed.returncode == 0:
                         result = [endpoint for endpoint in parse_microphone_inventory(
                             completed.stdout, strict=True)
@@ -22702,15 +23528,15 @@ class _SettingsPage(QWidget):
         self.playback_combo.blockSignals(True)
         try:
             self.playback_combo.clear()
-            self.playback_combo.addItem('Windows default', '')
+            self.playback_combo.addItem('Windows default' if sys.platform == 'win32' else 'System default', '')
             for endpoint in self._playback_endpoints if ready else []:
                 self.playback_combo.addItem(
                     playback_endpoint_label(endpoint), endpoint.endpoint_id)
             index = self.playback_combo.findData(saved)
             if saved and index < 0:
                 name = self.sm.get('playback_device_name', 'Selected device')
-                status = ('unavailable; using Windows default' if ready
-                          else 'availability not confirmed')
+                status = ('availability not confirmed' if not ready else
+                          'unavailable; using Windows default' if sys.platform == 'win32' else 'unavailable')
                 self.playback_combo.addItem(f'{name} ({status})', saved)
                 index = self.playback_combo.count() - 1
             self.playback_combo.setCurrentIndex(max(0, index))
@@ -22718,14 +23544,16 @@ class _SettingsPage(QWidget):
             self.playback_combo.blockSignals(False)
         self.playback_combo.setEnabled(ready)
         self.playback_hint.setText(
-            ('Selected device unavailable. Using Windows default.'
+            (('Selected device unavailable. Using Windows default.' if sys.platform == 'win32'
+               else 'Selected output unavailable. Choose an available output to resume capture.')
              if saved and saved not in {endpoint.endpoint_id for endpoint in self._playback_endpoints}
              else 'Playback device ready.') if ready else
             'Device availability not confirmed. Refresh to check playback devices.')
         self.playback_combo.setToolTip(
             'Choose the output used by the apps you want to capture. Capture switches '
             'to the Windows default if this device disconnects. For apps that use '
-            'different outputs, choose Several devices as separate tracks.')
+            'different outputs, choose Several devices as separate tracks.' if sys.platform == 'win32' else
+            'Record the selected playback output. Capture stops if the selected device disconnects.')
         self.playback_hint.setVisible(
             self._audio_source_mode() in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE)
             and (not ready or bool(saved and self.playback_combo.findData(saved) < 0)
@@ -23251,6 +24079,44 @@ class _SettingsPage(QWidget):
         sections_layout.setContentsMargins(0, 0, 0, 0)
         sections_layout.setSpacing(12)
         self._overlay_sections = {}
+
+        self.editable_overlays_check = QCheckBox('Move overlays after clip is made in editor')
+        self.editable_overlays_preview_check = QCheckBox('Also save MP4 with overlays at current position')
+        export_hint = QLabel('Export the clip to include its overlays in the video.')
+        export_hint.setWordWrap(True)
+        set_theme_style(export_hint, lambda: label_body(Colors.TEXT_DIM, Fonts.SIZE_BODY))
+
+        def sync_editable_delivery():
+            enabled = self.editable_overlays_check.isChecked()
+            preview_row.setEnabled(enabled)
+            export_hint.setVisible(
+                enabled and not self.editable_overlays_preview_check.isChecked())
+
+        delivery_options = (
+            (self.editable_overlays_check, 'editable_overlays_enabled',
+             'Save the clean clip and keep camera, keyboard and images as separate '
+             'sources you can move in the clip editor.'),
+            (self.editable_overlays_preview_check, 'editable_overlays_save_preview',
+             'Save an extra MP4 with the capture-time overlay positions. '
+             'This uses additional storage.'),
+        )
+        for control, key, description in delivery_options:
+            set_theme_style(control, checkbox_qss)
+            control.setChecked(bool(self.sm.get(key, False)))
+            row = SettingHelp(control, description)
+            sections_layout.addWidget(row)
+            if control is self.editable_overlays_preview_check:
+                preview_row = row
+
+            def save_option(checked, control=control, key=key):
+                if not _persist_setting_changes(self.sm, {key: checked}):
+                    with QSignalBlocker(control):
+                        control.setChecked(bool(self.sm.get(key, False)))
+                sync_editable_delivery()
+
+            control.toggled.connect(save_option)
+        sections_layout.addWidget(export_hint)
+        sync_editable_delivery()
 
         def option_section(title):
             section = _AccordionSection(title)
@@ -24209,8 +25075,7 @@ class _SettingsPage(QWidget):
                 font-size: {Fonts.SIZE_BODY_L}px;
                 font-family: {Fonts.BODY};
                 font-weight: 400;
-                padding: 8px 10px;
-                min-width: 48px;
+                padding: 8px 4px;
             }}
             QToolButton#settingsTabBtn:focus {{
                 border-bottom: 2px solid {Colors.ACCENT};
@@ -24371,6 +25236,8 @@ def main():
         )
         return 1
 
+    if HotkeyManager.uses_portal_shortcuts():
+        linux_runtime.ensure_desktop_entry()
     diagnostic_session = start_diagnostic_session(APP_VERSION)
     diagnostic_session.collect_hardware_async()
     configure_qt_style()
@@ -24400,7 +25267,7 @@ def main():
         detail = (
             f'{error}\n\nTo continue, restore access to the configured clips '
             f'folder, or edit the clips_directory entry in:\n{settings_file}\n'
-            'Then relaunch FTHR. The settings file will not be rewritten and '
+            'Then relaunch FTHRClips. The settings file will not be rewritten and '
             'media will not be moved automatically.')
         emit_event('storage', 'startup_storage_failed', state='FAILED',
                    detail=detail)

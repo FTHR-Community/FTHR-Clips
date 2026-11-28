@@ -1,6 +1,7 @@
 """Manual preparation uses the same detached request through native admission."""
 
 from dataclasses import replace
+from sys import platform as native_platform
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -100,7 +101,7 @@ def preparing(tmp_path, monkeypatch, request):
         request=host._pending_manual_record_request, path=host._pending_manual_record_path)
 
 
-def test_minimized_window_retries_until_restored_and_admits_its_original_request(preparing):
+def test_minimized_window_retries_until_restored_and_admits_its_original_request(preparing, monkeypatch):
     state = preparing
     state.run(500)
     state.run(500)
@@ -122,6 +123,8 @@ def test_minimized_window_retries_until_restored_and_admits_its_original_request
     state.host.capture_card = SimpleNamespace(show_recording_saved=Mock())
     state.host._update_status = lambda: None
     state.path.write_bytes(b'finalized video')
+    from core import capture_highlights
+    monkeypatch.setattr(capture_highlights, 'sys', SimpleNamespace(platform=native_platform))
     state.main.MainWindow._complete_manual_recording_file(
         state.host, state.path, publish_ui=True, duration_seconds=2.0,
         expected_identity=state.main.media_identity(state.path))

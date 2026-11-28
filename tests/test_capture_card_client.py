@@ -296,12 +296,14 @@ def test_ultra_mode_lazily_delivers_capture_results_and_respects_modes(
     client.show_background_capture('Desktop')
     client.play_startup()
     assert launches == []
+    client.show_captured(30, 60, '1080p')
     client.show_clip(30, 60, '1080p')
     client.show_screenshot()
     client.show_recording_saved('recording.mp4')
     assert len(launches) == 1
     assert launches[0]['env']['FTHR_CARD_VISUALS_ENABLED'] == str(int(visible))
     assert process.stdin.value.splitlines() == [
+        f'visuals|{int(visible)}', 'captured|30|60|1080p',
         f'visuals|{int(visible)}', 'clip|30|60|1080p',
         f'visuals|{int(visible)}', 'screenshot',
         f'visuals|{int(visible)}', 'recording_saved|recording.mp4',

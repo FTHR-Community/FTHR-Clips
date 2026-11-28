@@ -1,12 +1,19 @@
 """A persistent editor window whose per-clip resources can be replaced."""
 
 from pathlib import Path
+import sys
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QRegion
 from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton, QStackedLayout, QWidget
 
-from ui.frameless_window_windows import apply_native_resize_style
+from ui.frameless_window_linux import install_resize_filter
+from ui.frameless_window_windows import (
+    snap_window_event,
+    snap_window_flags,
+    windows_native_message,
+)
+from ui.dialogs import FthrMessageDialog
 from ui.style import Colors, Fonts, set_theme_style
 from ui.editor_layout import studio_layout_metrics
 from ui.icons import IconButton
@@ -147,7 +154,9 @@ class ClipEditorWindow(QDialog):
 
     def __init__(self, clip_path, bridge, parent=None, *, session_state=None,
                  autoplay=True, defer_initial_clip=False, **options):
-        super().__init__(parent)
+        # Owned Win32 dialogs are excluded from independent taskbar and Snap
+        # selection. MainWindow already tracks and closes editor sessions.
+        super().__init__(None if sys.platform == 'win32' else parent)
         self._page = None
         self._pending = None
         self._poster = None
@@ -155,15 +164,15 @@ class ClipEditorWindow(QDialog):
         self._bridge = bridge
         self._options = {key: value for key, value in options.items()
                          if key != 'preloaded_media'}
-        self._native_style_applied = False
         self._idle_memory_timer = QTimer(self)
         self._idle_memory_timer.setSingleShot(True)
         self._idle_memory_timer.setInterval(15_000)
         self._idle_memory_timer.timeout.connect(self._release_idle_memory)
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
-                            | Qt.WindowType.WindowMinimizeButtonHint
-                            | Qt.WindowType.WindowMaximizeButtonHint)
-        self.setMinimumSize(960, 600)
+        self.setWindowFlags(snap_window_flags(
+            Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowMinMaxButtonsHint))
+        self.setMinimumSize(*((500, 400) if sys.platform == 'win32' else (960, 600)))
+        self.resize(960, 600)
         self._content = QStackedLayout(self)
         self._content.setStackingMode(QStackedLayout.StackingMode.StackAll)
         self._content.setContentsMargins(0, 0, 0, 0)
@@ -212,7 +221,7 @@ class ClipEditorWindow(QDialog):
         self._cancel_queued_clip()
         self._idle_memory_timer.stop()
         title = Path(clip_path).name
-        self.setWindowTitle(f'FTHR — {title}')
+        self.setWindowTitle(f'FTHRClips — {title}')
         request = (clip_path, session_state, autoplay, options)
         self._pending = request
         prepared = options.get('preloaded_media')
@@ -342,6 +351,8 @@ class ClipEditorWindow(QDialog):
 
                 page = ClipViewer(clip_path, self._bridge, self, embedded=True,
                                   autoplay=False, native_preview=self._deferred_preview, **settings)
+                if sys.platform == 'win32':
+                    page.setMinimumSize(0, 0)
                 self._deferred_preview = None
                 page.upload_requested.connect(self.upload_requested.emit)
                 page.export_error.connect(self.export_error.emit)
@@ -372,7 +383,7 @@ class ClipEditorWindow(QDialog):
                     page.load_clip(clip_path, autoplay=False, **settings)
             self._options = {key: value for key, value in settings.items()
                              if key != 'preloaded_media'}
-            self.setWindowTitle(f'FTHR — {Path(clip_path).name}')
+            self.setWindowTitle(f'FTHRClips — {Path(clip_path).name}')
             set_theme_style(self, lambda: self._page._theme_style_factory())
             if session_state is not None:
                 page.restore_session_state(session_state)
@@ -384,7 +395,7 @@ class ClipEditorWindow(QDialog):
         finally:
             self.setUpdatesEnabled(True)
         if replacement_error is not None:
-            QMessageBox.warning(self, 'Could not open clip', replacement_error)
+            FthrMessageDialog.warning(self, 'Could not open clip', replacement_error)
             self.update()
             return False
         self.update()
@@ -473,11 +484,12 @@ class ClipEditorWindow(QDialog):
     def showEvent(self, event):
         self._idle_memory_timer.stop()
         super().showEvent(event)
-        if not self._native_style_applied:
-            self._native_style_applied = True
-            QTimer.singleShot(0, self, lambda: apply_native_resize_style(self))
+        if sys.platform != 'win32':
+            install_resize_filter(self.windowHandle())
 
     def nativeEvent(self, event_type, message):
-        if self._page is not None:
-            return self._page.nativeEvent(event_type, message)
-        return False, 0
+        page = self._page
+        return snap_window_event(
+            self, windows_native_message(event_type, message),
+            titlebar_height=getattr(page, '_editor_header_h', 40),
+            maximize_button=getattr(page, 'maximize_btn', None))

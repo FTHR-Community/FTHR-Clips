@@ -33,6 +33,20 @@ class EditorSnapshot:
     source_audio_segments: tuple[tuple[str, tuple[tuple[float, float, bool], ...]], ...] = ()
 
 
+@dataclass(frozen=True)
+class OverlayPositionChange:
+    """One layer's reversible geometry change in the editor history."""
+
+    suffix: str
+    before: tuple[float, float, float, float]
+    after: tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class OverlayRemoval:
+    suffix: str
+
+
 _EDITOR_EFFECT_LIMITS = {
     'exposure': (-100, 100), 'contrast': (-100, 100),
     'saturation': (-100, 100), 'temperature': (-100, 100),

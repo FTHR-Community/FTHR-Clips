@@ -69,7 +69,8 @@ class AppUpdateController(QObject):
         super().__init__(parent)
         self.settings = settings
         self.api = api or backend
-        self.supported = (platform or sys.platform) == 'win32'
+        self.linux = (platform or sys.platform) == 'linux'
+        self.supported = self.linux or (platform or sys.platform) == 'win32'
         self.packaged = bool(getattr(sys, 'frozen', False)) if packaged is None else packaged
         self.destination = Path(destination or Path.home() / '.fthr' / 'updates')
         self.launcher = launcher
@@ -79,7 +80,7 @@ class AppUpdateController(QObject):
         self.operation = ''
         self.progress = (0, 0)
         self.status = ('Check for a new version of FTHRClips.' if self.supported else
-                       'Updates provide a Windows installer only. This platform is not supported.')
+                       'Updates are unavailable on this platform.')
         self._events = queue.Queue()
         self._cancel = threading.Event()
         self._closed = False
@@ -149,6 +150,9 @@ class AppUpdateController(QObject):
             return False
         self._notify_check = notify
         api = self.api
+        if self.linux:
+            return self._begin('check', lambda cancel, events:
+                               api.check_for_update(api.LINUX_MANIFEST_URL, __version__, 'linux-x86_64'))
         return self._begin('check', lambda cancel, events:
                            api.check_for_update(api.DEFAULT_MANIFEST_URL, __version__))
 
@@ -167,7 +171,7 @@ class AppUpdateController(QObject):
             self.changed.emit()
 
     def open_installer(self, parent=None):
-        if self.busy or not self.supported or self.installer is None:
+        if self.busy or not self.supported or self.linux or self.installer is None:
             return False
         if self.launcher is None:
             self.status = 'Open updates from the main app to close capture safely before installing.'
@@ -221,7 +225,8 @@ class AppUpdateController(QObject):
                     self.update_available.emit(value)
             elif operation == 'download':
                 self.installer = Path(value)
-                self.status = 'Installer ready. Finish recording and exports before opening it.'
+                self.status = ('AppImage verified. Close FTHRClips before opening the new version.'
+                               if self.linux else 'Installer ready. Finish recording and exports before opening it.')
             elif operation == 'verify':
                 try:
                     self.launcher(value)
@@ -320,5 +325,5 @@ class AppUpdatesWidget(QWidget):
         self.notes.setText(str(c.release.notes) if c.release else '')
         self.notes.setVisible(bool(c.release and c.release.notes))
         for button in (self.open, self.folder):
-            button.setVisible(c.installer is not None)
+            button.setVisible(c.installer is not None and (button is self.folder or not c.linux))
             button.setEnabled(c.supported and not c.busy)

@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 from core.windows_monitor import (
     DisplayDeviceRecord,
     MonitorSelectionError,
@@ -7,8 +9,28 @@ from core.windows_monitor import (
     format_monitor_choice_label,
     normalize_monitor_device_path,
     resolve_monitor_selection,
+    resolve_game_window_monitor,
     validate_engine_monitor_argument,
 )
+
+
+def test_game_uses_exact_window_monitor_even_with_another_primary(monkeypatch):
+    import core.windows_monitor as monitors
+    outputs = build_monitor_choices([
+        DisplayDeviceRecord('DISPLAY1', 'Primary', r'\\?\display#primary', True,
+                            primary=True, hmonitor=10),
+        DisplayDeviceRecord('DISPLAY2', 'Game', r'\\?\display#game', True, hmonitor=20),
+    ])
+
+    def monitor_from_window(hwnd, flags):
+        assert flags == 0  # MONITOR_DEFAULTTONULL, never substitute the primary.
+        return 20 if hwnd == 100 else 0
+
+    monkeypatch.setattr(monitors.ctypes, 'windll', SimpleNamespace(
+        user32=SimpleNamespace(MonitorFromWindow=monitor_from_window)), raising=False)
+    verified = resolve_game_window_monitor(100, outputs)
+    assert verified.path == r'\\?\display#game' and not verified.persist_required
+    assert not resolve_game_window_monitor(999, outputs).path
 
 
 def test_monitor_choices_use_normalized_stable_device_paths():

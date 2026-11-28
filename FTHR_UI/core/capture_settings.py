@@ -208,6 +208,8 @@ class CaptureConfig:
     # Frozen launch policy, separate from persisted source/cursor preferences.
     capture_backend: str = 'auto'
     post_roll_seconds: int = 0
+    fullscreen_game_capture: str = 'off'
+    obs_game_capture: bool = False
 
 
 def custom_clip_lengths(values) -> list[int]:

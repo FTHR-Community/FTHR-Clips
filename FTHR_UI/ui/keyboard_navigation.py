@@ -120,6 +120,15 @@ class KeyboardNavigation(QObject):
                         QEvent.Type.KeyRelease):
             return False
         name = key_name(event)
+        if (isinstance(obj, QWidget)
+                and obj.window() is self.root
+                and obj.property('nativeFocusNavigation')
+                and name in ('Tab', 'Backtab')
+                and not modifier_names(event) - {'Shift'}):
+            # Notification text and controls use standard keyboard focus traversal.
+            self._keys_down.discard(name)
+            self._reset_keys()
+            return False
         if not event.isAutoRepeat() and name not in _MODIFIER_KEYS.values():
             if kind == QEvent.Type.KeyPress and name in self._prefix_keys:
                 self._keys_down.add(name)
@@ -296,7 +305,7 @@ class KeyboardShortcutSettings(QScrollArea):
         set_theme_style(beta, lambda: label_body(Colors.ACCENT, Fonts.SIZE_BODY_L))
         layout.addWidget(beta)
         hint = QLabel('Click a binding, hold the keys together, then release to save. '
-                      'Tab + S means hold Tab and press S. Shortcuts work while FTHR '
+                      'Tab + S means hold Tab and press S. Shortcuts work while FTHRClips '
                       'is active; text fields keep their normal editing keys. '
                       'Up/Down scrolls Clips; Shift+Up/Down switches sidebar destinations.')
         hint.setWordWrap(True)

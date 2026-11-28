@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 from core.camera_overlay import (
     DEFAULT_IMAGE_OVERLAY_RECT,
     DEFAULT_OVERLAY_RECT,
-    clamp_overlay_rect,
+    clamp_overlay_rect, fit_overlay_rect, resize_overlay_from_corner,
 )
 from core.third_party_keyboard import DEFAULT_KEYBOARD_OVERLAY_RECT
 from ui.style import Colors, Fonts
@@ -145,19 +145,20 @@ class OverlayPlacementEditor(QWidget):
     def rect_data(self) -> dict[str, float]:
         return dict(self._rect)
 
-    def _height_for_width(self, width: float) -> float:
+    def _resize_corner(self, rect, dx, dy):
         canvas = self._canvas_rect()
-        if canvas.height() <= 0 or self._overlay_aspect <= 0:
-            return width
-        return width * canvas.width() / (
-            canvas.height() * self._overlay_aspect)
+        return resize_overlay_from_corner(
+            rect, dx * canvas.width(), dy * canvas.height(),
+            rect['w'] * canvas.width(), rect['h'] * canvas.height())
 
     def _canvas_rect(self) -> QRectF:
         margin = 1.0
         available_w = max(1.0, self.width() - margin * 2)
         available_h = max(1.0, self.height() - margin * 2)
-        canvas_w = min(available_w, available_h * 16 / 9)
-        canvas_h = canvas_w * 9 / 16
+        aspect = (self._background.width() / self._background.height()
+                  if not self._background.isNull() else 16 / 9)
+        canvas_w = min(available_w, available_h * aspect)
+        canvas_h = canvas_w / aspect
         return QRectF(
             (self.width() - canvas_w) / 2,
             (self.height() - canvas_h) / 2,
@@ -167,12 +168,14 @@ class OverlayPlacementEditor(QWidget):
 
     def _pixel_rect(self) -> QRectF:
         canvas = self._canvas_rect()
-        return QRectF(
-            canvas.left() + self._rect['x'] * canvas.width(),
-            canvas.top() + self._rect['y'] * canvas.height(),
-            self._rect['w'] * canvas.width(),
-            self._rect['h'] * canvas.height(),
-        )
+        rect = fit_overlay_rect(self._rect, self._overlay_aspect, canvas.width() / canvas.height())
+        return self._to_pixels(rect, canvas)
+
+    @staticmethod
+    def _to_pixels(rect, canvas):
+        return QRectF(canvas.left() + rect['x'] * canvas.width(),
+                      canvas.top() + rect['y'] * canvas.height(),
+                      rect['w'] * canvas.width(), rect['h'] * canvas.height())
 
     def _set_cursor_for(self, point: QPointF) -> None:
         box = self._pixel_rect()
@@ -198,7 +201,9 @@ class OverlayPlacementEditor(QWidget):
             self._gesture = None
         if self._gesture:
             self._gesture_start = point
-            self._gesture_rect = dict(self._rect)
+            canvas = self._canvas_rect()
+            self._gesture_rect = fit_overlay_rect(
+                self._rect, self._overlay_aspect, canvas.width() / canvas.height())
             self._set_cursor_for(point)
             event.accept()
             return
@@ -215,8 +220,7 @@ class OverlayPlacementEditor(QWidget):
                 rect['x'] += dx
                 rect['y'] += dy
             else:
-                rect['w'] = max(0.10, min(0.88, rect['w'] + dx))
-                rect['h'] = self._height_for_width(rect['w'])
+                rect = self._resize_corner(rect, dx, dy)
             self._rect = clamp_overlay_rect(rect, self._default_rect)
             self.update()
             event.accept()
@@ -363,6 +367,7 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
         self._camera_enabled = False
         self._keyboard_pixmap = QPixmap()
         self._keyboard_enabled = False
+        self._last_aspects = {'camera': 4 / 3}
         self._background_paths = []
         self._image_layers: list[dict] = []
         self._preview_resize_timer = QTimer(self)
@@ -518,13 +523,21 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
         self.update()
 
     def set_camera_pixmap(self, pixmap: QPixmap) -> None:
+        before = self._pixel_rect_for('camera')
         self._camera_pixmap = (
             QPixmap(pixmap) if pixmap and not pixmap.isNull() else QPixmap())
+        if not self._camera_pixmap.isNull():
+            self._last_aspects['camera'] = pixmap.width() / pixmap.height()
+        self.update(before.toAlignedRect().adjusted(-3, -3, 3, 3))
         self._update_live_region('camera')
 
     def set_keyboard_pixmap(self, pixmap: QPixmap) -> None:
+        if 'keyboard' in self._rects:
+            self._update_live_region('keyboard')
         self._keyboard_pixmap = (
             QPixmap(pixmap) if pixmap and not pixmap.isNull() else QPixmap())
+        if not self._keyboard_pixmap.isNull():
+            self._last_aspects['keyboard'] = pixmap.width() / pixmap.height()
         self._update_live_region('keyboard')
 
     def _update_live_region(self, kind):
@@ -536,13 +549,18 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
 
     def _pixel_rect_for(self, kind: str) -> QRectF:
         canvas = self._canvas_rect()
+        return self._to_pixels(self._placement(kind, canvas), canvas)
+
+    def _placement(self, kind, canvas):
         rect = self._rects[kind]
-        return QRectF(
-            canvas.left() + rect['x'] * canvas.width(),
-            canvas.top() + rect['y'] * canvas.height(),
-            rect['w'] * canvas.width(),
-            rect['h'] * canvas.height(),
-        )
+        aspect = self._last_aspects.get(kind)
+        if kind.startswith('image:'):
+            layer = self._image_layers[int(kind.split(':')[1])]
+            image = layer['pixmap']
+            # A fill layer deliberately crops its source to the saved viewport.
+            if layer.get('fit') != 'fill' and not image.isNull():
+                aspect = image.width() / image.height()
+        return fit_overlay_rect(rect, aspect, canvas.width() / canvas.height()) if aspect else dict(rect)
 
     def _hit_order(self) -> list[str]:
         images = [f'image:{index}' for index in range(len(self._image_layers))]
@@ -580,6 +598,8 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
                 self._selected_image = int(self._gesture_kind.split(':', 1)[1])
             self._gesture_start = point
             self._gesture_rects = self.rects_data()
+            self._gesture_rects[self._gesture_kind] = self._placement(
+                self._gesture_kind, self._canvas_rect())
             self._set_cursor_for(point)
             self.update()
             event.accept()
@@ -597,8 +617,7 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
                 rect['x'] += dx
                 rect['y'] += dy
             else:
-                rect['w'] += dx
-                rect['h'] += dy
+                rect = self._resize_corner(rect, dx, dy)
             default = (
                 DEFAULT_OVERLAY_RECT if self._gesture_kind == 'camera'
                 else (DEFAULT_KEYBOARD_OVERLAY_RECT
@@ -645,7 +664,7 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
                           layer: dict, box: QRectF) -> None:
         enabled = bool(layer.get('enabled', True))
         selected = index == self._selected_image
-        content = box.adjusted(2, 22, -2, -2)
+        content = box
         pixmap = layer.get('pixmap', QPixmap())
         if pixmap and not pixmap.isNull():
             painter.save()
@@ -664,7 +683,7 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
             painter, box, f'IMAGE {index + 1}', enabled, selected)
 
     def _draw_camera(self, painter: QPainter, box: QRectF) -> None:
-        content = box.adjusted(2, 22, -2, -2)
+        content = box
         if not self._camera_pixmap.isNull():
             self._draw_fit_pixmap(painter, content, self._camera_pixmap)
         else:
@@ -680,7 +699,7 @@ class UnifiedOverlayPreview(OverlayPlacementEditor):
             painter, box, 'CAMERA', self._camera_enabled)
 
     def _draw_keyboard(self, painter: QPainter, box: QRectF) -> None:
-        content = box.adjusted(2, 22, -2, -2)
+        content = box
         if not self._keyboard_pixmap.isNull():
             self._draw_fit_pixmap(painter, content, self._keyboard_pixmap)
         else:

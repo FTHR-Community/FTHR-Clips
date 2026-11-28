@@ -50,6 +50,7 @@ def test_failed_player_ignores_late_ready_and_playing_callbacks(qtbot):
     viewer._playback_stall_timer = QTimer()
     viewer._playback_stall_timer.setSingleShot(True)
     viewer._playback_status_lbl = SimpleNamespace(setText=lambda *_: None)
+    viewer._playback_error = SimpleNamespace(push=lambda *_args, **_kwargs: None)
     viewer.play_btn = SimpleNamespace(
         blockSignals=lambda *_: None, setChecked=lambda *_: None)
     viewer._set_playback_button_visual = lambda *_: None
@@ -76,6 +77,7 @@ def test_player_preparation_timeout_is_terminal(qtbot):
     )
     viewer._playback_stall_timer = QTimer()
     viewer._playback_status_lbl = SimpleNamespace(setText=lambda *_: None)
+    viewer._playback_error = SimpleNamespace(push=lambda *_args, **_kwargs: None)
     viewer.play_btn = SimpleNamespace(
         blockSignals=lambda *_: None, setChecked=lambda *_: None)
     viewer._set_playback_button_visual = lambda *_: None
@@ -91,6 +93,8 @@ def test_player_preparation_timeout_is_terminal(qtbot):
 
 
 def test_invalid_media_backend_result_is_terminal(qtbot):
+    from ui.error_bar import ErrorBar
+
     viewer = SimpleNamespace(
         _closing=False,
         clip_path="clip.mp4", _playback_path="clip.mp4",
@@ -102,6 +106,8 @@ def test_invalid_media_backend_result_is_terminal(qtbot):
     )
     viewer._playback_stall_timer = QTimer()
     viewer._playback_status_lbl = SimpleNamespace(setText=lambda *_: None)
+    viewer._playback_error = ErrorBar()
+    qtbot.addWidget(viewer._playback_error)
     viewer.play_btn = SimpleNamespace(
         blockSignals=lambda *_: None, setChecked=lambda *_: None)
     viewer._set_playback_button_visual = lambda *_: None
@@ -114,6 +120,10 @@ def test_invalid_media_backend_result_is_terminal(qtbot):
     assert viewer._player_lifecycle_state is PlayerLifecycleState.FAILED
     assert viewer._play_when_ready is False
     assert 'InvalidMedia' in viewer._player_failure_detail
+    assert viewer._playback_error.isVisible()
+    assert 'Reopen the clip' in viewer._playback_error._message.toPlainText()
+    assert viewer._playback_error._current['technical_detail'] == (
+        viewer._player_failure_detail)
 
 
 def test_loaded_media_without_video_is_terminal(qtbot):
@@ -128,6 +138,7 @@ def test_loaded_media_without_video_is_terminal(qtbot):
     )
     viewer._playback_stall_timer = QTimer()
     viewer._playback_status_lbl = SimpleNamespace(setText=lambda *_: None)
+    viewer._playback_error = SimpleNamespace(push=lambda *_args, **_kwargs: None)
     viewer.play_btn = SimpleNamespace(
         blockSignals=lambda *_: None, setChecked=lambda *_: None)
     viewer._set_playback_button_visual = lambda *_: None
@@ -191,6 +202,7 @@ def test_preparation_stall_uses_preparation_start_without_play_request(monkeypat
     )
     viewer._playback_stall_timer = QTimer()
     viewer._playback_status_lbl = SimpleNamespace(setText=lambda *_: None)
+    viewer._playback_error = SimpleNamespace(push=lambda *_args, **_kwargs: None)
     viewer.play_btn = SimpleNamespace(
         blockSignals=lambda *_: None, setChecked=lambda *_: None)
     viewer._set_playback_button_visual = lambda *_: None

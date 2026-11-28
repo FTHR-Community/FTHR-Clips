@@ -126,6 +126,127 @@ def failed_backend(scheduled, monkeypatch):
     return main, callbacks, window, state
 
 
+@pytest.fixture
+def game_backend(failed_backend, monkeypatch):
+    main, callbacks, window, status = failed_backend
+    from core.game_detector import GameWindow
+    from core.source_authority import window_identity
+    game = GameWindow(45, 101, 'Game', r'C:\Games\game.exe', 'game.exe', 'GameWindow')
+    identity = window_identity(game)
+    window.settings_manager = {'target_hwnd': game.hwnd, 'target_window_identity': identity,
+                               'capture_mode': 'window', 'capture_source_authority': 'automatic'}
+    request = SimpleNamespace(
+        source=SimpleNamespace(source_mode='window', live_identity=identity,
+                               authority='automatic', is_game_window=True),
+        capture_config=SimpleNamespace(fullscreen_game_capture='auto', capture_backend='auto',
+                                       capture_cursor=True, monitor='DISPLAY2'),
+        source_intent_revision=0)
+    window._accepted_capture_session = SimpleNamespace(request=request)
+    monkeypatch.setattr(main, 'get_window_info', lambda *args, **kwargs: game)
+    return main, callbacks, window, status, request
+
+
+def test_obs_helper_failure_schedules_one_windows_restart_for_same_target(game_backend):
+    main, callbacks, window, status, request = game_backend
+    request.capture_config.obs_game_capture = True
+    request.capture_config.fullscreen_game_capture = 'off'
+    request.source.is_game_window = False
+    status['capture_health_flags'] = int(main.CaptureHealthFlag.BACKEND_FAILED
+                                         | main.CaptureHealthFlag.TRY_WINDOWS_AFTER_OBS)
+    launches = []
+    window._restart_capture_engine = lambda: launches.append(window._fullscreen_game_recovery.attempts)
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    callbacks.pop()[1]()
+    assert launches == [('windows_after_obs',)]
+    window._engine_gen += 1
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    assert callbacks == []
+    assert request.capture_config.obs_game_capture is True
+
+
+def test_game_retry_uses_current_source_without_changing_persisted_backend(game_backend):
+    main, callbacks, window, status, request = game_backend
+    status['capture_health_flags'] = int(main.CaptureHealthFlag.TRY_GAME_DXGI)
+    launches = []
+    window._restart_capture_engine = lambda: launches.append(
+        main.fullscreen_game_launch_mode(request, window._fullscreen_game_recovery))
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    callbacks.pop()[1]()
+    assert launches == ['prefer-dxgi']
+    assert request.capture_config.fullscreen_game_capture == 'auto'
+    assert window.settings_manager.get('prefer_dxgi_for_fullscreen_games') is None
+
+
+def test_failed_game_dxgi_falls_back_once_then_allows_one_wgc_refresh(game_backend):
+    main, callbacks, window, status, request = game_backend
+    flags = main.CaptureHealthFlag
+    # An unrelated display recovery budget cannot block this game's fallback.
+    window._display_mode_restart_times = [1.0, 2.0, 3.0]
+    launches = []
+    window._restart_capture_engine = lambda: launches.append(
+        main.fullscreen_game_launch_mode(request, window._fullscreen_game_recovery))
+    for signal in (
+            flags.TRY_GAME_DXGI,
+            flags.GAME_DXGI | flags.BACKEND_FAILED | flags.TRY_GAME_WGC,
+            flags.BACKEND_FAILED | flags.WGC_SOURCE_STALLED | flags.TRY_GAME_DXGI):
+        status['capture_health_flags'] = int(signal)
+        main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+        callbacks.pop()[1]()
+        window._engine_gen += 1
+    assert launches == ['prefer-dxgi', 'wgc-recovery', 'wgc-recovery']
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    assert callbacks == []
+    assert window._display_mode_restart_times == [1.0, 2.0, 3.0]
+    assert request.capture_config.fullscreen_game_capture == 'auto'
+
+
+@pytest.mark.parametrize('capture_cursor', [True, False])
+def test_stalled_game_wgc_uses_terminal_wgc_route_without_dxgi(game_backend, capture_cursor):
+    main, callbacks, window, status, request = game_backend
+    flags = main.CaptureHealthFlag
+    request.capture_config.fullscreen_game_capture = 'prefer-dxgi'
+    request.capture_config.capture_cursor = capture_cursor
+    status['capture_health_flags'] = int(flags.BACKEND_FAILED | flags.WGC_SOURCE_STALLED)
+    launches = []
+    window._restart_capture_engine = lambda: launches.append(
+        main.fullscreen_game_launch_mode(request, window._fullscreen_game_recovery))
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    callbacks.pop()[1]()
+    assert launches == ['wgc-recovery']
+
+    window._engine_gen += 1
+    status['capture_health_flags'] |= int(flags.TRY_GAME_DXGI)
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    assert not callbacks
+
+
+@pytest.mark.parametrize('selection', ['ordinary_window', 'desktop', 'different_window'])
+def test_fullscreen_recovery_hint_cannot_replace_unrelated_source(game_backend, selection):
+    main, callbacks, window, status, request = game_backend
+    flags = main.CaptureHealthFlag
+    status['capture_health_flags'] = int(flags.GAME_DXGI | flags.BACKEND_FAILED | flags.TRY_GAME_WGC)
+    if selection == 'ordinary_window':
+        request.source.is_game_window = False
+    elif selection == 'desktop':
+        request.source.source_mode = 'desktop'
+        window.settings_manager['capture_mode'] = 'desktop'
+    else:
+        window.settings_manager['target_hwnd'] += 1
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    assert not callbacks
+
+
+def test_delayed_dxgi_fallback_yields_to_new_source_intent(game_backend):
+    main, callbacks, window, status, _ = game_backend
+    flags = main.CaptureHealthFlag
+    status['capture_health_flags'] = int(flags.GAME_DXGI | flags.BACKEND_FAILED | flags.TRY_GAME_WGC)
+    window._restart_capture_engine = lambda: pytest.fail('Stale recovery restarted capture')
+    main.MainWindow._maybe_restart_for_display_mode_change(window, status)
+    window._source_intent_revision = 1
+    callbacks.pop()[1]()
+    assert getattr(window, '_fullscreen_game_recovery', None) is None
+
+
 def test_backend_retries_back_off_across_engine_generations(failed_backend):
     main, callbacks, window, status = failed_backend
     restarted = []

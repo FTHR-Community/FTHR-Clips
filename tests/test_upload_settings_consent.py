@@ -160,15 +160,29 @@ def test_upload_toggle_is_saved_without_pressing_save_button(qapp):
     assert widget._body.isHidden()
 
 
-def test_failed_connection_test_emits_reason_for_bottom_error_bar(qapp):
+def test_failed_connection_shows_technical_details_and_emits_reason(qapp, monkeypatch):
     manager = _Manager()
     widget = upload_ui.UploadSettingsWidget(manager)
     failures = []
     widget.connection_failed.connect(failures.append)
 
-    widget._on_test_done(False, 'Provider timed out')
+    detail = 'Provider timed out: ' + '<raw>' * 120
+    warnings = []
+    monkeypatch.setattr(upload_ui.FthrMessageDialog, 'warning',
+                        lambda _parent, _title, message, **kwargs: warnings.append(
+                            (message, kwargs['plain_text'])))
+    widget._on_test_done(False, detail)
 
-    assert failures == ['Provider timed out']
+    assert failures == [detail]
+    assert 'Check the provider settings' in widget._test_status.text()
+    assert detail not in widget._test_status.text()
+    assert not widget._connection_details.isHidden()
+    widget._connection_details.click()
+    assert warnings == [(detail, True)]
+
+    widget._on_test_done(True, 'Connected')
+    assert widget._connection_details.isHidden()
+    assert widget._test_status.text() == 'Connected'
 
 
 def test_auto_compress_setting_is_saved_automatically(qtbot):

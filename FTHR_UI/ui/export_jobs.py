@@ -60,7 +60,8 @@ class _ExportJobRow(QWidget):
             self.status.setText(f'Couldn’t finish saving {Path(task.output).name}')
             self.status.setToolTip(task.result.failure_message())
         else:
-            self.status.setText(f'{label} · {task.status}')
+            status = 'Cancelling' if task.cancel.is_set() and not task.done else task.status
+            self.status.setText(f'{label} · {status}')
             self.status.setToolTip(task.detail or task.output)
         percent = max(0, min(100, round(task.progress)))
         self.percent.setText(f'{percent}%')
@@ -148,7 +149,7 @@ class ExportJobsDialog(FthrDialog):
 
     def update_actions(self, *_):
         task = self.selected()
-        self.cancel_button.setEnabled(task is not None and not task.done)
+        self.cancel_button.setEnabled(task is not None and not task.done and not task.cancel.is_set())
         self.open_button.setEnabled(task is not None)
         self.details_button.setEnabled(task is not None and bool(task.detail))
 
@@ -156,7 +157,6 @@ class ExportJobsDialog(FthrDialog):
         task = self.selected()
         if task and not task.done:
             task.cancel.set()
-            task.status = 'Cancelling'
         self.refresh()
 
     def show_details(self):

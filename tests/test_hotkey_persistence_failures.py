@@ -248,7 +248,8 @@ def test_windows_hotkey_persistence_warnings_reach_error_bar(
     assert error_bar._current['title'] == title
     assert error_bar._current['level'] == 'warning'
     assert error_bar._current['actions'][0][0] == 'OPEN HOTKEYS'
-    assert len(error_bar._detail.text()) == 240
+    assert 'Open Hotkeys' in error_bar._message.toPlainText()
+    assert error_bar._current['technical_detail'] == 'persistence failure detail ' * 20
 
 
 def test_hotkey_warning_route_honors_muting_and_preserves_coded_errors(
@@ -270,7 +271,8 @@ def test_hotkey_warning_route_honors_muting_and_preserves_coded_errors(
         'CLIP SAVE FAILED', 'disk is full', 'error')
     assert error_bar.isVisible()
     assert error_bar._current['title'] == '[Error 014] CLIP SAVE FAILED'
-    assert error_bar._current['detail'] == 'disk is full'
+    assert 'Free space' in error_bar._current['detail']
+    assert error_bar._current['technical_detail'] == 'disk is full'
     assert error_bar._current['actions'][0][0] == 'OPEN HOTKEYS'
 
 

@@ -26,7 +26,7 @@
   "required_ui_resources": [
     {
       "source": "FTHR_UI/ui/qml/VideoPreview.qml",
-      "sha256": "0e6e6c14dbb3ba95556715e9220f1ed1e0c05b07ed1f784ab91df60ac1810153",
+      "sha256": "f57f425aa316c15a2978aaa99180efdc31865655322264da26bf38108de2d6b2",
       "artifact_paths": {
         "windows": "_internal/ui/qml/VideoPreview.qml",
         "linux": "usr/share/fthrclips/ui/qml/VideoPreview.qml"

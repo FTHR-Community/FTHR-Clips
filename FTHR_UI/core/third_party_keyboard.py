@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 from ipaddress import ip_address
+import math
 from queue import Empty, Full, Queue
 import re
 import sys
@@ -596,6 +597,14 @@ class ThirdPartyKeyboardCapture:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
 
+    @property
+    def source_aspect(self):
+        with self._lock:
+            if self._latest_frame is not None:
+                height, width = self._latest_frame.shape[:2]
+                return width / height
+        return None
+
     def latest_frame(self):
         """Return a BGR or BGRA frame and a monotonic timestamp for preview."""
         with self._lock:
@@ -687,7 +696,7 @@ class ThirdPartyKeyboardCapture:
             return False
 
     def iter_segment_frames(self, end_time: float,
-                            duration_seconds: int,
+                            duration_seconds: float,
                             output_fps: int = 30, *,
                             require_coverage: bool = False):
         """Yield timestamp-matched BGR or BGRA frames with one decoded hold-last frame.
@@ -702,7 +711,7 @@ class ThirdPartyKeyboardCapture:
 
             output_fps = max(1, int(output_fps))
             end_time = float(end_time)
-            duration = max(1, int(duration_seconds))
+            duration = max(1.0 / output_fps, float(duration_seconds))
             start_time = end_time - duration
             with self._lock:
                 stored = tuple(self._frames)
@@ -730,7 +739,7 @@ class ThirdPartyKeyboardCapture:
                     np.frombuffer(encoded, dtype=np.uint8),
                     cv2.IMREAD_UNCHANGED)
 
-            frame_count = max(1, duration * output_fps)
+            frame_count = max(1, math.ceil(duration * output_fps))
             cursor = 0
             current = None
             for index in range(frame_count):
@@ -754,7 +763,7 @@ class ThirdPartyKeyboardCapture:
             with self._lock:
                 self._last_error = f'Keyboard overlay frame streaming failed: {error}'
 
-    def iter_segment_rgba(self, end_time: float, duration_seconds: int,
+    def iter_segment_rgba(self, end_time: float, duration_seconds: float,
                           target_size: tuple[int, int], color=DEFAULT_KEYBOARD_COLOR,
                           intensity=DEFAULT_KEYBOARD_INTENSITY,
                           output_fps: int = 30, *,

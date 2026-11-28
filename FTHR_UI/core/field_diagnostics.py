@@ -300,6 +300,16 @@ def _memory_snapshot() -> dict[str, int | str]:
             # Older/non-Windows runtimes may not expose this ctypes API; the
             # portable sysconf probe below remains available.
             pass
+    if sys.platform.startswith('linux'):
+        try:
+            meminfo = Path('/proc/meminfo').read_text(encoding='ascii')
+            values = dict(re.findall(r'^(MemTotal|MemAvailable):\s+([0-9]+) kB$', meminfo, re.M))
+            if 'MemTotal' in values and 'MemAvailable' in values:
+                return {'total_physical_bytes': int(values['MemTotal']) * 1024,
+                        'available_physical_bytes': int(values['MemAvailable']) * 1024}
+        except OSError:
+            # Restricted containers can hide procfs. Use sysconf below.
+            pass
     try:
         page_size = os.sysconf('SC_PAGE_SIZE')
         return {

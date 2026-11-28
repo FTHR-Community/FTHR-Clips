@@ -87,6 +87,101 @@ def _request_and_wait(ui, qtbot, *, automatic=False):
     return completed[0]
 
 
+@pytest.mark.parametrize('mode', ['plain', 'trimmed', 'editable', 'snapshot', 'failed-verification'])
+def test_editor_export_moves_and_restores_only_verified_source_bundles(
+        trash_ui, qtbot, tmp_path, monkeypatch, mode):
+    from core import export_queue
+    from core.editable_overlays import EditableOverlayCapture, load_editable_layout
+    from core.editor_overlay_export import capture_editor_overlay_export
+    from core.ffmpeg_tools import get_ffmpeg_exe, software_video_args
+    from core.overlay_members import source_bundle_revision
+    from core.settings_manager import TRASH_SOURCE_AFTER_EDITOR_EXPORT
+    from ui import clip_viewer
+
+    ui = trash_ui
+    source = ui.source.with_name('replay.mp4')
+    ffmpeg = get_ffmpeg_exe()
+    encoding = software_video_args(ffmpeg=ffmpeg)
+    subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=96x64:r=10:d=1',
+                    *encoding, str(source)], check=True, capture_output=True, timeout=20)
+    if mode in {'editable', 'snapshot'}:
+        folder = tmp_path / 'capture'
+        folder.mkdir()
+        capture = EditableOverlayCapture(source, folder)
+        capture.add_image(ui.source, '.overlay-image-1.png', dict(x=.1, y=.1, w=.3, h=.3),
+                          fit='stretch', opacity=100, ffmpeg=ffmpeg)
+        assert capture.publish(ffmpeg, save_preview=(mode == 'snapshot')) is None
+        ui.manager.register_media(ui.manager.inspect_media(source))
+    files = source_bundle_revision(source)
+    statuses = []
+    ui.controller.statusBar = lambda: SimpleNamespace(showMessage=lambda *args: statuses.append(args))
+    overlay = capture_editor_overlay_export(source)
+    validated = []
+    validate_output = clip_viewer._validate_export_output
+
+    def validate(path, binary, cancel, **options):
+        assert all(Path(p).is_file() for p in files)
+        assert ui.controller._file_operations.list_trash() == ()
+        validated.append(path)
+        if mode == 'failed-verification' and options.get('expected_duration') is not None:
+            raise RuntimeError('injected published-output validation failure')
+        validate_output(path, binary, cancel, **options)
+
+    monkeypatch.setattr(clip_viewer, '_validate_export_output', validate)
+    monkeypatch.setattr(export_queue, 'choose_video_args', lambda *_args, **_kwargs: encoding)
+    tasks = []
+    submit = export_queue.submit
+    monkeypatch.setattr(export_queue, 'submit', lambda *args, **kwargs: tasks.append(submit(*args, **kwargs)))
+    viewer = SimpleNamespace(
+        clip_path=str(source), sm={TRASH_SOURCE_AFTER_EDITOR_EXPORT: True,
+                                   'clips_directory': str(source.parent)},
+        _export_trash_prepare=MethodType(MainWindow._prepare_export_trash, ui.controller),
+        export_quality_combo=SimpleNamespace(currentData=lambda: 'quality'),
+        duration_ms=1000, _kept_segments_seconds=lambda: [(.2, .8) if mode == 'trimmed' else (0., 1.)],
+        _speed_rate=1., _fps=10.,
+        _crop_rect=None, _effects={}, _stretch_ratio=1., _stretch_size=None,
+        export_error=SimpleNamespace(emit=ui.controller.push_error),
+        _update_export_jobs_status=lambda: None, export_btn=SimpleNamespace(setText=lambda _label: None),
+    )
+    viewer._build_export_cmd = MethodType(clip_viewer.ClipViewer._build_export_cmd, viewer)
+    clip_viewer.ClipViewer._export_clip(viewer)
+    assert not ui.controller.errors, ui.controller.errors
+    task, = tasks
+    qtbot.waitUntil(lambda: bool(statuses or ui.controller.errors or
+                                 (task.done and not task.result.succeeded)), timeout=30000)
+    assert len(validated) == 2 and validated[-1] == Path(task.output)
+    if mode == 'failed-verification':
+        assert task.done and not task.result.succeeded
+        assert 'injected published-output validation failure' in task.detail
+        assert not statuses and not ui.controller.errors
+        assert not Path(task.output).exists()
+        assert source_bundle_revision(source) == files
+        assert ui.controller._file_operations.list_trash() == ()
+        return
+    assert statuses and not ui.controller.errors, (ui.controller.errors, task.detail)
+    assert task.done and task.result.succeeded
+    assert all(not Path(p).exists() for p in files)
+    item, = ui.controller._file_operations.list_trash()
+    assert len(list(Path(item.stored_path).parent.iterdir())) == len(files)
+    restored = []
+    ui.controller._request_trash_restore(item.trash_id, lambda result, *_: restored.append(result))
+    qtbot.waitUntil(lambda: bool(restored), timeout=10000)
+    assert restored[0].succeeded
+    assert source_bundle_revision(source) == files
+    validate_output(Path(task.output), ffmpeg)
+    if mode == 'trimmed':
+        validate_output(Path(task.output), ffmpeg, expected_duration=.6, source_fps=10)
+    elif overlay is None:
+        def video_hash(path):
+            return subprocess.check_output([ffmpeg, '-v', 'error', '-i', str(path), '-map',
+                                            '0:v:0', '-c:v', 'copy', '-f', 'hash', '-'])
+        assert video_hash(task.output) == video_hash(source)
+        assert capture_editor_overlay_export(source) is None
+    else:
+        assert load_editable_layout(source)['save_preview'] is (mode == 'snapshot')
+        assert capture_editor_overlay_export(source).layout == overlay.layout
+
+
 def _session_page(ui, qtbot, monkeypatch, *, teardown_failure=False):
     """Real QWidget and actual delete callback; decoder boundaries stay synthetic."""
     from PySide6.QtCore import QTimer

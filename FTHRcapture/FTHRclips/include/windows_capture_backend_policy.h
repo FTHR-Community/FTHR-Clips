@@ -35,7 +35,82 @@ enum class WindowsCaptureBackend : uint32_t {
     DxgiDesktop,
     WgcMonitor,
     WgcWindow,
-    MinecraftJavaGame,
+    ObsGameCapture,
+    DxgiGameMonitor,
+};
+
+enum class FullscreenGameCapture { Off, Auto, PreferDxgi, WgcRecovery };
+enum class ObsGameCaptureMode { LegacyMinecraft, On, Off };
+
+inline bool ParseObsGameCaptureMode(const char* value, ObsGameCaptureMode& mode) {
+    if (!value) return false;
+    if (std::strcmp(value, "on") == 0) mode = ObsGameCaptureMode::On;
+    else if (std::strcmp(value, "off") == 0) mode = ObsGameCaptureMode::Off;
+    else return false;
+    return true;
+}
+
+constexpr bool ShouldTryObsGameCapture(
+    ObsGameCaptureMode mode, bool has_window, bool executable_eligible,
+    WindowsCaptureBackendPreference preference, FullscreenGameCapture game_mode) noexcept {
+    return mode == ObsGameCaptureMode::On && has_window && executable_eligible
+        && preference == WindowsCaptureBackendPreference::Auto
+        && game_mode != FullscreenGameCapture::WgcRecovery;
+}
+
+inline bool ParseFullscreenGameCapture(const char* value, FullscreenGameCapture& mode) {
+    if (!value) return false;
+    if (std::strcmp(value, "auto") == 0) mode = FullscreenGameCapture::Auto;
+    else if (std::strcmp(value, "prefer-dxgi") == 0) mode = FullscreenGameCapture::PreferDxgi;
+    else if (std::strcmp(value, "wgc-recovery") == 0) mode = FullscreenGameCapture::WgcRecovery;
+    else if (std::strcmp(value, "off") == 0) mode = FullscreenGameCapture::Off;
+    else return false;
+    return true;
+}
+
+// An encoder can keep publishing an old WGC texture indefinitely. After
+// seeing a fresh image, require sustained foreground input during a source
+// gap before asking for recovery. A quiet still image remains a valid source.
+class FullscreenGameImageProbe {
+public:
+    using Clock = std::chrono::steady_clock;
+    bool Missing(bool focused_fullscreen, int64_t source_qpc,
+                 Clock::time_point now, uint32_t input_tick = 0) {
+        if (!focused_fullscreen) {
+            last_source_ = source_qpc;
+            last_input_tick_ = input_tick;
+            focused_ = false;
+            fresh_ = false;
+            input_observations_ = 0;
+            return false;
+        }
+        if (!focused_ || source_qpc != last_source_) {
+            focused_ = true;
+            if (source_qpc != last_source_) fresh_ = source_qpc > 0;
+            last_source_ = source_qpc;
+            last_input_tick_ = input_tick;
+            since_ = now;
+            input_observations_ = 0;
+        } else if (input_tick && input_tick != last_input_tick_) {
+            last_input_tick_ = input_tick;
+            if (!input_observations_) first_input_ = now;
+            if (input_observations_ < 4) ++input_observations_;
+            last_input_ = now;
+        }
+        return now - since_ >= std::chrono::seconds(8)
+            && (!fresh_ || (input_observations_ >= 4
+                && last_input_ - first_input_ >= std::chrono::seconds(2)
+                && now - last_input_ < std::chrono::seconds(2)));
+    }
+private:
+    int64_t last_source_ = 0;
+    uint32_t last_input_tick_ = 0;
+    uint32_t input_observations_ = 0;
+    bool focused_ = false;
+    bool fresh_ = false;
+    Clock::time_point since_{};
+    Clock::time_point first_input_{};
+    Clock::time_point last_input_{};
 };
 
 enum class WindowsCapturePolicyFailure : uint32_t {
@@ -285,16 +360,18 @@ private:
     Clock::time_point unsupported_since_{};
 };
 
-// Select only startup paths that preserve the user's selected source. The
-// The only automatic fallback is desktop DXGI to WGC on the same resolved
-// monitor.
+// A game-monitor route requires both a game selection and native verification
+// of fullscreen coverage and the display's DXGI capabilities.
 constexpr WindowsCaptureStartupPlan PlanWindowsCaptureStartup(
     bool window_mode,
     bool window_target_available,
     bool protected_window,
     WindowsCaptureBackendPreference preference,
     bool capture_cursor = true,
-    bool minecraft_java_window = false) noexcept {
+    bool minecraft_java_window = false,
+    FullscreenGameCapture game_mode = FullscreenGameCapture::Off,
+    bool fullscreen_dxgi_eligible = false,
+    bool verified_fullscreen = false) noexcept {
     if (preference != WindowsCaptureBackendPreference::Auto
         && preference != WindowsCaptureBackendPreference::Dxgi
         && preference != WindowsCaptureBackendPreference::Wgc) {
@@ -303,15 +380,39 @@ constexpr WindowsCaptureStartupPlan PlanWindowsCaptureStartup(
                 WindowsCapturePolicyFailure::UnknownPreference};
     }
 
-    if (window_mode && !window_target_available) {
+    if ((window_mode && !window_target_available)
+        || (game_mode == FullscreenGameCapture::WgcRecovery && !window_mode)) {
         return {false, WindowsCaptureBackend::None,
                 WindowsCaptureBackend::None, false,
                 WindowsCapturePolicyFailure::MissingWindowTarget};
     }
 
+    if (game_mode == FullscreenGameCapture::WgcRecovery
+        && preference != WindowsCaptureBackendPreference::Dxgi) {
+        // A match can continue presenting to the display after the menu HWND
+        // stops receiving frames. Keep monitor recovery tied to full coverage.
+        return {true, verified_fullscreen ? WindowsCaptureBackend::WgcMonitor
+                                          : WindowsCaptureBackend::WgcWindow,
+                WindowsCaptureBackend::None, verified_fullscreen || protected_window};
+    }
+
+    if (window_mode && fullscreen_dxgi_eligible && capture_cursor
+        && preference == WindowsCaptureBackendPreference::Auto
+        && game_mode != FullscreenGameCapture::Off) {
+        const auto usual = protected_window ? WindowsCaptureBackend::WgcMonitor
+            : minecraft_java_window ? WindowsCaptureBackend::ObsGameCapture
+                                    : WindowsCaptureBackend::WgcWindow;
+        if (game_mode == FullscreenGameCapture::PreferDxgi) {
+            const auto fallback = usual == WindowsCaptureBackend::WgcWindow
+                ? WindowsCaptureBackend::WgcMonitor : usual;
+            return {true, WindowsCaptureBackend::DxgiGameMonitor, fallback, true};
+        }
+        return {true, usual, WindowsCaptureBackend::DxgiGameMonitor, protected_window};
+    }
+
     if (window_mode && minecraft_java_window && !protected_window
         && preference == WindowsCaptureBackendPreference::Auto) {
-        return {true, WindowsCaptureBackend::MinecraftJavaGame,
+        return {true, WindowsCaptureBackend::ObsGameCapture,
                 WindowsCaptureBackend::None, false,
                 WindowsCapturePolicyFailure::None};
     }
@@ -359,12 +460,13 @@ constexpr const char* WindowsCaptureBackendName(
     WindowsCaptureBackend backend) noexcept {
     switch (backend) {
     case WindowsCaptureBackend::DxgiDesktop:
+    case WindowsCaptureBackend::DxgiGameMonitor:
         return "DXGI_OUTPUT_DUPLICATION";
     case WindowsCaptureBackend::WgcMonitor:
         return "WGC_MONITOR";
     case WindowsCaptureBackend::WgcWindow:
         return "WGC_WINDOW";
-    case WindowsCaptureBackend::MinecraftJavaGame:
+    case WindowsCaptureBackend::ObsGameCapture:
         return "OBS_GAME_CAPTURE";
     case WindowsCaptureBackend::None:
         return "unavailable:not_reached";

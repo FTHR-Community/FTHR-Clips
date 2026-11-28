@@ -22,6 +22,7 @@ from core.ffmpeg_tools import (
     get_ffprobe_exe,
     size_constrained_video_args,
 )
+from core.media_process import run_media_process
 from core.transactional_output import (
     commit_staged_output,
     create_staged_output_path,
@@ -223,25 +224,34 @@ class ExportPresetManager:
                 pass
 
 
-def probe_media(path: str | Path, ffprobe: str | None = None) -> MediaInfo:
+def probe_media(path: str | Path, ffprobe: str | None = None, *,
+                cancel_event: threading.Event | None = None) -> MediaInfo:
     """Read stream metadata with the bundled FFprobe."""
 
     media_path = Path(path)
     if not media_path.is_file():
         raise FileNotFoundError(str(media_path))
     probe = ffprobe or get_ffprobe_exe()
-    completed = subprocess.run(
-        [probe, '-v', 'error', '-show_streams', '-show_format',
-         '-of', 'json', str(media_path)],
-        capture_output=True, text=True, timeout=45,
-        **_no_window(),
-    )
-    if completed.returncode != 0:
-        detail = (completed.stderr or '').strip() or 'FFprobe could not read the file'
+    command = [probe, '-v', 'error', '-show_streams', '-show_format',
+               '-of', 'json', str(media_path)]
+    if cancel_event is None:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=45, **_no_window())
+        returncode, stdout, stderr = completed.returncode, completed.stdout, completed.stderr
+    else:
+        result = run_media_process(command, cancel_event, timeout_seconds=45)
+        if result is None:
+            if cancel_event.is_set():
+                raise RuntimeError('Media inspection cancelled')
+            raise RuntimeError('FFprobe could not finish reading the file')
+        returncode, stdout, stderr_bytes = result
+        stderr = stderr_bytes.decode('utf-8', errors='replace')
+    if returncode != 0:
+        detail = stderr.strip() or 'FFprobe could not read the file'
         raise RuntimeError(detail)
     try:
-        payload = json.loads(completed.stdout)
-    except json.JSONDecodeError as exc:
+        payload = json.loads(stdout)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise RuntimeError('FFprobe returned invalid metadata') from exc
     streams = payload.get('streams') if isinstance(payload, dict) else None
     if not isinstance(streams, list):

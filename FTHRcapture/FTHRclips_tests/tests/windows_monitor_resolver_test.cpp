@@ -679,6 +679,46 @@ void DxgiRecoveryRunnerIsBoundedAndInterruptible() {
     Check(stopped.outcome == fthr::dxgi::RecoveryOutcome::StopRequested
               && stopped.attempts == 1,
           "shutdown interrupts recovery before another duplication attempt");
+
+    fthr::dxgi::RecoveryEpisode episode;
+    using namespace std::chrono_literals;
+    const auto start = fthr::dxgi::RecoveryEpisode::Clock::now();
+    std::vector<uint32_t> episode_delays;
+    const auto recreate = [&] {
+        const auto result = fthr::dxgi::RunBoundedRecovery(
+            [] { return true; },
+            [&](uint32_t delay) {
+                episode_delays.push_back(delay);
+                return true;
+            },
+            [](uint32_t) { return fthr::dxgi::RecoveryAttemptResult::Recovered; },
+            episode.BeginRecovery());
+        episode.RecordAttempts(result.attempts);
+        return result;
+    };
+    for (uint32_t index = 0; index < fthr::dxgi::kMaxRecoveryAttempts; ++index) {
+        Check(recreate().outcome == fthr::dxgi::RecoveryOutcome::Recovered,
+              "an unstable duplication can reopen within the episode budget");
+        const auto opened = start + std::chrono::seconds(index);
+        Check(!episode.ObserveSuccessfulPoll(opened)
+                && !episode.ObserveSuccessfulPoll(opened + 10ms),
+              "a brief burst of calls does not establish a stable duplication");
+    }
+    const auto storm = recreate();
+    Check(storm.outcome == fthr::dxgi::RecoveryOutcome::AttemptsExhausted
+              && storm.attempts == 0
+              && episode_delays == std::vector<uint32_t>(
+                  fthr::dxgi::kRecoveryBackoffMs.begin(), fthr::dxgi::kRecoveryBackoffMs.end()),
+          "successfully reopened short-lived duplications share one bounded episode");
+
+    fthr::dxgi::RecoveryEpisode stable;
+    stable.RecordAttempts(1);
+    Check(!stable.ObserveSuccessfulPoll(start)
+              && !stable.ObserveSuccessfulPoll(start + 2s)
+              && !stable.ObserveSuccessfulPoll(start + 2500ms)
+              && stable.ObserveSuccessfulPoll(start + 3s)
+              && stable.BeginRecovery() == 0,
+          "sustained successful polling replenishes the retry budget");
 }
 
 void PendingEncoderWorkWinsStallClassification() {

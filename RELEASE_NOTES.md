@@ -1,4 +1,18 @@
-# FTHR Clips 2.1.4
+# FTHR Clips 2.1.5
+
+## Update 2.1.5 Windows
+
+New:
+
+- Experimental implementation of OBS Game Capture
+- Resize, move and delete overlays in the clip editor after clip has been captured
+- Error messages now give more context as to what happened and what you can do to prevent it
+
+Fixed:
+
+- Fixed an issue where NVENC exporting wasn't available
+- Fixed an issue when trying to start fullscreen capture on multi monitor setups
+- Fixed an issue where the capture notification didn't display correctly
 
 ## 23 November 2026 — Windows update
 

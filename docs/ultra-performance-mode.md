@@ -14,7 +14,7 @@ New replay saves skip image, camera, and keyboard overlays and other cosmetic ef
 
 - Routine library scans, file watchers, thumbnail decoding, window previews, settings previews, and optional feature plugins pause. The library rescans after the full app returns. An explicit save may still request the accounting scan needed to enforce a configured storage quota.
 - Pending uploads wait and active transfers finish. Clips saved in the mode are not added to the immediate upload queue. They remain available for manual upload or a later scheduled scan according to the normal upload preferences.
-- Ordinary capture cards and their sounds pause. Errors and prompts that require a decision remain available.
+- Clip, screenshot, and recording confirmations follow your notification settings. The notification helper starts on demand. Background capture and startup notifications stay quiet.
 - An active export, backup, or other blocking library operation must finish before the app can enter the mode. Parked editor sessions retain their edits and release playback resources.
 
 The mode stores its own preference. Leaving it restores the applicable runtime behavior from the existing upload, overlay, notification, and presentation preferences.

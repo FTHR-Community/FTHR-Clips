@@ -22,8 +22,8 @@ const char* VideoCodecName(VideoCodec codec) noexcept {
 bool IsMp4PacketFormatCompatible(const EncodedVideoConfig& config) noexcept {
     switch (config.codec) {
     case VideoCodec::H264:
-        return config.packet_format
-            == EncodedPacketFormat::LengthPrefixedNalUnits;
+        return config.packet_format == EncodedPacketFormat::LengthPrefixedNalUnits
+            || config.packet_format == EncodedPacketFormat::AnnexBNalUnits;
     case VideoCodec::HEVC:
         return config.packet_format == EncodedPacketFormat::AnnexBNalUnits;
     case VideoCodec::AV1:

@@ -48,6 +48,8 @@ def renamed_clip_path(path: str, name: str) -> str:
 
 def rename_clip(source_path: str, destination_path: str) -> None:
     source, destination = Path(source_path), Path(destination_path)
+    if any(os.path.lexists(str(path) + '.overlay-layout.json') for path in (source, destination)):
+        raise OSError('Use the library rename operation to move an editable clip and its overlays together.')
     # Windows rename refuses to replace another existing file. Also check on
     # other platforms, preserving same-file/case-only renames.
     if destination.exists() and not os.path.samefile(source, destination):

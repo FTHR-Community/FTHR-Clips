@@ -618,6 +618,12 @@ def checkbox_qss() -> str:
         background-color: {Colors.ACCENT};
         border-color: {Colors.ACCENT};
     }}
+    QCheckBox:disabled {{ color: {Colors.TEXT_MUTED}; }}
+    QCheckBox::indicator:disabled {{
+        border-color: {Colors.BORDER};
+        background-color: {Colors.SURFACE_1};
+    }}
+    QCheckBox::indicator:disabled:checked {{ background-color: {Colors.TEXT_MUTED}; }}
 '''
 
 

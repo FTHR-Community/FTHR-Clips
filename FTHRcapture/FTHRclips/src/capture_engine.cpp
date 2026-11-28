@@ -45,6 +45,7 @@
 #include "windows_capture_border_policy.h"
 #include "windows_dxgi_recovery.h"
 #include "windows_native_error.h"
+#include "windows_protected_capture_processes.h"
 #include "replay_interval.h"
 #include "replay_health.h"
 #include "encoded_replay_health.h"
@@ -237,7 +238,7 @@ namespace fthr {
         }
     };
 
-    struct CaptureEngine::MinecraftJavaState {
+    struct CaptureEngine::ObsGameState {
         // Shared with FTHRGameSource. The producer publishes only complete
         // frames, and either process may drop a frame while the slot is busy.
         struct Header {
@@ -257,9 +258,9 @@ namespace fthr {
         Header* header = nullptr;
         winrt::com_ptr<ID3D11Texture2D> upload;
 
-        ~MinecraftJavaState() {
+        ~ObsGameState() {
             if (process && WaitForSingleObject(process.get(), 0) == WAIT_TIMEOUT) {
-                InterlockedExchange(&header->stop, 1);
+                Stop();
                 if (WaitForSingleObject(process.get(), 750) == WAIT_TIMEOUT) {
                     TerminateProcess(process.get(), ERROR_CANCELLED);
                     WaitForSingleObject(process.get(), 250);
@@ -268,8 +269,10 @@ namespace fthr {
             if (header) UnmapViewOfFile(header);
         }
 
-        bool Start(HWND hwnd, uint32_t width, uint32_t height, uint32_t fps,
-                   bool cursor, std::string& error) {
+        void Stop() const { InterlockedExchange(&header->stop, 1); }
+
+        bool Start(HWND hwnd, const WindowCaptureIdentity& identity, uint32_t width,
+                   uint32_t height, uint32_t fps, bool cursor, std::string& error) {
             const auto fail = [&error](const char* operation) {
                 error = std::string(operation) + " failed (Windows error "
                     + std::to_string(GetLastError()) + ").";
@@ -283,8 +286,8 @@ namespace fthr {
             const auto helper_path = std::filesystem::path(exe_path).parent_path()
                 / L"game-source" / L"FTHRGameSource.exe";
             if (GetFileAttributesW(helper_path.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                error = "The Minecraft Java Game Capture component is missing. "
-                        "Repair or reinstall the FTHR Clips package.";
+                error = "The OBS Game Capture component is missing. "
+                        "Repair or reinstall the FTHRClips package.";
                 return false;
             }
 
@@ -326,7 +329,8 @@ namespace fthr {
                     << reinterpret_cast<uintptr_t>(mapping.get()) << L' '
                     << reinterpret_cast<uintptr_t>(frame_event.get()) << L' '
                     << reinterpret_cast<uintptr_t>(parent.get()) << L' '
-                    << width << L' ' << height << L' ' << fps << L' ' << (cursor ? 1 : 0);
+                    << width << L' ' << height << L' ' << fps << L' ' << (cursor ? 1 : 0)
+                    << L' ' << identity.ProcessId() << L' ' << identity.ThreadId();
             auto arguments = command.str();
             STARTUPINFOEXW startup{};
             startup.StartupInfo.cb = sizeof(startup);
@@ -335,7 +339,7 @@ namespace fthr {
             if (!CreateProcessW(helper_path.c_str(), arguments.data(), nullptr, nullptr,
                     TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW, nullptr,
                     helper_path.parent_path().c_str(), &startup.StartupInfo, &child)) {
-                return fail("CreateProcessW for Minecraft Java Game Capture");
+                return fail("CreateProcessW for OBS Game Capture");
             }
             process.attach(child.hProcess);
             CloseHandle(child.hThread);
@@ -361,11 +365,13 @@ namespace fthr {
             DWORD exit_code = 0;
             if (WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0
                 && GetExitCodeProcess(process.get(), &exit_code)) {
-                return "The Minecraft Java Game Capture component exited (code "
+                return "The OBS Game Capture component exited (code "
                     + std::to_string(exit_code) + ").";
             }
-            if (InterlockedCompareExchange(&header->error, 0, 0) != 0) {
-                return "The Minecraft Java Game Capture component reported a source failure.";
+            const LONG source_error = InterlockedCompareExchange(&header->error, 0, 0);
+            if (source_error != 0) {
+                return "The OBS Game Capture component reported a source failure (code "
+                    + std::to_string(source_error) + ").";
             }
             return {};
         }
@@ -445,7 +451,8 @@ namespace fthr {
         }
 
         std::optional<bool> QueryHdrDisplay(const monitor::MonitorTopologyEntry& monitor,
-                                            IDXGIAdapter1* adapter = nullptr) {
+                                            IDXGIAdapter1* adapter = nullptr,
+                                            DXGI_MODE_ROTATION* rotation = nullptr) {
             winrt::com_ptr<IDXGIFactory1> factory;
             winrt::com_ptr<IDXGIAdapter1> owned_adapter;
             if (!adapter) {
@@ -467,6 +474,7 @@ namespace fthr {
                 DXGI_OUTPUT_DESC1 desc1{};
                 if (FAILED(output->QueryInterface(IID_PPV_ARGS(output6.put())))
                     || FAILED(output6->GetDesc1(&desc1))) return std::nullopt;
+                if (rotation) *rotation = desc.Rotation;
                 return desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
             }
         }
@@ -695,7 +703,7 @@ namespace fthr {
                 || iswspace(title[length]));
     }
 
-    static std::pair<uint32_t, uint32_t> MinecraftJavaClientSize(HWND hwnd) {
+    static std::pair<uint32_t, uint32_t> ObsGameClientSize(HWND hwnd) {
         RECT client{};
         if (!GetClientRect(hwnd, &client)) return {};
         const auto width = client.right - client.left;
@@ -706,29 +714,29 @@ namespace fthr {
         return {static_cast<uint32_t>(width) & ~3u, static_cast<uint32_t>(height) & ~1u};
     }
 
-    // Use executable basenames to select monitor capture for known protected games.
-    static bool IsAntiCheatProtected(const std::wstring& exe) {
-        // Known kernel-AC titles. All are matched lowercase.
-        static const wchar_t* kProtected[] = {
-            L"valorant.exe",                       // Vanguard
-            L"valorant-win64-shipping.exe",        // Vanguard (UE shipping name)
-            L"r5apex.exe",                         // Apex Legends — EAC
-            L"fortniteclient-win64-shipping.exe",  // Fortnite — EAC
-            L"rainbowsix.exe",                     // R6 Siege — BattlEye
-            L"rainbowsix_be.exe",                  // R6 Siege — BattlEye launcher
-            L"escapefromtarkov.exe",               // EFT — BattlEye
-            L"destiny2.exe",                       // Destiny 2 — BattlEye
-            L"tslgame.exe",                        // PUBG — BattlEye
-            L"thefinals.exe",                      // The Finals — EAC
-            L"deltaforceclient-win64-shipping.exe",// Delta Force — AC
-        };
-        for (const wchar_t* name : kProtected) {
-            if (exe == name) return true;
-        }
-        return false;
+    static bool GameWindowMatchesMonitor(HWND hwnd, HMONITOR monitor) {
+        return monitor && MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) == monitor;
     }
 
-
+    static bool GameWindowCoversMonitor(HWND hwnd, HMONITOR monitor) {
+        if (!GameWindowMatchesMonitor(hwnd, monitor) || IsIconic(hwnd) || !IsWindowVisible(hwnd))
+            return false;
+        // Compare physical client pixels, including the desktop origin on
+        // mixed-DPI and negative-coordinate secondary displays.
+        const auto previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        RECT client{};
+        MONITORINFO info{sizeof(info)};
+        POINT origin{}, end{};
+        bool covers = false;
+        if (GetMonitorInfoW(monitor, &info) && GetClientRect(hwnd, &client)) {
+            end = {client.right, client.bottom};
+            covers = ClientToScreen(hwnd, &origin) && ClientToScreen(hwnd, &end)
+                && origin.x == info.rcMonitor.left && origin.y == info.rcMonitor.top
+                && end.x == info.rcMonitor.right && end.y == info.rcMonitor.bottom;
+        }
+        if (previous) SetThreadDpiAwarenessContext(previous);
+        return covers;
+    }
 
     void FramePool::Allocate(size_t frame_count, size_t bytes_per_frame) {
         frame_count_ = frame_count;
@@ -1168,6 +1176,7 @@ namespace fthr {
         capture_start_qpc_.store(0, std::memory_order_relaxed);
         generation_start_qpc_.store(0, std::memory_order_relaxed);
         last_source_frame_qpc_.store(0, std::memory_order_relaxed);
+        stalled_wgc_source_qpc_.store(-1, std::memory_order_relaxed);
         last_dxgi_completed_qpc_.store(0, std::memory_order_relaxed);
         last_dxgi_pointer_only_completed_qpc_.store(
             0, std::memory_order_relaxed);
@@ -1190,18 +1199,15 @@ namespace fthr {
                   << (config.video_codec_auto ? "Auto" : VideoCodecName(config.video_codec))
                   << std::endl;
 
-        // Keep backend policy tied to the selected source. Only desktop Auto may
-        // switch from DXGI to WGC; a window target must never degrade to a full
-        // monitor capture, except protected targets that require WGC monitor capture.
         target_hwnd_ = config.target_hwnd;
         window_source_identity_.Reset();
         replay_audio_origin_100ns_.store(0);
         const auto report_backend_fallback = [this](
             const char* from_backend, const char* to_backend) {
             const char* error_code =
-                std::strcmp(from_backend, "WGC_MONITOR") == 0
-                    ? "CAPTURE_WGC_INIT_FAILED"
-                    : "CAPTURE_DXGI_INIT_FAILED";
+                std::strcmp(from_backend, "DXGI_OUTPUT_DUPLICATION") == 0
+                    ? "CAPTURE_DXGI_INIT_FAILED" : (std::strcmp(from_backend, "OBS_GAME_CAPTURE") == 0
+                    ? "CAPTURE_GAME_INIT_FAILED" : "CAPTURE_WGC_INIT_FAILED");
             std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
                       << "\"event\":\"backend_fallback\","
                       << "\"state\":\"DEGRADED\","
@@ -1220,27 +1226,43 @@ namespace fthr {
             return FailStartup(ReplayStartupError::CaptureTargetUnavailable,
                 "The selected window closed or changed owner before capture started.");
         }
+        if (window_mode && config.obs_game_target_pid
+            && window_source_identity_.ProcessId() != config.obs_game_target_pid) {
+            return FailStartup(ReplayStartupError::CaptureTargetUnavailable,
+                "The selected window changed owner before capture started.");
+        }
         const auto selected_executable = window_mode && selected_window
             ? QueryWindowExecutableName(selected_window) : std::wstring{};
-        const bool protected_window = IsAntiCheatProtected(selected_executable);
-        const bool minecraft_java_window = window_mode && IsMinecraftJavaWindow(
-            selected_window, selected_executable);
+        const bool protected_window = IsAntiCheatProtected(selected_executable.c_str());
+        const bool obs_eligible = IsObsGameCaptureWindowEligible(selected_window, selected_executable.c_str());
+        const bool try_obs_first = ShouldTryObsGameCapture(config.obs_game_capture,
+            window_mode && selected_window, obs_eligible,
+            config.capture_backend_preference, config.fullscreen_game_capture);
+        const bool legacy_minecraft_window = config.obs_game_capture == ObsGameCaptureMode::LegacyMinecraft
+            && obs_eligible && IsMinecraftJavaWindow(selected_window, selected_executable);
+        game_window_tracking_ = window_mode && (protected_window
+            || config.fullscreen_game_capture != FullscreenGameCapture::Off);
+        if (game_window_tracking_ && !ResolveWindowMonitor(selected_window))
+            return FailStartup(ReplayStartupError::CaptureTargetUnavailable,
+                "The game window could not be matched to an active monitor.");
+        const auto game_monitor = reinterpret_cast<HMONITOR>(resolved_monitor_.hmonitor);
+        fullscreen_game_capture_ = game_window_tracking_
+            && GameWindowCoversMonitor(selected_window, game_monitor);
+        bool dxgi_display_supported = false;
+        if (game_window_tracking_ && config.capture_cursor
+            && (config.fullscreen_game_capture == FullscreenGameCapture::Auto
+                || config.fullscreen_game_capture == FullscreenGameCapture::PreferDxgi)
+            && config.capture_backend_preference == WindowsCaptureBackendPreference::Auto) {
+            DXGI_MODE_ROTATION rotation{};
+            const auto hdr = QueryHdrDisplay(resolved_monitor_, nullptr, &rotation);
+            dxgi_display_supported = hdr.has_value() && !*hdr
+                && IsSupportedDxgiOutputRotation(rotation);
+        }
         const auto capture_plan = PlanWindowsCaptureStartup(
             window_mode, target_hwnd_ != 0, protected_window,
-            config.capture_backend_preference, config.capture_cursor, minecraft_java_window);
-        focus_gated_ = capture_plan.focus_gated;
-        replay_pause_clock_ = ShouldUseCompactReplayPauseClock(
-                focus_gated_, config.audio_enabled,
-                config.separate_audio_enabled)
-            ? std::make_shared<ReplayPauseClock>(buffer_seconds_) : nullptr;
-        if (replay_pause_clock_) {
-            LARGE_INTEGER now{}, frequency{};
-            QueryPerformanceCounter(&now);
-            QueryPerformanceFrequency(&frequency);
-            replay_pause_clock_->Observe(
-                GetForegroundWindow() != reinterpret_cast<HWND>(target_hwnd_),
-                ReplayPauseClock::Scale(now.QuadPart, 10'000'000, frequency.QuadPart));
-        }
+            config.capture_backend_preference, config.capture_cursor, legacy_minecraft_window,
+            config.fullscreen_game_capture, fullscreen_game_capture_ && dxgi_display_supported,
+            fullscreen_game_capture_);
         if (!capture_plan.supported) {
             std::string detail;
             switch (capture_plan.failure) {
@@ -1268,9 +1290,9 @@ namespace fthr {
                 ReplayStartupError::CaptureTargetUnavailable, std::move(detail));
         }
 
-        if (protected_window) {
-            std::cout << "[CaptureEngine] Protected game detected — using "
-                      << "WGC monitor capture with replay-preserving focus pauses" << std::endl;
+        if (capture_plan.focus_gated && capture_plan.primary == WindowsCaptureBackend::WgcMonitor) {
+            std::cout << "[CaptureEngine] Using WGC monitor capture with game foreground gating"
+                      << std::endl;
         } else if (window_mode) {
             std::cout << "[CaptureEngine] Mode: Window Capture  HWND=0x"
                       << std::hex << target_hwnd_ << std::dec << std::endl;
@@ -1279,15 +1301,41 @@ namespace fthr {
         }
 
         bool redirected_hdr_monitor = false;
-        const auto initialize_capture_backend = [this, &redirected_hdr_monitor](
+        tried_game_dxgi_ = false;
+        const auto initialize_capture_backend = [&, this](
             WindowsCaptureBackend backend) {
+            startup_capture_backend_ = WindowsCaptureBackendName(backend);
+            std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                      << "\"event\":\"backend_starting\",\"backend\":\""
+                      << startup_capture_backend_ << "\"}" << std::endl;
+            const bool fullscreen_monitor = backend == WindowsCaptureBackend::WgcMonitor
+                && fullscreen_game_capture_;
+            focus_gated_ = protected_window || fullscreen_monitor
+                || backend == WindowsCaptureBackend::DxgiGameMonitor;
+            if (game_window_tracking_ && (!window_source_identity_.Matches(selected_window)
+                || !GameWindowMatchesMonitor(selected_window, game_monitor))) {
+                SetCaptureFailure("Game window changed monitor or owner during capture startup.");
+                return false;
+            }
             switch (backend) {
             case WindowsCaptureBackend::WgcWindow:
                 wgc_active_ = true;
                 return InitializeWindowCapture();
             case WindowsCaptureBackend::WgcMonitor:
                 wgc_active_ = true;
+                if (fullscreen_monitor && !GameWindowCoversMonitor(selected_window, game_monitor)) {
+                    SetCaptureFailure("The game no longer covers its monitor.");
+                    return false;
+                }
                 return InitializeWGC();
+            case WindowsCaptureBackend::DxgiGameMonitor:
+                tried_game_dxgi_ = true;
+                wgc_active_ = false;
+                if (!GameWindowCoversMonitor(selected_window, game_monitor)) {
+                    SetCaptureFailure("The game no longer covers its monitor.");
+                    return false;
+                }
+                return InitializeD3D11();
             case WindowsCaptureBackend::DxgiDesktop:
                 wgc_active_ = false;
                 if (InitializeD3D11()) return true;
@@ -1302,19 +1350,29 @@ namespace fthr {
                           << "\"detail\":\"Use a 16-bit scRGB surface on the same HDR display\"}"
                           << std::endl;
                 return InitializeWGC();
-            case WindowsCaptureBackend::MinecraftJavaGame:
+            case WindowsCaptureBackend::ObsGameCapture:
                 wgc_active_ = false;
-                return InitializeMinecraftJavaCapture();
+                return InitializeObsGameCapture();
             case WindowsCaptureBackend::None:
                 return false;
             }
             return false;
         };
 
-        if (!initialize_capture_backend(capture_plan.primary)) {
+        const bool obs_started = try_obs_first
+            && initialize_capture_backend(WindowsCaptureBackend::ObsGameCapture);
+        if (try_obs_first && !obs_started) {
+            // The helper has already stopped. Release its upload device before
+            // establishing the ordinary Windows capture session.
+            ShutdownD3D11();
+            report_backend_fallback(WindowsCaptureBackendName(WindowsCaptureBackend::ObsGameCapture),
+                WindowsCaptureBackendName(capture_plan.primary));
+        }
+        if (!obs_started && !initialize_capture_backend(capture_plan.primary)) {
             const std::string primary_failure = last_capture_failure_detail_;
             if (capture_plan.fallback != WindowsCaptureBackend::None
-                && !redirected_hdr_monitor && !source_hdr_) {
+                && !redirected_hdr_monitor
+                && (!source_hdr_ || capture_plan.primary == WindowsCaptureBackend::DxgiGameMonitor)) {
                 // Both backends may have partially created D3D/WGC resources.
                 // Tear them down before attempting the exact same monitor via
                 // the fallback backend.
@@ -1341,9 +1399,9 @@ namespace fthr {
                         + WindowsCaptureBackendName(capture_plan.fallback)
                         + " failure: " + fallback_failure);
                 }
-            } else if (capture_plan.primary == WindowsCaptureBackend::MinecraftJavaGame) {
+            } else if (capture_plan.primary == WindowsCaptureBackend::ObsGameCapture) {
                 return FailStartup(ReplayStartupError::CaptureTargetUnavailable,
-                    "Minecraft Java Game Capture could not start. " + primary_failure);
+                    "OBS Game Capture could not start. " + primary_failure);
             } else if (window_mode) {
                 const char* target_kind = protected_window
                     ? "protected Window capture requires focus-gated WGC monitor capture"
@@ -1372,6 +1430,28 @@ namespace fthr {
                     ReplayStartupError::CaptureAdapterUnsupported,
                     std::move(detail));
             }
+        }
+
+        game_dxgi_retry_available_ = dxgi_display_supported && !tried_game_dxgi_ && wgc_active_;
+        request_game_dxgi_.store(false);
+        prefer_dxgi_on_fullscreen_entry_ = config.fullscreen_game_capture == FullscreenGameCapture::PreferDxgi
+            && !fullscreen_game_capture_;
+        if (game_window_tracking_) {
+            std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\",\"event\":\"game_monitor_verified\","
+                      << "\"monitor\":\"" << diagnostics::JsonEscape(diagnostics::WideToUtf8(resolved_monitor_.source_gdi_name))
+                      << "\",\"backend\":\"" << startup_capture_backend_ << "\",\"fullscreen\":"
+                      << (fullscreen_game_capture_ ? "true" : "false") << ",\"focus_gated\":"
+                      << (focus_gated_ ? "true" : "false") << "}" << std::endl;
+        }
+        replay_pause_clock_ = ShouldUseCompactReplayPauseClock(
+                focus_gated_, config.audio_enabled, config.separate_audio_enabled)
+            ? std::make_shared<ReplayPauseClock>(buffer_seconds_) : nullptr;
+        if (replay_pause_clock_) {
+            LARGE_INTEGER now{}, frequency{};
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&frequency);
+            replay_pause_clock_->Observe(GetForegroundWindow() != selected_window,
+                ReplayPauseClock::Scale(now.QuadPart, 10'000'000, frequency.QuadPart));
         }
 
         // Select the replay encoder on the capture adapter. Clear any earlier
@@ -1658,7 +1738,7 @@ namespace fthr {
                           << diagnostics::JsonEscape(fallback_reason) << "\"}" << std::endl;
             }
         }
-        if (!replay_hdr_ && replay_encoder_cpu_input_ && !minecraft_java_state_) {
+        if (!replay_hdr_ && replay_encoder_cpu_input_ && !obs_game_state_) {
             if (!source_hdr_ && selection.backend == ReplayEncoderBackend::NativeNvenc
                 && (scale_geometry.destination.width < scale_geometry.source_width
                     || scale_geometry.destination.height < scale_geometry.source_height)) {
@@ -2166,8 +2246,8 @@ namespace fthr {
         }
         capture_health_flags_.store(CAPTURE_HEALTH_ACTIVE);
 
-        if (minecraft_java_state_) {
-            capture_thread_ = new std::thread(&CaptureEngine::CaptureThreadMinecraftJava, this);
+        if (obs_game_state_) {
+            capture_thread_ = new std::thread(&CaptureEngine::CaptureThreadObsGame, this);
         } else if (wgc_active_) {
             capture_thread_ = new std::thread(&CaptureEngine::CaptureThreadWGC, this);
         } else {
@@ -2189,7 +2269,7 @@ namespace fthr {
     void CaptureEngine::Shutdown() {
         const bool has_resources = capture_thread_ || stall_watchdog_thread_
             || save_clip_thread_
-            || device_ || context_ || wgc_state_ || minecraft_java_state_
+            || device_ || context_ || wgc_state_ || obs_game_state_
             || replay_encoder_ || audio_active_ || nvenc_device_
             || nvenc_context_ || record_writer_ || application_audio_source_manager_
             || !device_audio_tracks_.empty();
@@ -2278,7 +2358,7 @@ namespace fthr {
         if (wgc_active_) {
             ShutdownWGC();
         }
-        minecraft_java_state_.reset();
+        obs_game_state_.reset();
 
         ShutdownD3D11();
 
@@ -2333,9 +2413,31 @@ namespace fthr {
         auto last_pointer_only_progress = clock::now();
         auto last_health_snapshot = clock::now();
         bool snapshot_emitted = false;
+        FullscreenGameImageProbe game_image_probe;
 
         while (running_.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if (game_dxgi_retry_available_ || (wgc_active_ && game_window_tracking_)) {
+                const auto flags = capture_health_flags_.load();
+                const auto hwnd = reinterpret_cast<HWND>(target_hwnd_);
+                const bool in_game = GetForegroundWindow() == hwnd
+                    && window_source_identity_.IsRenderable()
+                    && GameWindowCoversMonitor(hwnd, reinterpret_cast<HMONITOR>(resolved_monitor_.hmonitor));
+                LASTINPUTINFO input{sizeof(LASTINPUTINFO), 0};
+                const uint32_t input_tick = in_game && GetLastInputInfo(&input) ? input.dwTime : 0;
+                const int64_t source_qpc = last_source_frame_qpc_.load(std::memory_order_acquire);
+                const bool missing = game_image_probe.Missing(
+                    in_game && !(flags & CAPTURE_HEALTH_RECOVERING),
+                    source_qpc, clock::now(), input_tick);
+                if (wgc_active_) {
+                    stalled_wgc_source_qpc_.store(missing ? source_qpc : -1,
+                        std::memory_order_release);
+                }
+                request_game_dxgi_.store(game_dxgi_retry_available_ && in_game
+                    && (prefer_dxgi_on_fullscreen_entry_
+                    || ((flags & CAPTURE_HEALTH_CONTENT_SUSPECT) && !(flags & CAPTURE_HEALTH_PAUSED))
+                    || (!wgc_active_ && missing)));
+            }
             if (ReplayWatchdogSuspended(
                     capture_health_flags_.load(std::memory_order_relaxed))) {
                 // The capture thread owns DXGI recovery. The watchdog must not
@@ -2519,7 +2621,7 @@ namespace fthr {
                 };
                 const bool api_completion_recent = qpc_is_recent(
                     last_dxgi_completed_qpc);
-                const bool dxgi_backend = !wgc_active_ && !minecraft_java_state_;
+                const bool dxgi_backend = !wgc_active_ && !obs_game_state_;
                 const bool acquire_loop_recent = dxgi_backend
                     && api_completion_recent;
                 const bool wait_timeout_current = dxgi_backend
@@ -3080,7 +3182,7 @@ namespace fthr {
                 encoder_has_pending_work);
             const char* diagnostic_code = dxgi::PipelineStallCode(
                 stall_boundary);
-            if (!wgc_active_ && !minecraft_java_state_) {
+            if (!wgc_active_ && !obs_game_state_) {
                 EmitRecentDxgiEvidence("replay_stall_detected");
             }
             std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
@@ -5666,6 +5768,23 @@ namespace fthr {
 
 
 
+    uint32_t CaptureEngine::GetCaptureHealthFlags() const {
+        const auto flags = capture_health_flags_.load()
+            | (tried_game_dxgi_ && !wgc_active_ && !obs_game_state_
+                ? CAPTURE_HEALTH_GAME_DXGI : 0u);
+        if (replay_storage_ && !replay_storage_->healthy())
+            return flags | CAPTURE_HEALTH_BACKEND_FAILED;
+        if (!game_dxgi_retry_available_ || (flags & CAPTURE_HEALTH_RECONFIGURE_REQUIRED)
+            || encoder_failure_count_.load() || replay_memory_failed_.load())
+            return flags;
+        if (!(flags & CAPTURE_HEALTH_BACKEND_FAILED) && !request_game_dxgi_.load())
+            return flags;
+        const auto hwnd = reinterpret_cast<HWND>(target_hwnd_);
+        return GetForegroundWindow() == hwnd && window_source_identity_.IsRenderable()
+            && GameWindowCoversMonitor(hwnd, reinterpret_cast<HMONITOR>(resolved_monitor_.hmonitor))
+            ? flags | CAPTURE_HEALTH_TRY_GAME_DXGI : flags;
+    }
+
     CaptureEngine::Stats CaptureEngine::GetStats() const {
         Stats s{};
         s.frames_captured = frames_captured_.load(std::memory_order_relaxed);
@@ -5838,7 +5957,7 @@ namespace fthr {
     }
 
     dxgi::RecoveryAttemptResult CaptureEngine::TryRecreateDxgiDuplication(
-        uint32_t attempt, std::string& detail) {
+        uint32_t attempt, std::string& detail, bool& game_left_fullscreen) {
         if (!running_.load(std::memory_order_relaxed)) {
             detail = "shutdown requested";
             return dxgi::RecoveryAttemptResult::StopRequested;
@@ -5861,6 +5980,27 @@ namespace fthr {
             detail = std::string(monitor::ToString(current_monitor.error))
                 + ": " + current_monitor.diagnostic;
             return dxgi::RecoveryAttemptResult::RetryableFailure;
+        }
+        if (focus_gated_) {
+            const HWND game_window = reinterpret_cast<HWND>(target_hwnd_);
+            const auto output_monitor = reinterpret_cast<HMONITOR>(
+                current_monitor.monitor.hmonitor);
+            const char* game_failure = nullptr;
+            if (!window_source_identity_.Matches(game_window)) {
+                game_failure = "DXGI game window identity changed during recovery";
+            } else if (GetForegroundWindow() == game_window
+                && window_source_identity_.IsRenderable()
+                && !GameWindowCoversMonitor(game_window, output_monitor)) {
+                game_left_fullscreen = GameWindowMatchesMonitor(game_window, output_monitor);
+                game_failure = game_left_fullscreen
+                    ? "DXGI game left fullscreen during recovery"
+                    : "DXGI game moved monitors during recovery";
+            }
+            if (game_failure) {
+                detail = game_failure;
+                capture_health_flags_.fetch_or(CAPTURE_HEALTH_RECONFIGURE_REQUIRED);
+                return dxgi::RecoveryAttemptResult::FatalFailure;
+            }
         }
 
         IDXGIFactory1* factory = nullptr;
@@ -6020,7 +6160,8 @@ namespace fthr {
     }
 
     bool CaptureEngine::RecoverDxgiDuplication(
-        const char* api_call, HRESULT trigger) {
+        const char* api_call, HRESULT trigger, dxgi::RecoveryEpisode& episode) {
+        const uint32_t attempts_already_used = episode.BeginRecovery();
         // Recovery is a generation boundary: the cached texture and all
         // completed-call evidence belong to the old duplication object.
         // The scaler retains no source frame. Its scratch and staging can be
@@ -6036,7 +6177,7 @@ namespace fthr {
         capture_health_flags_.store(CAPTURE_HEALTH_RECOVERING);
         LARGE_INTEGER recovery_start_qpc{};
         QueryPerformanceCounter(&recovery_start_qpc);
-        EmitRecentDxgiEvidence("dxgi_recovery_started");
+        if (attempts_already_used == 0) EmitRecentDxgiEvidence("dxgi_recovery_started");
         // A duplication recovery starts a new replay history. Clear before
         // releasing/recreating DXGI so a save racing this boundary can never
         // publish packets from two device/output generations.
@@ -6065,6 +6206,7 @@ namespace fthr {
         }
 
         std::string last_detail;
+        bool game_left_fullscreen = false;
         const auto result = dxgi::RunBoundedRecovery(
             [this] {
                 return running_.load(std::memory_order_relaxed);
@@ -6072,9 +6214,9 @@ namespace fthr {
             [this](uint32_t delay_ms) {
                 return WaitForDxgiRecoveryBackoff(delay_ms);
             },
-            [this, &last_detail](uint32_t attempt) {
+            [this, &last_detail, &game_left_fullscreen](uint32_t attempt) {
                 const auto attempt_result = TryRecreateDxgiDuplication(
-                    attempt, last_detail);
+                    attempt, last_detail, game_left_fullscreen);
                 if (attempt_result != dxgi::RecoveryAttemptResult::Recovered) {
                     std::cout << "FTHR_DIAGNOSTIC_EVENT {"
                               << "\"subsystem\":\"capture\","
@@ -6085,7 +6227,8 @@ namespace fthr {
                               << "\"}" << std::endl;
                 }
                 return attempt_result;
-            });
+            }, attempts_already_used);
+        episode.RecordAttempts(result.attempts);
         capture_recovery_attempts_.fetch_add(
             result.attempts, std::memory_order_relaxed);
 
@@ -6104,11 +6247,12 @@ namespace fthr {
             const uint32_t restart = capture_restart_count_.fetch_add(
                 1, std::memory_order_relaxed) + 1;
             last_capture_hresult_.store(S_OK, std::memory_order_relaxed);
-            capture_health_flags_.store(CAPTURE_HEALTH_ACTIVE);
+            capture_health_flags_.store(CAPTURE_HEALTH_ACTIVE
+                | (focus_gated_ ? CAPTURE_HEALTH_PAUSED : 0u));
             std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
-                      << "\"event\":\"recovery_completed\","
+                      << "\"event\":\"recovery_candidate_opened\","
                       << "\"state\":\"ACTIVE\","
-                      << "\"attempts\":" << result.attempts << ','
+                      << "\"attempts\":" << attempts_already_used + result.attempts << ','
                       << "\"capture_restart_count\":" << restart << ','
                       << "\"encoder_restart_count\":0,"
                       << "\"stream_generation_preserved\":false,"
@@ -6129,22 +6273,31 @@ namespace fthr {
             return false;
         }
 
+        if (result.outcome == dxgi::RecoveryOutcome::AttemptsExhausted && !result.attempts) {
+            last_detail = "DXGI duplications repeatedly lost access before stable acquisition";
+        }
+        EmitRecentDxgiEvidence("dxgi_recovery_failed");
+        const auto hwnd = reinterpret_cast<HWND>(target_hwnd_);
+        const bool retry_game_wgc = focus_gated_
+            && window_source_identity_.Matches(hwnd)
+            && (result.outcome == dxgi::RecoveryOutcome::AttemptsExhausted || game_left_fullscreen);
         capture_recovery_failures_.fetch_add(1, std::memory_order_relaxed);
         capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED
+            | (retry_game_wgc ? CAPTURE_HEALTH_TRY_GAME_WGC : 0u)
             | (capture_health_flags_.load() & CAPTURE_HEALTH_RECONFIGURE_REQUIRED));
         SetCaptureFailure(last_detail.empty()
             ? "DXGI duplication recovery failed without backend detail"
             : last_detail);
         std::cerr << "[CaptureThread] DXGI recovery failed: "
                   << dxgi::RecoveryOutcomeName(result.outcome)
-                  << " attempts=" << result.attempts
+                  << " attempts=" << attempts_already_used + result.attempts
                   << " detail=" << last_capture_failure_detail_ << std::endl;
         std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
                   << "\"event\":\"recovery_failed\",\"state\":\"FAILED\","
                   << "\"error_code\":\"CAPTURE_DXGI_RUNTIME_FAILED\","
                   << "\"outcome\":\""
                   << dxgi::RecoveryOutcomeName(result.outcome) << "\","
-                  << "\"attempts\":" << result.attempts << ','
+                  << "\"attempts\":" << attempts_already_used + result.attempts << ','
                   << "\"detail\":\""
                   << diagnostics::JsonEscape(last_capture_failure_detail_)
                   << "\",\"native_failure\":"
@@ -6235,9 +6388,35 @@ namespace fthr {
     // legacy raw path updates frame_pool_ and its indices.
 
     void CaptureEngine::CaptureThread() {
-        // WGC disabled — DXGI-only path. No WinRT apartment needed.
-
         std::cout << "[CaptureThread] Started (DXGI path)." << std::endl;
+
+        const HWND game_window = reinterpret_cast<HWND>(target_hwnd_);
+        CaptureForegroundWatch foreground_watch(focus_gated_ ? game_window : nullptr);
+        const auto fail_game_gate = [&](const char* reason, bool reconfigure,
+                                        bool retry_game_wgc = false) {
+            SetCaptureFailure(std::string("DXGI game capture: ") + reason);
+            capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED
+                | (retry_game_wgc ? CAPTURE_HEALTH_TRY_GAME_WGC : 0u)
+                | (reconfigure ? CAPTURE_HEALTH_RECONFIGURE_REQUIRED : 0u));
+            std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                      << "\"event\":\"dxgi_game_gate_failed\",\"reason\":\"" << reason
+                      << "\",\"reconfigure_required\":"
+                      << (reconfigure ? "true" : "false") << '}' << std::endl;
+            running_.store(false);
+            InvalidateDxgiReplayCache();
+            ClearReplayForRecovery();
+        };
+        if (focus_gated_) {
+            capture_health_flags_.fetch_or(CAPTURE_HEALTH_PAUSED);
+            if (!fullscreen_game_capture_) {
+                fail_game_gate("fullscreen_game_not_verified", true);
+                return;
+            }
+            if (!foreground_watch.Ready()) {
+                fail_game_gate("foreground_watch_unavailable", false);
+                return;
+            }
+        }
 
         LARGE_INTEGER qpc_freq{};
         if (!QueryPerformanceFrequency(&qpc_freq)
@@ -6327,6 +6506,15 @@ namespace fthr {
             << " path" << std::endl;
 
         uint32_t consecutive_acquire_errors = 0;
+        dxgi::RecoveryEpisode recovery_episode;
+        const auto observe_stable_duplication = [&] {
+            if (recovery_episode.ObserveSuccessfulPoll(std::chrono::steady_clock::now())) {
+                std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                          << "\"event\":\"recovery_completed\",\"state\":\"ACTIVE\","
+                          << "\"capture_generation\":" << capture_generation_.load()
+                          << "}" << std::endl;
+            }
+        };
         int64_t previous_present_qpc = 0;
         if (replay_encoder_) {
             replay_encoder_->SetCaptureGeneration(previous_generation);
@@ -6334,8 +6522,127 @@ namespace fthr {
         IDXGIResource* previous_resource_identity = nullptr;
         uint64_t next_resource_token = 0;
         auto next_color_check = std::chrono::steady_clock::now();
+        bool game_paused = false;
+        bool waiting_for_game_image = focus_gated_;
+        auto game_image_wait_started = std::chrono::steady_clock::now();
+        int64_t game_image_cutoff_qpc = 0;
+        bool game_pixels_masked = false;
+        auto next_mask_report = std::chrono::steady_clock::time_point::min();
+        const auto reset_game_images = [&] {
+            waiting_for_game_image = true;
+            dxgi_cursor_composer_.InvalidateGeneration();
+            InvalidateDxgiReplayCache();
+            last_dxgi_completed_qpc_.store(0, std::memory_order_release);
+            last_dxgi_pointer_only_completed_qpc_.store(0, std::memory_order_release);
+            previous_present_qpc = 0;
+            previous_resource_identity = nullptr;
+            content_sampler_.Reset();
+            content_suspicious_streak_.store(0);
+            capture_health_flags_.fetch_and(~CAPTURE_HEALTH_CONTENT_SUSPECT);
+        };
+        const auto pause_game_capture = [&](const char* reason) {
+            if (game_paused) return;
+            capture_health_flags_.fetch_or(CAPTURE_HEALTH_PAUSED);
+            capture_thread_stage_.store(0, std::memory_order_relaxed);
+            game_paused = true;
+            game_image_cutoff_qpc = 0;
+            reset_game_images();
+            LARGE_INTEGER paused_at{};
+            QueryPerformanceCounter(&paused_at);
+            if (replay_pause_clock_) {
+                replay_pause_clock_->Observe(true, ReplayPauseClock::Scale(
+                    paused_at.QuadPart, 10'000'000, qpc_freq.QuadPart));
+            } else {
+                ClearReplayForRecovery(paused_at.QuadPart);
+            }
+            std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                      << "\"event\":\"dxgi_game_focus_changed\",\"paused\":true,"
+                      << "\"reason\":\"" << reason << "\",\"history_retained\":"
+                      << (replay_pause_clock_ ? "true" : "false") << '}' << std::endl;
+        };
+        const auto observe_game_gate = [&] {
+            if (!focus_gated_) return true;
+            if (!running_.load(std::memory_order_relaxed)) return false;
+            const bool switched_away = foreground_watch.TakeLoss();
+            if (!window_source_identity_.Matches(game_window)) {
+                fail_game_gate("window_identity_lost", true);
+                return false;
+            }
+            if (GetForegroundWindow() != game_window) {
+                pause_game_capture("foreground_changed");
+                return false;
+            }
+            if (const char* failure = window_source_identity_.RenderabilityFailure()) {
+                pause_game_capture(failure);
+                return false;
+            }
+            const auto output_monitor = reinterpret_cast<HMONITOR>(resolved_dxgi_output_.hmonitor);
+            if (!GameWindowMatchesMonitor(game_window, output_monitor)) {
+                fail_game_gate("game_off_capture_monitor", true);
+                return false;
+            }
+            if (!GameWindowCoversMonitor(game_window, output_monitor)) {
+                fail_game_gate("game_left_fullscreen", true, true);
+                return false;
+            }
+            if (switched_away || GetForegroundWindow() != game_window) {
+                pause_game_capture("foreground_changed_between_checks");
+                return false;
+            }
+            if (game_image_cutoff_qpc == 0) {
+                if (game_paused && !replay_pause_clock_) {
+                    // Keep video and audio on the same raw timeline. The next
+                    // replay generation starts with video acquired after focus.
+                    ClearReplayForRecovery();
+                    capture_generation_.fetch_add(1, std::memory_order_acq_rel);
+                    last_source_frame_qpc_.store(0, std::memory_order_release);
+                    last_encoder_submission_qpc_.store(0, std::memory_order_release);
+                    last_encoded_output_qpc_.store(0, std::memory_order_release);
+                    last_ring_insertion_qpc_.store(0, std::memory_order_release);
+                }
+                LARGE_INTEGER focused_at{};
+                if (!QueryPerformanceCounter(&focused_at) || focused_at.QuadPart <= 0) {
+                    fail_game_gate("foreground_clock_unavailable", false);
+                    return false;
+                }
+                // A fresh desktop present must follow the foreground switch
+                // and a compositor settle interval, even on first startup.
+                game_image_cutoff_qpc = focused_at.QuadPart + qpc_freq.QuadPart / 60;
+                game_image_wait_started = std::chrono::steady_clock::now();
+                if (game_paused) {
+                    if (replay_pause_clock_) {
+                        replay_pause_clock_->Observe(false, ReplayPauseClock::Scale(
+                            focused_at.QuadPart, 10'000'000, qpc_freq.QuadPart));
+                    } else {
+                        generation_start_qpc_.store(focused_at.QuadPart, std::memory_order_release);
+                    }
+                    if (replay_encoder_) replay_encoder_->RequestKeyframe();
+                    game_paused = false;
+                    std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                              << "\"event\":\"dxgi_game_focus_changed\",\"paused\":false,"
+                              << "\"reason\":\"foreground_restored\","
+                              << "\"waiting_for_fresh_image\":true}" << std::endl;
+                }
+            }
+            return true;
+        };
+        const auto authorize_game_publication = [&] {
+            if (!observe_game_gate()) return false;
+            if (waiting_for_game_image) {
+                waiting_for_game_image = false;
+                capture_health_flags_.fetch_and(~CAPTURE_HEALTH_PAUSED);
+                std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                          << "\"event\":\"dxgi_game_fresh_image_ready\"}" << std::endl;
+            }
+            return true;
+        };
 
         while (running_.load(std::memory_order_relaxed)) {
+            if (!observe_game_gate()) {
+                if (!running_.load(std::memory_order_relaxed)) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
             const auto now = std::chrono::steady_clock::now();
             if (now >= next_color_check) {
                 next_color_check = now + std::chrono::seconds(1);
@@ -6365,6 +6672,18 @@ namespace fthr {
                 if (replay_encoder_) {
                     replay_encoder_->SetCaptureGeneration(generation);
                 }
+                if (focus_gated_) {
+                    waiting_for_game_image = true;
+                    game_image_wait_started = now;
+                    game_image_cutoff_qpc = std::max(game_image_cutoff_qpc,
+                        generation_start_qpc_.load(std::memory_order_acquire)
+                            + qpc_freq.QuadPart / 60);
+                }
+            }
+            if (focus_gated_ && waiting_for_game_image
+                && now - game_image_wait_started >= std::chrono::seconds(8)) {
+                fail_game_gate("no_fresh_foreground_image", false, true);
+                break;
             }
 
             LARGE_INTEGER cadence_now{};
@@ -6384,7 +6703,7 @@ namespace fthr {
                     // timeout merely returns to Schedule; it never authorizes
                     // an acquire or a held presentation by itself.
                     const int64_t max_wait_slice_qpc = std::max<int64_t>(
-                        1, qpc_freq.QuadPart / 20);
+                        1, qpc_freq.QuadPart / (focus_gated_ ? 100 : 20));
                     const int64_t wait_slice_qpc = std::min<int64_t>(
                         schedule.wait_qpc, max_wait_slice_qpc);
                     if (cadence_timer) {
@@ -6454,6 +6773,7 @@ namespace fthr {
                 }
                 continue;
             }
+            if (!observe_game_gate()) continue;
             dxgi_skipped_capture_slots_.fetch_add(
                 schedule.skipped_slots, std::memory_order_relaxed);
             capture_loop_iterations_.fetch_add(1, std::memory_order_relaxed);
@@ -6475,8 +6795,9 @@ namespace fthr {
             // A zero-timeout poll can miss a desktop update arriving just after
             // this tick. Wait only inside the remaining deadline budget, with
             // processing headroom and a small cancellation-latency ceiling.
-            const uint32_t acquire_wait_ms = dxgi_replay_cadence_.AcquireTimeoutMs(
+            uint32_t acquire_wait_ms = dxgi_replay_cadence_.AcquireTimeoutMs(
                 schedule.tick, acquire_start_qpc.QuadPart, processing_budget_qpc);
+            if (focus_gated_) acquire_wait_ms = std::min(acquire_wait_ms, 4u);
             dxgi_acquire_wait_ms_.store(acquire_wait_ms, std::memory_order_relaxed);
             HRESULT hr = duplication_->AcquireNextFrame(
                 acquire_wait_ms, &info, &resource);
@@ -6524,6 +6845,7 @@ namespace fthr {
             // are recorded immediately.
             if (FAILED(hr)) {
                 dxgi_recent_evidence_.Record(recent_event);
+                if (!observe_game_gate()) continue;
             }
 
             dxgi_replay::Presentation presentation;
@@ -6531,6 +6853,7 @@ namespace fthr {
             ID3D11Texture2D* source_texture = nullptr;
             std::string cursor_detail;
             if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
+                if (!waiting_for_game_image) observe_stable_duplication();
                 capture_timeouts_.fetch_add(1, std::memory_order_relaxed);
                 dxgi_replay::AcquireResult result;
                 result.generation = generation;
@@ -6573,7 +6896,8 @@ namespace fthr {
                     0, std::memory_order_release);
                 capture_thread_stage_.store(0, std::memory_order_relaxed);
                 if (RecoverDxgiDuplication(
-                        "IDXGIOutputDuplication::AcquireNextFrame", hr)) {
+                        "IDXGIOutputDuplication::AcquireNextFrame", hr,
+                        recovery_episode)) {
                     consecutive_acquire_errors = 0;
                     continue;
                 }
@@ -6634,7 +6958,7 @@ namespace fthr {
                 last_dxgi_pointer_only_completed_qpc_.store(
                     0, std::memory_order_release);
             };
-            const auto finish_frame = [this, &frame, &recent_event]() {
+            const auto finish_frame = [&] {
                 frame.ReleaseResource();
                 const bool owned = frame.owns_frame();
                 const HRESULT release = frame.ReleaseFrame();
@@ -6645,6 +6969,7 @@ namespace fthr {
                     capture_frames_released_.fetch_add(
                         1, std::memory_order_relaxed);
                 }
+                if (!running_.load(std::memory_order_relaxed)) return false;
                 if (release == DXGI_ERROR_ACCESS_LOST) {
                     InvalidateDxgiReplayCache();
                     last_dxgi_completed_qpc_.store(
@@ -6652,8 +6977,10 @@ namespace fthr {
                     last_dxgi_pointer_only_completed_qpc_.store(
                         0, std::memory_order_release);
                     capture_thread_stage_.store(0, std::memory_order_relaxed);
+                    if (game_paused) return true;
                     return RecoverDxgiDuplication(
-                        "IDXGIOutputDuplication::ReleaseFrame", release);
+                        "IDXGIOutputDuplication::ReleaseFrame", release,
+                        recovery_episode);
                 }
                 if (FAILED(release)) {
                     InvalidateDxgiReplayCache();
@@ -6678,9 +7005,36 @@ namespace fthr {
                     running_.store(false);
                     return false;
                 }
+                if (!game_paused && !waiting_for_game_image) observe_stable_duplication();
                 return true;
             };
 
+            if (!observe_game_gate()
+                || (focus_gated_ && (present_qpc > 0
+                        ? !IsFreshForegroundImage(present_qpc, game_image_cutoff_qpc)
+                        : waiting_for_game_image))) {
+                const bool released = finish_frame();
+                fail_scheduled_acquire();
+                capture_thread_stage_.store(0, std::memory_order_relaxed);
+                if (!released) break;
+                continue;
+            }
+
+            // The duplication metadata describes the whole display. Masked
+            // pixels can belong to an overlay, so this is diagnostic only.
+            if (focus_gated_ && present_qpc > 0) {
+                const bool masked = info.ProtectedContentMaskedOut != FALSE;
+                if (masked != game_pixels_masked) {
+                    const auto now = std::chrono::steady_clock::now();
+                    if (now >= next_mask_report) {
+                        std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                                  << "\"event\":\"dxgi_game_masked_pixels\",\"masked\":"
+                                  << (masked ? "true" : "false") << "}" << std::endl;
+                        next_mask_report = now + std::chrono::seconds(5);
+                    }
+                    game_pixels_masked = masked;
+                }
+            }
             // Pointer position/shape metadata is valid only while the
             // duplication frame is owned.  Observe it before every release,
             // including pointer-only frames, so the later GPU composition can
@@ -6830,12 +7184,6 @@ namespace fthr {
                 }
                 source_textures_received_.fetch_add(1,
                     std::memory_order_relaxed);
-                if (present_qpc > 0) {
-                    // Preserve the source's actual presentation timestamp.
-                    // Resampling, when needed, affects only encoder presentation.
-                    last_source_frame_qpc_.store(
-                        present_qpc, std::memory_order_release);
-                }
                 capture_thread_stage_.store(3, std::memory_order_relaxed);
                 if (!EnsureDxgiReplayTexture(recent_texture_desc)) {
                     acquired_texture = nullptr;
@@ -6886,6 +7234,10 @@ namespace fthr {
                     running_.store(false);
                     break;
                 }
+                if (!observe_game_gate()) continue;
+                // Preserve the source's actual presentation timestamp.
+                // Resampling, when needed, affects only encoder presentation.
+                last_source_frame_qpc_.store(present_qpc, std::memory_order_release);
                 dxgi_replay::AcquireResult result;
                 result.generation = generation;
                 result.call_start_qpc = acquire_start_qpc.QuadPart;
@@ -6916,6 +7268,7 @@ namespace fthr {
             }
             }
 
+            if (!observe_game_gate()) continue;
             if (!source_texture || presentation_qpc <= 0) {
                 InvalidateDxgiReplayCache();
                 SetCaptureFailure(
@@ -6950,6 +7303,9 @@ namespace fthr {
             }
             source_texture = composed_texture;
 
+            const auto replay_qpc = replay_pause_clock_
+                ? replay_pause_clock_->MapQpc(presentation_qpc, qpc_freq.QuadPart)
+                : presentation_qpc;
             if (nvenc_active_ && !replay_encoder_cpu_input_) {
                 // Same-adapter compressed replay path (native NVENC or AMF).
                 // CopyResource is a pure GPU op; there is no full-frame CPU
@@ -6961,9 +7317,10 @@ namespace fthr {
                 if (encode_texture)
                     conversion_completions_.fetch_add(1, std::memory_order_relaxed);
                 capture_thread_stage_.store(5, std::memory_order_relaxed);
+                if (!authorize_game_publication()) continue;
                 const bool encoded = encode_texture && EncodeGpuReplayTexture(
                     encode_texture,
-                    presentation_qpc,
+                    replay_qpc,
                     frames_captured_.load(std::memory_order_relaxed) + 1);
                 capture_thread_stage_.store(0, std::memory_order_relaxed);
                 if (!encoded) {
@@ -7011,11 +7368,13 @@ namespace fthr {
                 const uint8_t* encode_data = hybrid_bgra_scaler_ ? input
                     : CropMappedData(input, mapped.RowPitch);
                 bool encoded = false;
+                bool publication_allowed = true;
                 for (uint32_t attempt = 1; attempt <= 3 && !encoded; ++attempt) {
+                    if (!(publication_allowed = authorize_game_publication())) break;
                     encoded = replay_encoder_->EncodeFrameCPU(
                         encode_data,
                         mapped.RowPitch,
-                        presentation_qpc);
+                        replay_qpc);
                     if (!encoded && attempt < 3) {
                         std::cerr << "[CaptureThread] Transient hybrid encoder "
                                   << "submission failure; retrying (" << attempt
@@ -7024,6 +7383,7 @@ namespace fthr {
                     }
                 }
                 context_->Unmap(staging_texture_, 0);
+                if (!publication_allowed) continue;
                 conversion_submissions_.fetch_add(1, std::memory_order_relaxed);
                 conversion_completions_.fetch_add(1, std::memory_order_relaxed);
                 if (!encoded) {
@@ -7070,6 +7430,10 @@ namespace fthr {
                     full_src, mapped.RowPitch, width_, height_,
                     frames_captured_.load(std::memory_order_relaxed) + 1);
 
+                if (!authorize_game_publication()) {
+                    context_->Unmap(staging_texture_, 0);
+                    continue;
+                }
                 if (!pitched) {
                     std::memcpy(dst, src, row * crop_height_);
                 }
@@ -7081,6 +7445,7 @@ namespace fthr {
 
                 context_->Unmap(staging_texture_, 0);
 
+                if (!observe_game_gate()) continue;
                 ring_head_.fetch_add(1, std::memory_order_release);
                 size_t prev = ring_count_.load(std::memory_order_relaxed);
                 if (prev < max_frames_)
@@ -7841,6 +8206,28 @@ namespace fthr {
         // no message pump and don't need the STA marshaling overhead.
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
 
+        const HWND game_window = reinterpret_cast<HWND>(target_hwnd_);
+        const bool track_game = game_window_tracking_ || focus_gated_;
+        CaptureForegroundWatch foreground_watch(focus_gated_ ? game_window : nullptr);
+        const auto fail_game_gate = [&](const char* reason) {
+            SetCaptureFailure(std::string("WGC game capture: ") + reason);
+            capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED);
+            std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                      << "\"event\":\"wgc_game_gate_failed\","
+                      << "\"reason\":\"" << reason << "\"}" << std::endl;
+            running_.store(false);
+            ClearReplayForRecovery();
+        };
+        LARGE_INTEGER focus_frequency{};
+        const bool focus_clock_ready = QueryPerformanceFrequency(&focus_frequency)
+            && focus_frequency.QuadPart > 0;
+        if (focus_gated_ && (!foreground_watch.Ready() || !focus_clock_ready)) {
+            fail_game_gate(foreground_watch.Ready()
+                ? "foreground_clock_unavailable" : "foreground_watch_unavailable");
+            winrt::uninit_apartment();
+            return;
+        }
+
         std::cout << "[CaptureThread/WGC] Started ("
                   << fps_ << " fps, "
                   << (nvenc_active_ ? GetActiveEncoderName() : "software")
@@ -7913,7 +8300,7 @@ namespace fthr {
             && !source_hdr_ && !crop_enabled_;
         WgcProtectedMonitorResize protected_geometry(canvas);
         int64_t pool_recreated_at = 0;
-        int64_t last_monitor_frame_time = 0;
+        int64_t last_wgc_frame_time = 0;
         bool focus_was_paused = false;
         std::optional<std::chrono::steady_clock::time_point> resize_started;
         const auto log_monitor_event = [&](const char* event, const char* reason,
@@ -7938,37 +8325,62 @@ namespace fthr {
                               observed, false, elapsed_ms);
             running_.store(false);
         };
-        LARGE_INTEGER focus_frequency{};
-        QueryPerformanceFrequency(&focus_frequency);
         int64_t foreground_since_100ns = 0;
         int64_t focus_paused_at = 0;
         auto captured_monitor = reinterpret_cast<HMONITOR>(resolved_monitor_.hmonitor);
-        int64_t next_monitor_lookup = 0;
-        const auto game_on_captured_monitor = [&](int64_t at) {
-            const auto game_monitor = MonitorFromWindow(reinterpret_cast<HWND>(target_hwnd_),
-                                                         MONITOR_DEFAULTTONULL);
-            if (!game_monitor) return false;
-            if (game_monitor == captured_monitor) return true;
-            // HMONITORs can change across a mode set. Verify the stable display
-            // identity and adapter before allowing a replacement handle.
-            if (at >= next_monitor_lookup) {
-                next_monitor_lookup = at + 5'000'000; // 500 ms while on a different display
+        const auto validate_capture_window = [&] {
+            if (game_window == nullptr || (!track_game && wgc_state_->monitor_item)
+                || window_source_identity_.Matches(game_window)) return true;
+            SetCaptureFailure("The selected capture window closed or changed process/thread identity.");
+            capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED
+                | (track_game ? CAPTURE_HEALTH_RECONFIGURE_REQUIRED : 0u));
+            std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                      << "\"event\":\"window_source_identity_lost\",\"state\":\"FAILED\","
+                      << "\"reconfigure_required\":" << (track_game ? "true" : "false")
+                      << '}' << std::endl;
+            running_.store(false);
+            ClearReplayForRecovery();
+            return false;
+        };
+        const auto validate_game_monitor = [&] {
+            if (!track_game || GetForegroundWindow() != game_window
+                || !window_source_identity_.IsRenderable()) return true;
+            if (!GameWindowMatchesMonitor(game_window, captured_monitor)) {
+                // A mode set can replace an HMONITOR on the same output.
+                // Resolve the stable display identity before diagnosing a move.
                 const auto current = monitor_resolver_.Resolve(resolved_monitor_.monitor_device_path);
-                if (current.ok() && current.monitor.adapter_luid == resolved_monitor_.adapter_luid)
-                    captured_monitor = reinterpret_cast<HMONITOR>(current.monitor.hmonitor);
+                const auto current_monitor = reinterpret_cast<HMONITOR>(current.monitor.hmonitor);
+                if (!current.ok() || current.monitor.adapter_luid != resolved_monitor_.adapter_luid
+                    || !GameWindowMatchesMonitor(game_window, current_monitor)) {
+                    fail_monitor_resize("game_off_capture_monitor",
+                        protected_geometry.AcceptedSource(), 0);
+                    return false;
+                }
+                captured_monitor = current_monitor;
             }
-            return game_monitor == captured_monitor;
+            if (fullscreen_game_capture_ && wgc_state_->monitor_item
+                && !GameWindowCoversMonitor(game_window, captured_monitor)) {
+                fail_monitor_resize("game_left_fullscreen",
+                    protected_geometry.AcceptedSource(), 0);
+                return false;
+            }
+            return true;
         };
         const auto observe_game_focus = [&](int64_t at) {
-            if (!focus_gated_ || !target_hwnd_) return focus_policy.Observe(false);
-            const bool foreground = GetForegroundWindow() == reinterpret_cast<HWND>(target_hwnd_);
+            if (!focus_gated_) return focus_policy.Observe(false);
+            const bool switched_away = foreground_watch.TakeLoss();
+            const bool foreground = GetForegroundWindow() == game_window;
             const char* reason = foreground ? window_source_identity_.RenderabilityFailure()
                                             : "foreground_changed";
-            if (!reason && !game_on_captured_monitor(at)) reason = "game_off_capture_monitor";
+            if (!reason && (switched_away || GetForegroundWindow() != game_window))
+                reason = "foreground_changed_between_checks";
             const bool paused = reason != nullptr;
             if (paused != focus_was_paused) {
-                if (paused) focus_paused_at = at;
-                // Audio-enabled focus resumes start a new generation below.
+                if (paused) {
+                    focus_paused_at = at;
+                    capture_health_flags_.fetch_or(CAPTURE_HEALTH_PAUSED);
+                    if (!replay_pause_clock_) ClearReplayForRecovery();
+                }
                 const auto source = protected_geometry.AcceptedSource();
                 std::ostringstream log;
                 log << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\",\"event\":\"wgc_game_focus_changed\""
@@ -7980,11 +8392,33 @@ namespace fthr {
                     << ",\"pool_width\":" << wgc_state_->pool_width << ",\"pool_height\":" << wgc_state_->pool_height
                     << ",\"canvas_width\":" << width_ << ",\"canvas_height\":" << height_
                     << ",\"capture_generation\":" << capture_generation_.load()
-                    << ",\"history_retained\":" << (paused || replay_pause_clock_ ? "true" : "false") << '}';
+                    << ",\"history_retained\":" << (replay_pause_clock_ ? "true" : "false") << '}';
                 std::cout << log.str() << std::endl;
                 focus_was_paused = paused;
             }
             return focus_policy.Observe(paused);
+        };
+        const auto check_submit_focus = [&] {
+            if (!validate_capture_window() || !validate_game_monitor()) return false;
+            if (!focus_gated_) return true;
+            LARGE_INTEGER before_submit{};
+            if (!QueryPerformanceCounter(&before_submit) || before_submit.QuadPart <= 0) {
+                fail_game_gate("foreground_clock_unavailable");
+                return false;
+            }
+            const auto submit_focus_time = ReplayPauseClock::Scale(
+                before_submit.QuadPart, 10'000'000, focus_frequency.QuadPart);
+            if (!observe_game_focus(submit_focus_time).paused) return true;
+            latest_texture = nullptr;
+            protected_geometry.Reset();
+            resize_started.reset();
+            readback_queue.Reset();
+            converted_image_valid = false;
+            foreground_since_100ns = 0;
+            capture_health_flags_.fetch_or(CAPTURE_HEALTH_PAUSED);
+            content_sampler_.Reset();
+            if (replay_pause_clock_) replay_pause_clock_->Observe(true, submit_focus_time);
+            return false;
         };
         int64_t window_resume_since_100ns = 0;
         bool window_source_was_paused = false;
@@ -8087,19 +8521,9 @@ namespace fthr {
             }
 
             if (!running_.load(std::memory_order_relaxed)) break;
-            if (target_hwnd_ != 0 && (focus_gated_ || !wgc_state_->monitor_item)
-                && !window_source_identity_.Matches(reinterpret_cast<HWND>(target_hwnd_))) {
-                SetCaptureFailure("The selected capture window closed or changed process/thread identity.");
-                std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
-                          << "\"event\":\"window_source_identity_lost\",\"state\":\"FAILED\"}"
-                          << std::endl;
-                capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED);
-                ClearReplayForRecovery();
-                running_.store(false);
-                break;
-            }
+            if (!validate_capture_window() || !validate_game_monitor()) break;
             const HMONITOR current_display = wgc_state_->monitor_item
-                ? reinterpret_cast<HMONITOR>(resolved_monitor_.hmonitor)
+                ? captured_monitor
                 : MonitorFromWindow(reinterpret_cast<HWND>(target_hwnd_), MONITOR_DEFAULTTONULL);
             const bool display_changed = current_display
                 && reinterpret_cast<uintptr_t>(current_display) != color_monitor.hmonitor;
@@ -8185,9 +8609,14 @@ namespace fthr {
                 current_frame_api = "ID3D11Device::GetDeviceRemovedReason";
                 winrt::check_hresult(device_->GetDeviceRemovedReason());
                 LARGE_INTEGER focus_now{};
-                QueryPerformanceCounter(&focus_now);
+                if ((!QueryPerformanceCounter(&focus_now) || focus_now.QuadPart <= 0)
+                    && focus_gated_) {
+                    fail_game_gate("foreground_clock_unavailable");
+                    break;
+                }
                 const auto raw_focus_time = ReplayPauseClock::Scale(
                     focus_now.QuadPart, 10'000'000, focus_frequency.QuadPart);
+                if (!validate_game_monitor()) break;
                 const auto focus = observe_game_focus(raw_focus_time);
                 if (focus.discard_queued_frames) {
                     content_sampler_.Reset();
@@ -8321,16 +8750,11 @@ namespace fthr {
                     if (!frame) break;
                     wgc::FrameLease frame_lease(frame);
                     if (focus.discard_queued_frames || source_paused) continue;
-                    if (window_restore_pending
-                        && frame.SystemRelativeTime().count()
-                            < window_resume_since_100ns) continue;
-                    if (focus_gated_ && frame.SystemRelativeTime().count()
-                            < foreground_since_100ns) continue;
-                    if (adapt_monitor) {
-                        const auto stamp = frame.SystemRelativeTime().count();
-                        if (stamp < pool_recreated_at || stamp <= last_monitor_frame_time) continue;
-                        last_monitor_frame_time = stamp;
-                    }
+                    const auto source_stamp = frame.SystemRelativeTime().count();
+                    if (source_stamp <= last_wgc_frame_time
+                        || (window_restore_pending && source_stamp < window_resume_since_100ns)
+                        || (focus_gated_ && !IsFreshForegroundImage(source_stamp, foreground_since_100ns))
+                        || (adapt_monitor && source_stamp < pool_recreated_at)) continue;
                     current_frame_api = "Direct3D11CaptureFrame::ContentSize";
                     const auto content_size = frame.ContentSize();
                     if (wgc_state_->monitor_item) {
@@ -8496,6 +8920,7 @@ namespace fthr {
                         latest_texture.copy_from(
                             wgc_state_->CanvasTexture());
                     }
+                    last_wgc_frame_time = source_stamp;
                     source_textures_received_.fetch_add(1, std::memory_order_relaxed);
                     new_image = true;
                 } // Close every borrowed frame before encoding the owned copy.
@@ -8513,6 +8938,26 @@ namespace fthr {
                     initial_seed_pending = false;
                 }
                 if (!running_.load(std::memory_order_relaxed)) break;
+                // Check before the resize/restore wait paths, including
+                // when the window has produced no usable replacement image.
+                const int64_t stalled_source = stalled_wgc_source_qpc_.load(
+                    std::memory_order_acquire);
+                if (!source_paused && !new_image && stalled_source >= 0
+                    && stalled_source == last_source_frame_qpc_.load(std::memory_order_acquire)
+                    && GetForegroundWindow() == game_window
+                    && window_source_identity_.IsRenderable()
+                    && GameWindowCoversMonitor(game_window, captured_monitor)) {
+                    SetCaptureFailure("WGC stopped delivering fresh images for the foreground fullscreen game");
+                    capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED
+                        | CAPTURE_HEALTH_WGC_SOURCE_STALLED);
+                    ClearReplayForRecovery();
+                    std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
+                              << "\"event\":\"wgc_game_source_stalled\",\"state\":\"FAILED\","
+                              << "\"error_code\":\"CAPTURE_FRAME_STALLED\","
+                              << "\"last_source_qpc\":" << stalled_source << "}" << std::endl;
+                    running_.store(false);
+                    break;
+                }
                 if (requested_pool_width != 0 && requested_pool_height != 0) {
                     readback_queue.Reset();
                     latest_texture = nullptr;
@@ -8655,32 +9100,7 @@ namespace fthr {
                               << std::endl;
                 }
                 if (!latest_texture) continue;
-                // Focus may change while draining the frame pool. Never submit
-                // that tick's monitor image after the protected game loses focus.
-                if (target_hwnd_ != 0 && (focus_gated_ || !wgc_state_->monitor_item)
-                    && !window_source_identity_.Matches(reinterpret_cast<HWND>(target_hwnd_))) {
-                    latest_texture = nullptr;
-                    continue;
-                }
-                LARGE_INTEGER before_submit{};
-                if (focus_gated_) QueryPerformanceCounter(&before_submit);
-                const auto submit_focus_time = focus_gated_
-                    ? ReplayPauseClock::Scale(before_submit.QuadPart, 10'000'000, focus_frequency.QuadPart) : 0;
-                if (focus_gated_ && observe_game_focus(submit_focus_time).paused) {
-                    latest_texture = nullptr;
-                    // This loss occurred after the early observation. Feed it
-                    // back so a rapid return next tick still performs resume
-                    // warmup and rejects images queued while out of focus.
-                    protected_geometry.Reset();
-                    resize_started.reset();
-                    readback_queue.Reset();
-                    converted_image_valid = false;
-                    foreground_since_100ns = 0;
-                    capture_health_flags_.fetch_or(CAPTURE_HEALTH_PAUSED);
-                    content_sampler_.Reset();
-                    if (replay_pause_clock_) replay_pause_clock_->Observe(true, submit_focus_time);
-                    continue;
-                }
+                if (!check_submit_focus()) continue;
 
                 if (!wgc_state_->monitor_item) {
                     const HWND hwnd = reinterpret_cast<HWND>(target_hwnd_);
@@ -8798,6 +9218,7 @@ namespace fthr {
                         : PrepareEncodeTexture(encode_source);
                     if (!replay_hdr_) wgc_scale_timings_.RecordSince(scale_started);
                     if (!encode_texture) break;
+                    if (!check_submit_focus()) continue;
                     const auto submit_started = CaptureStageTiming::Clock::now();
                     const bool encoded = EncodeGpuReplayTexture(encode_texture, replay_qpc,
                         frames_captured_.load(std::memory_order_relaxed) + 1);
@@ -8875,8 +9296,10 @@ namespace fthr {
                             now.QuadPart, std::memory_order_release);
                     }
                     bool encoded = false;
+                    bool publication_allowed = true;
                     const auto submit_started = CaptureStageTiming::Clock::now();
                     for (uint32_t attempt = 1; attempt <= 3 && !encoded; ++attempt) {
+                        if (!(publication_allowed = check_submit_focus())) break;
                         encoded = replay_encoder_->EncodeFrameCPU(
                             encode_data,
                             mapped.RowPitch, input_qpc);
@@ -8889,6 +9312,7 @@ namespace fthr {
                     }
                     wgc_submit_timings_.RecordSince(submit_started);
                     context_->Unmap(staging, 0);
+                    if (!publication_allowed) continue;
                     if (!encoded) {
                         FailReplayEncoder("hybrid NVENC CPU-input submission");
                         break;
@@ -8926,6 +9350,10 @@ namespace fthr {
                         full_src, mapped.RowPitch, width_, height_,
                         frames_captured_.load(std::memory_order_relaxed) + 1);
 
+                    if (!check_submit_focus()) {
+                        context_->Unmap(staging_texture_, 0);
+                        continue;
+                    }
                     if (mapped.RowPitch == static_cast<UINT>(row)) {
                         std::memcpy(dst, src, row * crop_height_);
                     } else {
@@ -8936,6 +9364,7 @@ namespace fthr {
 
                     context_->Unmap(staging_texture_, 0);
 
+                    if (!check_submit_focus()) continue;
                     ring_head_.fetch_add(1, std::memory_order_release);
                     size_t prev = ring_count_.load(std::memory_order_relaxed);
                     if (prev < max_frames_)
@@ -8985,25 +9414,25 @@ namespace fthr {
     }
 
 
-    bool CaptureEngine::InitializeMinecraftJavaCapture() {
+    bool CaptureEngine::InitializeObsGameCapture() {
         startup_capture_backend_ = WindowsCaptureBackendName(
-            WindowsCaptureBackend::MinecraftJavaGame);
+            WindowsCaptureBackend::ObsGameCapture);
         const HWND hwnd = reinterpret_cast<HWND>(target_hwnd_);
         if (!window_source_identity_.HasProcessWatch() || !window_source_identity_.IsRenderable()) {
-            SetCaptureFailure("The selected Minecraft Java window is unavailable. "
+            SetCaptureFailure("The selected game window is unavailable. "
                               "Restore the game window and try again.");
             return false;
         }
-        const auto [width, height] = MinecraftJavaClientSize(hwnd);
+        const auto [width, height] = ObsGameClientSize(hwnd);
         if (!width || !height) {
-            SetCaptureFailure("The selected Minecraft Java window has unsupported dimensions.");
+            SetCaptureFailure("The selected game window has unsupported dimensions.");
             return false;
         }
         width_ = width;
         height_ = height;
         if (!InitializeWindowCaptureDevice(hwnd, false)) return false;
 
-        auto state = std::make_unique<MinecraftJavaState>();
+        auto state = std::make_unique<ObsGameState>();
         D3D11_TEXTURE2D_DESC description{};
         description.Width = width_;
         description.Height = height_;
@@ -9017,19 +9446,21 @@ namespace fthr {
             state->upload.put());
         if (FAILED(texture_result)) {
             SetCaptureFailure(diagnostics::FormatHResultFailure(
-                "CreateTexture2D for Minecraft Java Game Capture", texture_result));
+                "CreateTexture2D for OBS Game Capture", texture_result));
             return false;
         }
         std::string error;
-        if (!state->Start(hwnd, width_, height_, fps_, capture_cursor_, error)) {
+        if (!state->Start(hwnd, window_source_identity_, width_, height_, fps_, capture_cursor_, error)) {
             SetCaptureFailure(std::move(error));
             return false;
         }
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(6);
+        // OBS compatibility mode can take multiple source polls to deliver its
+        // first frame. Explicit helper failures still fall back immediately.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(24);
         do {
             if (!window_source_identity_.IsRenderable()) {
-                SetCaptureFailure("The selected Minecraft Java window closed or stopped rendering.");
+                SetCaptureFailure("The selected game window closed or stopped rendering.");
                 return false;
             }
             error = state->Failure();
@@ -9038,34 +9469,35 @@ namespace fthr {
                 return false;
             }
             if (state->Ready()) {
-                minecraft_java_state_ = std::move(state);
+                obs_game_state_ = std::move(state);
                 return true;
             }
             if (WaitForSingleObject(state->frame_event.get(), 50) == WAIT_FAILED) {
-                SetCaptureFailure("Could not wait for the first Minecraft Java Game Capture frame.");
+                SetCaptureFailure("Could not wait for the first OBS Game Capture frame.");
                 return false;
             }
         } while (std::chrono::steady_clock::now() < deadline);
-        SetCaptureFailure("Minecraft Java did not provide a Game Capture frame in time. "
+        SetCaptureFailure("OBS did not provide a verified game frame in time. "
             "Bring the game to the foreground and check that it uses the same graphics adapter.");
         return false;
     }
 
-    void CaptureEngine::CaptureThreadMinecraftJava() {
-        auto& state = *minecraft_java_state_;
+    void CaptureEngine::CaptureThreadObsGame() {
+        auto& state = *obs_game_state_;
         const HWND hwnd = reinterpret_cast<HWND>(target_hwnd_);
         const uint32_t stride = width_ * 4;
-        const auto fail = [this](std::string message, bool reconfigure = false) {
+        const auto fail = [this, &state](std::string message, bool try_windows = true) {
+            state.Stop();
             SetCaptureFailure(std::move(message));
             capture_health_flags_.store(CAPTURE_HEALTH_BACKEND_FAILED
-                | (reconfigure ? CAPTURE_HEALTH_RECONFIGURE_REQUIRED : 0u));
+                | (try_windows ? CAPTURE_HEALTH_TRY_WINDOWS_AFTER_OBS : 0u));
             ClearReplayForRecovery();
             running_.store(false);
             std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"capture\","
                       << "\"event\":\"runtime_failed\",\"state\":\"FAILED\","
                       << "\"error_code\":\"CAPTURE_TARGET_UNAVAILABLE\","
-                      << "\"backend\":\"OBS_GAME_CAPTURE\",\"reconfigure_required\":"
-                      << (reconfigure ? "true" : "false") << ",\"detail\":\""
+                      << "\"backend\":\"OBS_GAME_CAPTURE\",\"try_windows\":"
+                      << (try_windows ? "true" : "false") << ",\"detail\":\""
                       << diagnostics::JsonEscape(last_capture_failure_detail_) << "\"}"
                       << std::endl;
         };
@@ -9076,18 +9508,19 @@ namespace fthr {
         const auto canvas_size = std::make_pair(width_, height_);
         std::pair<uint32_t, uint32_t> pending_size{};
         auto stable_since = std::chrono::steady_clock::now();
+        auto last_usable_frame = stable_since;
         while (running_.load(std::memory_order_acquire)) {
             capture_loop_iterations_.fetch_add(1, std::memory_order_relaxed);
+            if (!window_source_identity_.Matches(hwnd)) {
+                fail("The selected game window closed or changed owner.", false);
+                break;
+            }
             if (auto error = state.Failure(); !error.empty()) {
                 fail(std::move(error));
                 break;
             }
-            if (!window_source_identity_.Matches(hwnd)) {
-                fail("The selected Minecraft Java window closed or changed owner.");
-                break;
-            }
 
-            const auto size = MinecraftJavaClientSize(hwnd);
+            const auto size = ObsGameClientSize(hwnd);
             const bool renderable = size.first && size.second
                 && !IsIconic(hwnd) && IsWindowVisible(hwnd);
             if (renderable && size != canvas_size) {
@@ -9096,9 +9529,9 @@ namespace fthr {
                     pending_size = size;
                     stable_since = now;
                 } else if (now - stable_since >= std::chrono::milliseconds(400)) {
-                    fail("Minecraft Java resized from " + std::to_string(width_) + 'x'
+                    fail("The game window resized from " + std::to_string(width_) + 'x'
                         + std::to_string(height_) + " to " + std::to_string(size.first)
-                        + 'x' + std::to_string(size.second) + ".", true);
+                        + 'x' + std::to_string(size.second) + ".");
                     break;
                 }
             } else {
@@ -9107,15 +9540,21 @@ namespace fthr {
 
             capture_acquire_attempts_.fetch_add(1, std::memory_order_relaxed);
             const auto* frame = state.TakeFrame();
+            const auto now_steady = std::chrono::steady_clock::now();
+            if (frame || !renderable) last_usable_frame = now_steady;
             if (!renderable && !paused) {
                 paused = true;
                 capture_health_flags_.fetch_or(CAPTURE_HEALTH_PAUSED);
                 ClearReplayForRecovery();
             }
             if (!frame) {
+                if (now_steady - last_usable_frame >= std::chrono::seconds(6)) {
+                    fail("OBS stopped delivering verified game frames.");
+                    break;
+                }
                 const DWORD result = WaitForSingleObject(state.frame_event.get(), 50);
                 if (result == WAIT_FAILED) {
-                    fail("Could not wait for Minecraft Java Game Capture frames.");
+                    fail("Could not wait for OBS Game Capture frames.");
                     break;
                 }
                 if (result == WAIT_TIMEOUT) {
@@ -9149,7 +9588,7 @@ namespace fthr {
                 state.ReleaseFrame();
                 capture_frames_released_.fetch_add(1, std::memory_order_relaxed);
                 if (!encoded || replay_config_publish_failed_.load()) {
-                    FailReplayEncoder("Minecraft Java BGRA frame submission");
+                    FailReplayEncoder("OBS Game Capture BGRA frame submission");
                     break;
                 }
             } else {
@@ -9162,12 +9601,13 @@ namespace fthr {
             }
             frames_captured_.fetch_add(1, std::memory_order_relaxed);
         }
+        state.Stop();
         if (!(capture_health_flags_.load() & CAPTURE_HEALTH_BACKEND_FAILED)) {
             capture_health_flags_.store(CAPTURE_HEALTH_NONE);
         }
     }
 
-    bool CaptureEngine::InitializeWindowCaptureDevice(HWND hwnd, bool observe_display_hdr) {
+    bool CaptureEngine::ResolveWindowMonitor(HWND hwnd) {
         // A window can move between GPUs on hybrid systems. Resolve the
         // monitor Windows currently assigns to this HWND and bind the capture
         // D3D11 device to that monitor's adapter LUID. Never use adapter 0 or
@@ -9184,7 +9624,11 @@ namespace fthr {
             [window_monitor](const monitor::MonitorTopologyEntry& entry) {
                 return entry.hmonitor == reinterpret_cast<uintptr_t>(window_monitor);
             });
-        if (!topology.ok() || window_monitor_it == topology.monitors.end()) {
+        if (!topology.ok() || window_monitor_it == topology.monitors.end()
+            || std::find_if(std::next(window_monitor_it), topology.monitors.end(),
+                [window_monitor](const monitor::MonitorTopologyEntry& entry) {
+                    return entry.hmonitor == reinterpret_cast<uintptr_t>(window_monitor);
+                }) != topology.monitors.end()) {
             SetCaptureFailure(
                 "api_call=WindowsMonitorTopologySource::QueryActiveTopology "
                 "reason=window_monitor_not_resolved");
@@ -9197,6 +9641,11 @@ namespace fthr {
         // configured or primary monitor.
         monitor_device_path_ = monitor::NormalizeMonitorDevicePath(
             resolved_monitor_.monitor_device_path);
+        return !monitor_device_path_.empty();
+    }
+
+    bool CaptureEngine::InitializeWindowCaptureDevice(HWND hwnd, bool observe_display_hdr) {
+        if (!ResolveWindowMonitor(hwnd)) return false;
 
         // Create one D3D11 device and keep replay encoding on that exact adapter.
         // Do not enumerate another vendor merely because it exists elsewhere in

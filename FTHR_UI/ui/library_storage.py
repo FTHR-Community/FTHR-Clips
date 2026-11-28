@@ -1439,7 +1439,7 @@ class LibraryStoragePanel(QWidget):
         return summary
 
     def _show_error(self, message):
-        self.status_label.setText(str(message))
+        self.status_label.setText(f'{message}\nCheck that the clips drive is available, then refresh Storage and try again.')
         self._update_review()
 
     def showEvent(self, event):

@@ -131,7 +131,7 @@ def test_tab_chord_switches_panel_and_item_keys_do_not_traverse_or_activate(qtbo
     ('library_scroll_up', Qt.Key.Key_Up, Qt.KeyboardModifier.NoModifier),
     ('library_scroll_down', Qt.Key.Key_Down, Qt.KeyboardModifier.NoModifier),
     ('editor_split', Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier),
-    ('editor_delete', Qt.Key.Key_D, Qt.KeyboardModifier.ControlModifier),
+    ('editor_delete', Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier),
     ('editor_restore', Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier),
     ('editor_crop', Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier),
     ('editor_export', Qt.Key.Key_E, Qt.KeyboardModifier.ControlModifier),

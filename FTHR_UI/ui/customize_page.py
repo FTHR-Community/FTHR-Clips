@@ -437,7 +437,7 @@ class _ColorPreviewMockup(QFrame):
             f' border-bottom: 1px solid {c["SHELL_DIVIDER"]};'))
         tb_layout = QHBoxLayout(top_bar)
         tb_layout.setContentsMargins(10, 0, 10, 0)
-        logo_lbl = QLabel('FTHR')
+        logo_lbl = QLabel('FTHRClips')
         set_theme_style(logo_lbl, lambda: (f'color: {c["TEXT"]}; font-size: 10px; font-weight: 600;'
             f' font-family: {Fonts.DISPLAY}; letter-spacing: 0px;'
             f' background: transparent;'))

@@ -248,3 +248,30 @@ def test_search_highlight_moves_and_clears_on_navigation(settings_page, qtbot):
     assert checkbox.isChecked() is not was_checked
     page.navigate_category_to(1)
     assert '_search_highlight' not in page.__dict__
+
+
+def test_search_reveals_the_export_trash_preference_and_toggle_persists(
+        settings_page, qtbot, monkeypatch):
+    from core.settings_manager import TRASH_SOURCE_AFTER_EDITOR_EXPORT, SettingsManager
+
+    page = settings_page
+    page.settings_search.setText('move source clip to trash after export')
+    qtbot.keyClick(page.settings_search, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: '_search_highlight' in page.__dict__)
+    checkbox = page.trash_source_after_export_check
+    assert page.stack.currentIndex() == 10
+    assert page._search_highlight.parentWidget() is checkbox
+    assert not checkbox.isChecked()
+
+    checkbox.click()
+    assert checkbox.isChecked()
+    assert SettingsManager().get(TRASH_SOURCE_AFTER_EDITOR_EXPORT) is True
+    checkbox.click()
+    assert not checkbox.isChecked()
+    assert SettingsManager().get(TRASH_SOURCE_AFTER_EDITOR_EXPORT) is False
+
+    monkeypatch.setattr(page.sm, 'save_settings', lambda: False)
+    checkbox.click()
+    assert not checkbox.isChecked()
+    assert page.sm.get(TRASH_SOURCE_AFTER_EDITOR_EXPORT) is False
+    assert not page.trash_source_after_export_save_error.isHidden()

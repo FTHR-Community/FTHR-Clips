@@ -849,4 +849,5 @@ class LibraryBackupPanel(QWidget):
 
     def _show_error(self, message):
         self.paths_label.setText(str(message))
-        self.status_label.setText("Backup operation failed")
+        self.status_label.setText("FTHRClips could not finish the backup operation. Check the backup drive, "
+                                  "destination folder and free space. Keep the previous backup while you retry.")

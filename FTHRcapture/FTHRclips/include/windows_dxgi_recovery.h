@@ -13,6 +13,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <vector>
@@ -311,6 +312,38 @@ inline constexpr std::array<uint32_t, 6> kRecoveryBackoffMs{
 inline constexpr uint32_t kMaxRecoveryAttempts =
     static_cast<uint32_t>(kRecoveryBackoffMs.size());
 
+// DuplicateOutput can succeed while the output is still in a mode transition.
+// Carry the attempt budget across those short-lived duplication objects.
+class RecoveryEpisode {
+public:
+    using Clock = std::chrono::steady_clock;
+
+    uint32_t BeginRecovery() noexcept {
+        healthy_since_ = {};
+        last_observation_ = {};
+        return attempts_;
+    }
+
+    void RecordAttempts(uint32_t attempts) noexcept { attempts_ += attempts; }
+
+    bool ObserveSuccessfulPoll(Clock::time_point now) noexcept {
+        if (!attempts_) return false;
+        if (last_observation_ == Clock::time_point{}
+            || now - last_observation_ > std::chrono::milliseconds(500)) {
+            healthy_since_ = now;
+        }
+        last_observation_ = now;
+        if (now - healthy_since_ < std::chrono::seconds(1)) return false;
+        attempts_ = 0;
+        return true;
+    }
+
+private:
+    uint32_t attempts_ = 0;
+    Clock::time_point healthy_since_{};
+    Clock::time_point last_observation_{};
+};
+
 // Run the same bounded controller with real DXGI callbacks in production and
 // injected callbacks in native tests. Waiting is supplied by the owner so a
 // shutdown signal can interrupt backoff without a second worker thread.
@@ -318,9 +351,10 @@ template <typename RunningFn, typename WaitFn, typename AttemptFn>
 RecoveryRunResult RunBoundedRecovery(
     RunningFn&& is_running,
     WaitFn&& wait,
-    AttemptFn&& attempt) {
+    AttemptFn&& attempt,
+    uint32_t attempts_already_used = 0) {
     RecoveryRunResult result;
-    for (uint32_t index = 0; index < kMaxRecoveryAttempts; ++index) {
+    for (uint32_t index = attempts_already_used; index < kMaxRecoveryAttempts; ++index) {
         if (!is_running()) {
             result.outcome = RecoveryOutcome::StopRequested;
             return result;
@@ -331,7 +365,7 @@ RecoveryRunResult RunBoundedRecovery(
         }
 
         ++result.attempts;
-        switch (attempt(result.attempts)) {
+        switch (attempt(index + 1)) {
         case RecoveryAttemptResult::Recovered:
             result.outcome = RecoveryOutcome::Recovered;
             return result;

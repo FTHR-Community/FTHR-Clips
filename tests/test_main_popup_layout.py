@@ -104,7 +104,8 @@ def test_source_popup_is_wide_and_tracks_trigger_open_state(qtbot):
     popup.show_below(trigger)
     assert popup.mapToGlobal(QPoint()).x() == trigger.mapToGlobal(QPoint()).x()
     qtbot.wait(50)
-    assert trigger.width() == popup.width() == 320
+    assert trigger.width() == 200
+    assert popup.width() == 320
     assert trigger.property('popupOpen') is True
     popup.hide()
     assert trigger.property('popupOpen') is False

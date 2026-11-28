@@ -89,10 +89,11 @@ def test_get_status_returns_stable_python_numeric_types():
     assert type(status['content_luma_mean']) is float
 
 
-def test_windows_save_error_is_not_exposed_as_capture_failure():
+def test_windows_save_error_is_not_exposed_as_capture_failure(monkeypatch):
     layout, buf = _make_fake_layout()
     bridge = _FakeBridge(layout)
     layout.engine_string = _encode_engine_string('Save was declined')
+    monkeypatch.setattr(sys, 'platform', 'win32')
     layout.capture_health_flags = int(CaptureHealthFlag.BACKEND_FAILED)
     assert bridge.get_status()['capture_failure_detail'] == ''
 
@@ -228,6 +229,7 @@ def test_shutdown_does_not_clear_a_replacement_singleton():
 
 
 def test_windows_initialize_and_shutdown_serialize_mapping_lifetime(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'win32')
     import threading
     from types import SimpleNamespace
 
@@ -375,6 +377,27 @@ def test_manual_recording_responses_have_an_independent_consumer():
     assert bridge.peek_manual_recording_response() == ('started', '')
     assert bridge.consume_manual_recording_response()
     assert layout.engine_response == ResponseType.NONE
+
+
+def test_linux_manual_recording_requires_capability_and_a_complete_utf8_path():
+    if sys.platform == 'win32':
+        import pytest
+        pytest.skip('Linux wire layout')
+    layout, _ = _make_fake_layout()
+    bridge = _FakeBridge(layout)
+    assert not bridge.start_manual_recording('/tmp/test.mp4')
+    assert not bridge.stop_manual_recording()
+    layout.capture_health_flags = CaptureBridge.MANUAL_RECORDING_CAPABILITY
+    assert not bridge.start_manual_recording('é' * 512)
+    assert not bridge.start_manual_recording('/tmp/test\x00.mp4')
+    assert layout.ui_command == CommandType.NONE
+    path = '/tmp/séance.mp4'
+    assert bridge.start_manual_recording(path)
+    assert layout.ui_command == CommandType.START_MANUAL_RECORDING
+    assert layout.ui_string == path.encode()
+    layout.ui_command = CommandType.NONE
+    assert bridge.stop_manual_recording()
+    assert layout.ui_command == CommandType.STOP_MANUAL_RECORDING
 
 
 def test_manual_recording_error_is_not_misread_as_save_failure():

@@ -148,7 +148,7 @@ def test_preservation_io_failure_latches_all_writers_before_target_writes(
 
 @pytest.mark.parametrize('encoding', ['utf-8', 'utf-8-sig', 'utf-16'])
 def test_valid_unicode_and_secondary_path_are_not_repaired_or_rewritten(tmp_path, monkeypatch, encoding):
-    values = {'navigation_bindings_version': 5, 'clips_directory': r'D:\Clips\東京',
+    values = {'navigation_bindings_version': 6, 'clips_directory': r'D:\Clips\東京',
               'recording_directory': r'E:\Recordings\Café', 'custom_text': 'Café\t東京'}
     raw = json.dumps(values, ensure_ascii=False).encode(encoding)
     config = _config(tmp_path, monkeypatch, raw)

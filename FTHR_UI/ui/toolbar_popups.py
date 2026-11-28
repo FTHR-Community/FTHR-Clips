@@ -419,6 +419,12 @@ class HotkeyPopup(PopupPanel):
         self.actions_layout.setSpacing(6)
         self.actions_scroll.setWidget(self.actions_widget)
         layout.addWidget(self.actions_scroll)
+        if getattr(self.hotkey_manager, 'portal_active', False):
+            desktop_button = QPushButton('Edit in desktop settings', self)
+            set_theme_style(desktop_button, _clear_button_qss)
+            desktop_button.clicked.connect(self.hotkey_manager.open_desktop_shortcut_settings)
+            layout.addWidget(desktop_button)
+            self.hotkey_manager.desktop_bindings_changed.connect(self._refresh_desktop_bindings)
         self.reload_actions()
 
     def reload_actions(self):
@@ -453,6 +459,11 @@ class HotkeyPopup(PopupPanel):
         self.actions_scroll.setFixedHeight(min(360, len(actions) * 36 - 6))
         self._set_binding_device(self.device_combo.currentIndex())
         self.adjustSize()
+
+    def _refresh_desktop_bindings(self, _triggers):
+        for action, button in self._keyboard_buttons.items():
+            button.refresh_value()
+            self._sync_keyboard_clear(action)
 
     def _create_action_row(self, label_text: str, action_key: str) -> QFrame:
         frame = QFrame()

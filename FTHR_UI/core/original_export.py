@@ -16,6 +16,7 @@ from core.clip_metadata_types import FileRole
 from core.clip_mutations import rename_no_replace
 from core.library_index import canonical_media_path
 from core.library_ownership import media_file_identity
+from core.overlay_members import overlay_members
 
 _BLOCK_SIZE = 1024 * 1024
 _MANIFEST_LIMIT = 1024 * 1024
@@ -35,6 +36,7 @@ class _PreparedOriginal:
     record: object
     sidecar_identity: dict | None
     members: tuple
+    overlays: dict
 
 
 def _folder_identity(path):
@@ -71,12 +73,13 @@ def _validate_evidence(evidence):
         raise OSError('Stable selected-file identity is unavailable; refresh or use a supported filesystem')
 
 
-def _check_members(record, members):
+def _check_members(record, members, overlays):
     primary = canonical_media_path(record.path)
     sidecar = canonical_media_path(manifest_path_for(record.path))
+    allowed = {sidecar, *(canonical_media_path(path) for path in overlays)}
     for member in members:
         if not ((member.role == FileRole.PRIMARY and member.path_key == primary)
-                or (member.role == FileRole.SIDECAR and member.path_key == sidecar)):
+                or (member.role == FileRole.SIDECAR and member.path_key in allowed)):
             raise OSError('Additional registered clip files cannot be exported as an original bundle')
 
 
@@ -91,9 +94,10 @@ def prepare_originals(records, *, member_snapshot=None):
             if media_file_identity(record.path) != record.file_identity:
                 raise OSError('The selected original has changed')
             members = tuple(member_snapshot(record.path)) if member_snapshot else ()
-            _check_members(record, members)
+            overlays = overlay_members(record.path)
+            _check_members(record, members, overlays)
             sidecar = _optional_sidecar(manifest_path_for(record.path))
-            prepared.append(_PreparedOriginal(record, sidecar, members))
+            prepared.append(_PreparedOriginal(record, sidecar, members, overlays))
         except (OSError, ValueError, TypeError) as error:
             failures.append((record.path, str(error)))
     return tuple(prepared), tuple(failures)
@@ -114,6 +118,8 @@ def _check_item(item, member_snapshot=None):
         raise OSError('The selected original changed during export')
     if _optional_sidecar(manifest_path_for(record.path)) != item.sidecar_identity:
         raise OSError('The audio manifest changed during export')
+    if overlay_members(record.path) != item.overlays:
+        raise OSError('The editable overlays changed during export')
     if member_snapshot and _member_signature(member_snapshot(record.path)) != _member_signature(item.members):
         raise OSError('Registered clip files changed during export')
 
@@ -131,17 +137,19 @@ def _handle_identity(handle):
 
 
 def _copy_primary(item, destination, cancel, owned):
-    record = item.record
-    expected = record.file_identity
+    return _copy_file(item.record.path, item.record.file_identity, destination, cancel, owned)
+
+
+def _copy_file(path, expected, destination, cancel, owned):
     digest = hashlib.sha256()
     total = 0
-    with open(record.path, 'rb') as source, open(destination, 'xb') as output:
+    with open(path, 'rb') as source, open(destination, 'xb') as output:
         owned[destination] = info_identity(os.fstat(output.fileno()))
         while True:
             _check_cancel(cancel)
             if (_handle_identity(source) != expected
                     or (total % (16 * _BLOCK_SIZE) == 0
-                        and media_file_identity(record.path) != expected)):
+                        and media_file_identity(path) != expected)):
                 raise OSError('The original changed while it was being copied')
             block = source.read(_BLOCK_SIZE)
             if not block:
@@ -154,7 +162,7 @@ def _copy_primary(item, destination, cancel, owned):
         if (total != expected['size'] or os.fstat(output.fileno()).st_size != expected['size']
                 or _handle_identity(source) != expected):
             raise OSError('The original copy is incomplete or changed')
-    if media_file_identity(record.path) != expected:
+    if media_file_identity(path) != expected:
         raise OSError('The original was replaced during copying')
     return digest.hexdigest()
 
@@ -268,6 +276,8 @@ def export_originals(records, directory, *, cancel=None, member_snapshot=None,
                 owned[package] = _folder_identity(package)
                 digest = _copy_primary(item, package / Path(item.record.path).name, cancel, owned)
                 _copy_manifest(item, package, digest, owned)
+                for source, identity in item.overlays.items():
+                    _copy_file(source, identity, package / Path(source).name, cancel, owned)
                 for path in owned:
                     if path.parent == package:
                         copied_stats[path] = media_file_identity(path)

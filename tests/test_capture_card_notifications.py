@@ -232,6 +232,26 @@ def test_popup_hold_duration_is_exactly_milliseconds(qtbot, hold_duration_ms):
     card._stop_display()
 
 
+def test_card_stays_on_primary_monitor_through_both_slides(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    monkeypatch.setenv('FTHR_CARD_SCREEN_NAME', 'auto')
+    card = capture_card.CaptureCard()
+    qtbot.addWidget(card)
+    card._show(None, hold_duration_ms=100)
+    screen = QApplication.primaryScreen()
+    bounds = card.frameGeometry()
+    assert screen.availableGeometry().contains(bounds)
+    assert card.slideOffset == card.width()
+    for ms in range(0, card._seq.duration(), 10):
+        card._seq.setCurrentTime(ms)
+        assert card.frameGeometry() == bounds
+        assert 0 <= card.slideOffset <= card.width()
+    card._seq.setCurrentTime(card._seq.duration())
+    assert card.slideOffset == card.width()
+    assert not card.isVisible()
+
+
 def test_repeated_popup_replaces_old_timers_without_hiding_new_card(qtbot):
     card = capture_card.CaptureCard()
     qtbot.addWidget(card)
@@ -283,3 +303,22 @@ def test_immediate_capture_card_shows_requested_settings(qtbot, monkeypatch):
     assert card._headline == 'CLIP CAPTURED'
     assert card._stats == [('30s', 'Clip length'), ('120 FPS', 'Framerate'), ('1080p', 'Resolution')]
     assert calls == [('clip_captured', {'compact': False})]
+def test_error_card_wraps_entire_game_capture_guidance(qtbot, monkeypatch):
+    from core.capture_startup_feedback import CaptureMethod
+    from PySide6.QtGui import QImage
+
+    monkeypatch.setattr(capture_card, '_notification_sounds_enabled', lambda: False)
+    card = capture_card.CaptureCard()
+    qtbot.addWidget(card)
+    guidance = CaptureMethod.OBS.starting_guidance(automatic=False)
+    card.show_error(guidance)
+    layout = card._wrapped_error
+    assert layout.text() == guidance
+    assert layout.lineCount() > 1
+    last = layout.lineAt(layout.lineCount() - 1)
+    assert last.textStart() + last.textLength() == len(guidance)
+    assert 33 + last.y() + last.height() < card._base_h
+    assert card._hold_duration_ms > 2400
+    image = QImage(card.size(), QImage.Format.Format_ARGB32)
+    card.render(image)
+    assert not image.isNull()

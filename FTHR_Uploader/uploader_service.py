@@ -42,7 +42,7 @@ def _validate_activation(
         receipt_path: Path,
         request: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
     if not receipt_path.is_file():
-        raise PermissionError('The Upload Extension has not been installed in FTHR Clips.')
+        raise PermissionError('The Upload Extension has not been installed in FTHRClips.')
     receipt = _read_object(receipt_path)
     if receipt.get('plugin_id') != PLUGIN_ID:
         raise PermissionError('Uploader activation belongs to a different package.')
@@ -61,7 +61,7 @@ def _validate_activation(
     settings = _read_object(settings_path) if settings_path.is_file() else {}
     if (str(request.get('action', '')) in _NETWORK_ACTIONS
             and not bool(settings.get('upload_enabled', False))):
-        raise PermissionError('The Upload Extension is disabled in FTHR Clips.')
+        raise PermissionError('The Upload Extension is disabled in FTHRClips.')
     return receipt, settings
 
 
@@ -80,7 +80,7 @@ def _require_provider_consent(
         request: dict[str, Any]) -> None:
     if provider == 'catbox':
         if settings.get('catbox_legal_accepted_version') != CATBOX_LEGAL_VERSION:
-            raise PermissionError('Accept Catbox’s legal policies in FTHR Clips first.')
+            raise PermissionError('Accept Catbox’s legal policies in FTHRClips first.')
         return
     if provider in {_CUSTOM_PROVIDER, 'sftp'}:
         return

@@ -1,4 +1,4 @@
-// FTHR Clips. GPL-3.0-only. Private libobs host for a single Minecraft window.
+// FTHR Clips. GPL-3.0-only. Private libobs host for a selected game window.
 #define NOMINMAX
 #include <windows.h>
 #include <dxgi1_2.h>
@@ -6,6 +6,8 @@
 #include <obs.h>
 #include <util/windows/window-helpers.h>
 #include <graphics-hook-info.h>
+#include "../FTHRclips/include/window_capture_identity.h"
+#include "../FTHRclips/include/windows_protected_capture_processes.h"
 #include <atomic>
 #include <filesystem>
 #include <string>
@@ -40,40 +42,46 @@ static BOOL CALLBACK check_title(HWND hwnd, LPARAM param) {
     }
     return TRUE;
 }
-static bool unique_title(HWND hwnd) {
-    TitleMatch match{hwnd, window_title(hwnd)};
-    return !match.title.empty() &&
+static bool unique_title(HWND hwnd, const std::wstring &title) {
+    TitleMatch match{hwnd, title};
+    return !title.empty() && title == window_title(hwnd) &&
         EnumWindows(check_title, reinterpret_cast<LPARAM>(&match)) && !match.duplicate;
 }
 
 struct Session {
     HWND window{};
-    DWORD pid{};
+    fthr::WindowCaptureIdentity identity;
     HANDLE parent{}, event{}, info_mapping{};
     Mailbox *box{};
     const volatile hook_info *info{};
     uint32_t width{}, height{};
     obs_source_t *source{};
+    std::wstring selection_title;
     std::atomic<bool> attached{false}, disconnected{false};
 
     bool target_alive() const {
-        DWORD owner = 0;
-        GetWindowThreadProcessId(window, &owner);
-        return owner == pid && WaitForSingleObject(parent, 0) == WAIT_TIMEOUT;
+        return identity.Matches(window) && WaitForSingleObject(parent, 0) == WAIT_TIMEOUT;
     }
+
+    bool stopping() const { return InterlockedCompareExchange(&box->stop, 0, 0) != 0; }
 
     // OBS's source picker is title-based. Verify the actual render window from
     // the pinned provider's read-only capture metadata before publishing frames.
     bool exact_surface() {
         if (!info) {
-            std::wstring name = SHMEM_HOOK_INFO + std::to_wstring(pid);
+            std::wstring name = SHMEM_HOOK_INFO + std::to_wstring(identity.ProcessId());
             info_mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, name.c_str());
             if (!info_mapping) return false;
             info = static_cast<const volatile hook_info *>(
                 MapViewOfFile(info_mapping, FILE_MAP_READ, 0, 0, sizeof(hook_info)));
             if (!info) { CloseHandle(info_mapping); info_mapping = nullptr; return false; }
         }
-        return info->window == HandleToULong(window) && info->cx && info->cy;
+        const auto render_window = info->window;
+        if (render_window && render_window != HandleToULong(window)) {
+            disconnected.store(true);
+            return false;
+        }
+        return render_window && info->cx && info->cy;
     }
     ~Session() {
         if (info) UnmapViewOfFile(const_cast<const hook_info *>(info));
@@ -83,7 +91,7 @@ struct Session {
 };
 static void hooked(void *opaque, calldata_t *) {
     auto &s = *static_cast<Session *>(opaque);
-    if (!s.target_alive() || !unique_title(s.window)) {
+    if (!s.target_alive() || !unique_title(s.window, s.selection_title)) {
         s.disconnected.store(true);
         return;
     }
@@ -96,7 +104,7 @@ static void unhooked(void *opaque, calldata_t *) {
 }
 static void frame(void *opaque, video_data *data) {
     auto &s = *static_cast<Session *>(opaque);
-    if (!s.attached.load() || s.disconnected.load() || !s.target_alive() ||
+    if (s.stopping() || !s.attached.load() || s.disconnected.load() || !s.target_alive() ||
         !s.exact_surface() || !data->data[0] || data->linesize[0] < s.width * 4 ||
         !obs_source_get_width(s.source) || !obs_source_get_height(s.source)) return;
     if (InterlockedCompareExchange(&s.box->state, 1, 0) != 0) return;
@@ -104,6 +112,10 @@ static void frame(void *opaque, video_data *data) {
     size_t stride = size_t(s.width) * 4;
     for (uint32_t y = 0; y < s.height; ++y)
         memcpy(dst + y * stride, data->data[0] + y * size_t(data->linesize[0]), stride);
+    if (!s.attached.load() || s.disconnected.load() || !s.target_alive() || !s.exact_surface()) {
+        InterlockedExchange(&s.box->state, 0);
+        return;
+    }
     InterlockedExchange(&s.box->state, 2);
     SetEvent(s.event);
 }
@@ -120,6 +132,18 @@ struct WindowName {
     dstr title{}, klass{}, exe{};
     ~WindowName() { dstr_free(&title); dstr_free(&klass); dstr_free(&exe); }
 };
+static bool eligible_window(HWND window, DWORD pid) {
+    const HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    std::wstring path(32768, L'\0');
+    DWORD length = static_cast<DWORD>(path.size());
+    const bool queried = QueryFullProcessImageNameW(process, 0, path.data(), &length);
+    CloseHandle(process);
+    if (!queried) return false;
+    path.resize(length);
+    return fthr::IsObsGameCaptureWindowEligible(window,
+        path.c_str() + (path.find_last_of(L'\\') + 1));
+}
 static uint32_t adapter_for(HWND window, bool &multiple_gpus) {
     ComPtr<IDXGIFactory1> factory;
     if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return 0;
@@ -147,15 +171,18 @@ static uint32_t adapter_for(HWND window, bool &multiple_gpus) {
 }
 static int capture(Session &s, const fs::path &dir, uint32_t fps, bool cursor) {
     WindowName id;
+    s.selection_title = window_title(s.window);
     ms_get_window_title(&id.title, s.window);
     ms_get_window_class(&id.klass, s.window);
-    if (!unique_title(s.window) || !ms_get_window_exe(&id.exe, s.window) || !id.title.array || !id.klass.array ||
-        (_stricmp(id.exe.array,"javaw.exe") && _stricmp(id.exe.array,"java.exe")) ||
-        (_stricmp(id.klass.array,"GLFW30") && _stricmp(id.klass.array,"LWJGL") &&
-         _stricmp(id.klass.array,"SDL_app")) ||
-        _strnicmp(id.title.array,"Minecraft",9) ||
-        ms_find_window(INCLUDE_MINIMIZED, WINDOW_PRIORITY_TITLE, id.klass.array,
-                       id.title.array, id.exe.array) != s.window) return 11;
+    if (!s.target_alive() || GetAncestor(s.window, GA_ROOT) != s.window ||
+        !eligible_window(s.window, s.identity.ProcessId()) || !id.title.array || !id.klass.array ||
+        !ms_get_window_exe(&id.exe, s.window)) return 11;
+    const auto selection_matches = [&] {
+        return s.target_alive() && unique_title(s.window, s.selection_title) &&
+            ms_find_window(INCLUDE_MINIMIZED, WINDOW_PRIORITY_TITLE, id.klass.array,
+                           id.title.array, id.exe.array) == s.window;
+    };
+    if (!selection_matches()) return 11;
 
     auto effects = (dir / "data/libobs").generic_u8string() + "/";
     obs_add_data_path(effects.c_str());
@@ -179,16 +206,16 @@ static int capture(Session &s, const fs::path &dir, uint32_t fps, bool cursor) {
     obs_post_load_modules();
     auto *settings = obs_data_create();
     const std::string suffix = ":" + escaped(id.klass.array) + ":" + escaped(id.exe.array);
-    auto name = escaped(id.title.array) + suffix;
+    const auto name = escaped(id.title.array) + suffix;
     obs_data_set_string(settings, "capture_mode", "window");
     obs_data_set_string(settings, "window", name.c_str());
     obs_data_set_int(settings, "priority", WINDOW_PRIORITY_TITLE);
-    // Java may render on a different GPU from the selected display on hybrid laptops.
+    // The game can render on a different GPU from the selected display.
     obs_data_set_bool(settings, "sli_compatibility", multiple_gpus);
     obs_data_set_bool(settings, "capture_cursor", cursor);
-    obs_data_set_bool(settings, "anti_cheat_hook", false);
+    // Inherit the pinned OBS source's default anti-cheat compatibility setting.
     obs_data_set_bool(settings, "limit_framerate", true);
-    s.source = obs_source_create_private("game_capture", "Minecraft", settings);
+    s.source = obs_source_create_private("game_capture", "FTHR Game Capture", settings);
     obs_data_release(settings);
     if (!s.source) return 14;
     auto *signals = obs_source_get_signal_handler(s.source);
@@ -196,31 +223,16 @@ static int capture(Session &s, const fs::path &dir, uint32_t fps, bool cursor) {
     signal_handler_connect(signals,"unhooked",unhooked,&s);
     auto *scene = obs_scene_create_private("Game");
     auto *item = scene ? obs_scene_add(scene, s.source) : nullptr;
-    if (item) {
+    if (item && selection_matches() && !s.stopping()) {
         vec2 bounds{}; bounds.x = float(s.width); bounds.y = float(s.height);
         obs_sceneitem_set_bounds_type(item, OBS_BOUNDS_SCALE_INNER);
         obs_sceneitem_set_bounds(item, &bounds);
         obs_set_output_source(0, obs_scene_get_source(scene));
         obs_add_raw_video_callback(nullptr, frame, &s);
-        while (!s.box->stop && !s.disconnected.load() && s.target_alive()) {
-            if (!s.attached.load()) {
-                dstr current{};
-                ms_get_window_title(&current, s.window);
-                const std::string title = current.array ? current.array : "";
-                dstr_free(&current);
-                if (title.empty() || !unique_title(s.window) ||
-                    ms_find_window(INCLUDE_MINIMIZED, WINDOW_PRIORITY_TITLE,
-                                   id.klass.array, title.c_str(), id.exe.array) != s.window)
-                    break;
-                auto latest = escaped(title.c_str()) + suffix;
-                if (latest != name) {
-                    auto *update = obs_data_create();
-                    obs_data_set_string(update, "window", latest.c_str());
-                    obs_source_update(s.source, update);
-                    obs_data_release(update);
-                    name = std::move(latest);
-                }
-            }
+        while (!s.stopping() && !s.disconnected.load() && s.target_alive()) {
+            // After attachment the PID and actual render HWND validate frames
+            // even when the game changes its title. End an ambiguous startup.
+            if (!s.attached.load() && !selection_matches()) break;
             if (WaitForSingleObject(s.parent, 75) != WAIT_TIMEOUT) break;
         }
         obs_remove_raw_video_callback(frame, &s);
@@ -230,26 +242,28 @@ static int capture(Session &s, const fs::path &dir, uint32_t fps, bool cursor) {
     signal_handler_disconnect(signals,"unhooked",unhooked,&s);
     if (scene) obs_scene_release(scene);
     obs_source_release(s.source);
-    return item && s.box->stop ? 0 : 15;
+    return s.stopping() ? 0 : 15;
 }
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 9) return 2;
-    uint64_t args[8]{};
-    for (int i=0; i<8; ++i) {
+    if (argc != 11) return 2;
+    uint64_t args[10]{};
+    for (int i=0; i<10; ++i) {
         wchar_t *end = nullptr;
         errno = 0; args[i] = wcstoull(argv[i+1], &end, 10);
         if (errno || !*argv[i+1] || *end || *argv[i+1] == L'-') return 2;
     }
     if (!args[4] || args[4]>16384 || !args[5] || args[5]>16384 ||
-        !args[6] || args[6]>1000 || args[7]>1) return 2;
+        !args[6] || args[6]>1000 || args[7]>1 ||
+        !args[8] || args[8]>MAXDWORD || !args[9] || args[9]>MAXDWORD) return 2;
     Session s;
     s.window = reinterpret_cast<HWND>(args[0]);
-    GetWindowThreadProcessId(s.window,&s.pid);
+    if (!s.identity.Bind(s.window) || !s.identity.HasProcessWatch() ||
+        s.identity.ProcessId() != args[8] || s.identity.ThreadId() != args[9]) return 3;
     s.event = reinterpret_cast<HANDLE>(args[2]); s.parent = reinterpret_cast<HANDLE>(args[3]);
     s.width = uint32_t(args[4]); s.height = uint32_t(args[5]);
     s.box = static_cast<Mailbox *>(MapViewOfFile(reinterpret_cast<HANDLE>(args[1]),
         FILE_MAP_WRITE, 0,0, sizeof(Mailbox) + size_t(s.width)*s.height*4));
-    if (!s.box || !s.pid || !s.target_alive()) return 3;
+    if (!s.box || !s.target_alive()) return 3;
     wchar_t path[32768]{};
     GetModuleFileNameW(nullptr,path,32768);
     auto dir=fs::path(path).parent_path();
@@ -259,6 +273,6 @@ int wmain(int argc, wchar_t **argv) {
         result = capture(s,dir,uint32_t(args[6]),args[7] != 0);
         obs_shutdown();
     }
-    if (result) { InterlockedExchange(&s.box->error,1); SetEvent(s.event); }
+    if (result) { InterlockedExchange(&s.box->error, result); SetEvent(s.event); }
     return result;
 }

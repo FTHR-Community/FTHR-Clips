@@ -3,7 +3,9 @@ import json
 import pytest
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).resolve().parent.parent / 'FTHR_UI'))
 
-from core.settings_manager import SettingsManager, clips_directory_from
+from core.settings_manager import (
+    TRASH_SOURCE_AFTER_EDITOR_EXPORT, SettingsManager, clips_directory_from,
+)
 
 
 def test_new_defaults_present(tmp_path, monkeypatch):
@@ -16,6 +18,7 @@ def test_new_defaults_present(tmp_path, monkeypatch):
     assert sm.get('recording_resolution') == 'source'
     assert sm.get('recording_bitrate_level') == 'medium'
     assert sm.get('error_notifications_enabled') is True
+    assert sm.get(TRASH_SOURCE_AFTER_EDITOR_EXPORT) is False
     assert sm.get('audio_capture_mode') == 'combined'
     expected_clips = (tmp_path / 'Videos' / 'FTHR Clips'
                       if sys.platform == 'win32'
@@ -44,6 +47,7 @@ def test_old_config_gets_new_defaults(tmp_path, monkeypatch):
     assert sm.get('encoder_preset') == 4
     assert sm.get('custom_bitrate_kbps') == 25_000
     assert sm.get('clip_length')    == 60   # existing value preserved
+    assert sm.get(TRASH_SOURCE_AFTER_EDITOR_EXPORT) is False
 
 
 def test_old_capture_quality_seeds_recording_profile(tmp_path, monkeypatch):

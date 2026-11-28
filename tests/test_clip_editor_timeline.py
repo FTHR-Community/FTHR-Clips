@@ -550,7 +550,8 @@ def test_multi_segment_export_uses_concat_and_applies_video_edits():
 
     assert 'trim=start=0.000000:end=2.000000' in joined
     assert 'trim=start=5.000000:end=8.000000' in joined
-    assert 'concat=n=2:v=1:a=0[vout]' in joined
+    assert 'concat=n=2:v=1:a=1[vout][concatclock];[concatclock]anullsink' in joined
+    assert [command[index + 1] for index, opt in enumerate(command) if opt == '-map'] == ['[vout]']
     assert 'crop=1920:1080:0:0' in joined
     assert 'hue=s=1.200' in joined
     assert 'scale=trunc(iw*0.7500/2)*2' in joined
@@ -616,8 +617,8 @@ def test_editor_history_undoes_and_redoes_segment_edits(qtbot):
         _on_seek_requested=lambda _pct: None,
     )
     for method_name in (
-            '_capture_editor_state', '_commit_editor_change',
-            '_restore_editor_state', '_update_history_controls',
+            '_capture_editor_state', '_commit_editor_change', '_record_editor_history',
+            '_restore_editor_state', '_restore_editor_history', '_update_history_controls',
             '_kept_segments_ms', '_undo', '_redo'):
         setattr(viewer, method_name, MethodType(getattr(ClipViewer, method_name), viewer))
 

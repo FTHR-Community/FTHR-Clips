@@ -47,7 +47,7 @@ class UploadRuntime:
             return False, (
                 f'{provider.title()} accepts files up to {limit // (1024 * 1024)} MB; '
                 f'this file is {actual / (1024 * 1024):.1f} MB. '
-                'Use Automatically compress in FTHR Clips.'), {}
+                'Use Automatically compress in FTHRClips.'), {}
         final_error = 'Upload failed.'
         # Never repeat SFTP authentication or an ambiguous commit automatically.
         delays = (None,) if provider == 'sftp' else (*_RETRY_DELAYS, None)

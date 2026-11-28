@@ -52,6 +52,10 @@ def setup_file_logging(*, startup_policy_result=None):
               f'{datetime.now():%Y-%m-%d %H:%M:%S} ({sys.platform}) =====')
         from core import diagnostics
         diagnostics.configure(log_file=log_file)
+        if sys.platform.startswith('linux'):
+            from core import crash_logging
+            crash_logging.enable_fault_handler(log_dir / 'fthr-crash.log')
+            crash_logging.install_qt_message_handler()
     except Exception as error:
         print(f'[Startup] File logging unavailable: {type(error).__name__}: {error}',
               file=sys.__stderr__ or sys.stderr)

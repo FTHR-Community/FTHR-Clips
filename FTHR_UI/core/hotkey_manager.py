@@ -1,6 +1,5 @@
-"""Global Windows shortcuts through passive Raw Input and native hotkeys."""
+"""Global shortcuts through Windows Raw Input, the Linux desktop portal, or compositor bindings."""
 import ctypes
-import keyboard
 import os
 import re
 import shlex
@@ -13,13 +12,17 @@ from PySide6.QtCore import QObject, Signal, QTimer, Qt
 import json
 from pathlib import Path
 
-from core import linux_runtime, linux_tools
+from core import linux_runtime, linux_tools, portal_shortcuts
 from core.save_trace import mark_save_trace
 
 
-_FTHR_HYPR_CONF = Path.home() / '.config' / 'hypr' / 'fthr-hotkeys.conf'
-_HYPR_CONF = Path.home() / '.config' / 'hypr' / 'hyprland.conf'
-
+_FTHR_HYPR_CONF    = Path.home() / '.config' / 'hypr' / 'fthr-hotkeys.conf'
+_HYPR_CONF         = Path.home() / '.config' / 'hypr' / 'hyprland.conf'
+_HYPR_LUA_CONF     = Path.home() / '.config' / 'hypr' / 'hyprland.lua'
+_HYPR_CUSTOM_LUA   = Path.home() / '.config' / 'hypr' / 'custom' / 'keybinds.lua'
+_FTHR_LUA_BEGIN    = '-- FTHR Clips hotkeys begin (managed)'
+_FTHR_LUA_END      = '-- FTHR Clips hotkeys end (managed)'
+_FTHR_LUA_MARKER   = _FTHR_LUA_BEGIN
 
 # Older builds stored each binding as ``{'keyboard': 'F9', 'controller': ...}``
 # and used the longer game-detection action names.  Keep the user's keyboard
@@ -39,6 +42,23 @@ _HOTKEY_ACTIONS = (
     # Appended last so existing Windows native IDs remain stable.
     'mark_highlight',
 )
+
+
+_ACTION_DESCRIPTIONS = {
+    'save_clip': 'Save clip',
+    'save_screenshot': 'Save screenshot',
+    'start_recording': 'Start recording',
+    'stop_recording': 'Stop recording',
+    'confirm_game_detection': 'Confirm detected game',
+    'dismiss_game_detection': 'Dismiss game detection',
+}
+
+
+def _action_description(action: str) -> str:
+    seconds = custom_clip_seconds(action)
+    if seconds is not None:
+        return f'Save {seconds}-second clip'
+    return _ACTION_DESCRIPTIONS.get(action, action.replace('_', ' ').capitalize())
 
 
 def custom_clip_action(seconds: int) -> str:
@@ -451,6 +471,8 @@ class HotkeyManager(QObject):
     dismiss_game_detection_triggered  = Signal()
     error_occurred = Signal(str, str, str)   # title, detail, level
     controller_buttons_changed = Signal(object)
+    desktop_bindings_changed = Signal(dict)
+    _HYPRLAND_SOCKET_ACTIONS = _HOTKEY_ACTIONS
 
     def __init__(self):
         super().__init__()
@@ -509,7 +531,13 @@ class HotkeyManager(QObject):
         self._controller_timer.setInterval(40)
         self._controller_timer.timeout.connect(self._poll_controller_buttons)
 
+        self._portal = None
+        self._portal_requested = {}
+        self.desktop_triggers = {}
+        self._portal_cleared = set()
         self._load_hotkeys()
+        if sys.platform != 'win32':
+            self._load_portal_cleared()
 
     def _load_hotkeys(self):
         """Load hotkeys from config file"""
@@ -599,7 +627,7 @@ class HotkeyManager(QObject):
             self.error_occurred.emit(
                 'HOTKEY SAVE FAILED',
                 'Could not save shortcut changes. The saved shortcuts were '
-                'left unchanged. Check that the FTHR settings folder is writable.'
+                'left unchanged. Check that the FTHRClips settings folder is writable.'
                 + (f' ({detail})' if detail else ''),
                 'warning',
             )
@@ -665,7 +693,10 @@ class HotkeyManager(QObject):
         # chord, restore the old working binding instead of saving a dead one.
         self.hotkeys[action] = key
         registered = self._register_action(action)
-        if sys.platform == 'win32' and not registered:
+        # Linux has no authoritative collision result: without a portal the
+        # compositor binds written after the save carry the key, so a failed
+        # registration there is not a reason to refuse the change.
+        if not registered and sys.platform == 'win32':
             self.hotkeys[action] = old_key
             self._register_action(action)
             return False
@@ -684,6 +715,10 @@ class HotkeyManager(QObject):
                 )
             return False
 
+        if sys.platform != 'win32':
+            self._note_portal_clear(action, key)
+            self._bind_portal_shortcuts()
+            self._apply_compositor_config()
         return True
 
     def configure_custom_clips(self, lengths, *, register=True):
@@ -724,26 +759,13 @@ class HotkeyManager(QObject):
             return True
         if sys.platform == 'win32':
             return self._register_windows_hotkey(action, key)
-        try:
-            if action == 'save_clip' or custom_clip_seconds(action) is not None:
-                callback = lambda: self._emit_action(action, source='keyboard')
-            else:
-                callback = signal.emit
-            keyboard.add_hotkey(key, callback)
-            if key not in self._registered_hotkeys:
-                self._registered_hotkeys.append(key)
+        # Linux: the desktop portal binds every action in one batch from
+        # register_all()/set_hotkey(). Without a portal backend the socket
+        # server plus compositor binds remain, so only flag the failure here.
+        if self._ensure_portal():
             return True
-        except Exception as error:
-            self._keyboard_failed = True
-            if sys.platform != 'linux':
-                print(f'Failed to register hotkey {key}: {error}')
-                self.error_occurred.emit(
-                    'HOTKEY REGISTRATION FAILED',
-                    f'Could not register "{key}" — it may be in use by another '
-                    'app. Pick a different key in Hotkey settings.',
-                    'warning',
-                )
-            return False
+        self._keyboard_failed = True
+        return False
 
     def _register_windows_hotkey(self, action: str, key: str) -> bool:
         """Observe one chord through an always-alive hidden Raw Input target."""
@@ -802,6 +824,229 @@ class HotkeyManager(QObject):
         self._windows_failed_actions.discard(action)
         print(f'[Hotkey] Registered Windows Raw Input shortcut {key} -> {action}')
         return True
+
+    @property
+    def portal_active(self) -> bool:
+        """A portal client exists; the session itself comes up asynchronously."""
+        return self._portal is not None
+
+    @property
+    def portal_ready(self) -> bool:
+        """CreateSession succeeded: binds and activations flow now."""
+        return self._portal is not None and self._portal.session_active
+
+    def _ensure_portal(self) -> bool:
+        if sys.platform == 'win32':
+            return False
+        if self._portal is not None:
+            return True
+        if self._hyprland_prefers_socket():
+            return False
+        if not portal_shortcuts.is_available():
+            return False
+        # The portal ties shortcuts to a desktop identity; give packaged
+        # builds one the first time they run.
+        has_entry = linux_runtime.ensure_desktop_entry()
+        portal = portal_shortcuts.PortalShortcuts(
+            self, app_id=linux_runtime.DESKTOP_ID if has_entry else '')
+        portal.activated.connect(self._on_portal_activated)
+        portal.bound.connect(self._on_portal_bound)
+        portal.session_ready.connect(
+            lambda: print('[Hotkey] Desktop portal session ready'))
+        portal.failed.connect(self._on_portal_failed)
+        if not portal.start():
+            portal.deleteLater()
+            return False
+        self._portal = portal
+        return True
+
+    @staticmethod
+    def uses_portal_shortcuts() -> bool:
+        """Linux desktops where hotkeys go through the GlobalShortcuts portal."""
+        return sys.platform != 'win32' and not HotkeyManager._hyprland_prefers_socket()
+
+    @staticmethod
+    def _hyprland_prefers_socket() -> bool:
+        """Hyprland keeps the socket path and the generated binds.
+
+        xdg-desktop-portal-hyprland implements GlobalShortcuts, but it binds
+        no keys by itself: the user would have to add `global` dispatcher
+        lines to hyprland.conf for every action. The generated binds over
+        the private socket already work there, so the portal is used only
+        when FTHR_FORCE_PORTAL_SHORTCUTS=1 asks for it (diagnostics).
+        """
+        if os.environ.get('FTHR_FORCE_PORTAL_SHORTCUTS') == '1':
+            return False
+        try:
+            from core.compositor import detect_compositor
+            return detect_compositor() == 'hyprland'
+        except Exception:
+            # Detection only consults environment variables; if it cannot
+            # run at all, the portal path is the safer default to try.
+            return False
+
+    def _bind_portal_shortcuts(self) -> None:
+        """Announce every action to the portal with the saved key as preference."""
+        if self._portal is None:
+            return
+        # Actions without a key are announced too so the desktop's shortcut
+        # editor lists them and the user can bind them there.
+        self._portal_requested = {
+            action: normalize_keyboard_combo(self.hotkeys.get(action, ''))
+            for action in self.hotkeys
+        }
+        self._portal.bind({
+            action: (_action_description(action), combo)
+            for action, combo in self._portal_requested.items()
+        })
+
+    def open_desktop_shortcut_settings(self) -> bool:
+        """Ask the desktop to show its own editor for our shortcuts."""
+        if self._portal is None:
+            return False
+        self._portal.configure()
+        return True
+
+    def _on_portal_activated(self, action: str) -> None:
+        if self._input_capture_depth > 0:
+            return
+        if action in self._portal_cleared:
+            # Cleared in FTHR; the desktop still delivers its old key.
+            return
+        self._emit_action(action, source='keyboard')
+
+    def _on_portal_bound(self, triggers: dict) -> None:
+        self.desktop_triggers = dict(triggers)
+        # Once the desktop knows a shortcut it keeps that key and ignores a
+        # new preference, so the compositor's answer is the truth. Adopt it
+        # and tell the user where the key is really changed.
+        kept = []
+        changed = False
+        for action, trigger in triggers.items():
+            if action not in self.hotkeys or not trigger:
+                continue
+            if action in self._portal_cleared:
+                continue
+            # KDE lists alternative triggers as "F9, Alt+S"; the first one is
+            # the primary key and the only one the hotkeys file can hold.
+            actual = normalize_keyboard_combo(trigger.split(',')[0])
+            requested = self._portal_requested.get(action, '')
+            if requested and actual != requested:
+                kept.append(f'{_action_description(action)}: {trigger}')
+            if actual != self.hotkeys.get(action, ''):
+                self.hotkeys[action] = actual
+                changed = True
+        if changed:
+            self._save_hotkeys()
+        self.desktop_bindings_changed.emit(self.desktop_triggers)
+        if kept:
+            self.error_occurred.emit(
+                'DESKTOP KEPT ITS SHORTCUT',
+                'Your desktop manages these keys and kept '
+                + ', '.join(kept)
+                + '. Change them in your desktop shortcut settings.',
+                'warning',
+            )
+
+    def _on_portal_failed(self, reason: str) -> None:
+        print(f'[Hotkey] Portal: {reason}')
+        if self._portal is not None and not self._portal.session_active:
+            # No session at all (typically a source run the portal cannot
+            # tie to a .desktop file): drop back to the socket instructions.
+            self._portal.stop()
+            self._portal.deleteLater()
+            self._portal = None
+            self._keyboard_failed = True
+            self._warn_if_linux_hotkeys_dead()
+            return
+        self.error_occurred.emit('GLOBAL HOTKEYS', reason, 'warning')
+
+    def _portal_cleared_file(self) -> Path:
+        return self.config_file.with_name('hotkeys-portal-cleared.json')
+
+    def _load_portal_cleared(self) -> None:
+        try:
+            with open(self._portal_cleared_file(), encoding='utf-8') as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return  # Nothing was ever cleared on this desktop.
+        except (OSError, ValueError) as exc:
+            print(f'[Hotkey] Ignoring unreadable cleared-shortcut list: {exc}')
+            return
+        if isinstance(data, list):
+            self._portal_cleared = {
+                a for a in data
+                if isinstance(a, str) and a in self.hotkeys and not self.hotkeys[a]}
+
+    def _note_portal_clear(self, action: str, key: str) -> None:
+        """Remember a clear so the desktop's retained key stays inert.
+
+        The GlobalShortcuts portal has no unbind call: the desktop keeps the
+        old key and still reports it in bind replies and activations. Keep
+        the clear in FTHR's hands until the user assigns a key again.
+        """
+        before = set(self._portal_cleared)
+        if key:
+            self._portal_cleared.discard(action)
+        elif self.desktop_triggers.get(action) or action in self._portal_requested:
+            self._portal_cleared.add(action)
+        if self._portal_cleared == before:
+            return
+        path = self._portal_cleared_file()
+        tmp = path.with_suffix('.json.tmp')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(sorted(self._portal_cleared), f)
+            os.replace(str(tmp), str(path))
+        except OSError as exc:
+            # The clear still holds for this session; only persistence failed.
+            print(f'[Hotkey] Could not save cleared-shortcut list: {exc}')
+
+    def _hyprland_bind_actions(self) -> list[str]:
+        """Socket actions that currently have a key assigned."""
+        custom = sorted((a for a in self.hotkeys if custom_clip_seconds(a) is not None),
+                        key=custom_clip_seconds)
+        return [a for a in (*self._HYPRLAND_SOCKET_ACTIONS, *custom)
+                if self.hotkeys.get(a, '')]
+
+    def _write_hyprland_lua_config(self, path: Path | None = None) -> bool:
+        """Add/update bindings in a Lua-based Hyprland custom keybind file.
+
+        Returns True when the file content changed.
+        """
+        # Resolve the default at call time, not at definition time, so the
+        # module path can be redirected (tests must never edit the real one).
+        path = _HYPR_CUSTOM_LUA if path is None else path
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            original = path.read_text() if path.exists() else ''
+            existing = original
+            begin = existing.find(_FTHR_LUA_BEGIN)
+            if begin >= 0:
+                end = existing.find(_FTHR_LUA_END, begin)
+                if end < 0:
+                    raise ValueError('incomplete FTHRClips Lua hotkey block; refusing to edit user config')
+                end += len(_FTHR_LUA_END)
+                existing = existing[:begin].rstrip() + existing[end:]
+            lines = [existing.rstrip(), '', _FTHR_LUA_BEGIN]
+            for action in self._hyprland_bind_actions():
+                key = self.hotkeys.get(action, '')
+                combo = ' + '.join(part.upper() for part in key.split('+'))
+                command = self.socket_command(action).replace('\\', '\\\\').replace('"', '\\"')
+                lines.append(
+                    f'hl.bind("{combo}", hl.dsp.exec_cmd("{command}"), '
+                    f'{{ description = "FTHRClips: {action}" }})')
+            lines.append(_FTHR_LUA_END)
+            text = '\n'.join(lines).rstrip() + '\n'
+            if text == original:
+                return False
+            path.write_text(text)
+            print(f'[Hotkey] Written Lua bindings to {path}')
+            return True
+        except (OSError, ValueError) as e:
+            print(f'[Hotkey] Failed to write Lua bindings: {e}')
+            return False
 
     def _register_action(self, action: str) -> bool:
         if custom_clip_seconds(action) is not None:
@@ -873,6 +1118,8 @@ class HotkeyManager(QObject):
                            for action in self.hotkeys)
             print('[Hotkey] Native Windows registrations '
                   f'{len(self._windows_hotkey_combos)}/{expected}')
+        if sys.platform != 'win32':
+            self._bind_portal_shortcuts()
         self._start_socket_server()
         self._apply_compositor_config()
         self._ensure_controller_polling()
@@ -940,7 +1187,7 @@ class HotkeyManager(QObject):
 
                 widget = _WindowsMessageTarget(self)
                 widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow, True)
-                widget.setWindowTitle('FTHR Background Input')
+                widget.setWindowTitle('FTHRClips Background Input')
                 widget.resize(1, 1)
                 widget.hide()
                 self._raw_input_widget = widget
@@ -1339,22 +1586,30 @@ class HotkeyManager(QObject):
         self._controller_active_actions = matching
 
     def _warn_if_linux_hotkeys_dead(self):
-        """Explain how to repair Linux hotkeys when direct input is unavailable."""
+        """The keyboard fallback may lack Linux input permissions. Compositor
+        socket binds need separate setup, so report when neither path is usable.
+        """
         if sys.platform == 'win32' or not getattr(self, '_keyboard_failed', False):
             return
+        if self._portal is not None:
+            return   # the desktop portal delivers activations
         comp = None
         try:
             from core.compositor import detect_compositor
             comp = detect_compositor()
         except Exception:
-            pass
+            pass  # Unknown desktop: fall through to the generic setup advice.
         if comp == 'hyprland':
-            return
+            return   # binds are auto-written; hotkeys work via the socket
+        # Be specific about which desktop this is and what to actually do.
+        # A vague warning here is why "hotkeys don't work" was the most common
+        # Linux report with no actionable follow-up.
         where = {
-            'kwin': 'KDE: System Settings -> Keyboard -> Shortcuts -> Add New -> Command or Script',
+            'kwin':  'KDE: System Settings -> Keyboard -> Shortcuts -> Add New -> Command or Script',
             'gnome': 'GNOME: Settings -> Keyboard -> Custom Shortcuts',
-            'x11': "your window manager's keybinding config",
+            'x11':   "your window manager's keybinding config",
         }.get(comp or '', "your desktop's custom-shortcut settings")
+
         if not linux_tools.available('nc'):
             self.error_occurred.emit(
                 'GLOBAL HOTKEYS UNAVAILABLE',
@@ -1363,9 +1618,11 @@ class HotkeyManager(QObject):
                 'error',
             )
             return
+
         self.error_occurred.emit(
             'GLOBAL HOTKEYS NEED MANUAL SETUP',
-            'Direct key capture needs root on Linux and is disabled by design. '
+            'This desktop has no GlobalShortcuts portal, and FTHRClips never '
+            'reads input devices directly. '
             f'Bind a key in {where} to this command:    '
             f'{self.socket_command("save_clip")}',
             'warning',
@@ -1373,32 +1630,43 @@ class HotkeyManager(QObject):
 
     @staticmethod
     def _to_hyprland_bind(key: str) -> tuple[str, str]:
-        """Convert key syntax to a Hyprland modifier/key pair."""
+        """Convert key syntax to a Hyprland modifier/key pair.
+
+        For example, ctrl+shift+s becomes ('CTRL SHIFT', 'S').
+        """
         parts = key.split('+')
         if len(parts) == 1:
             return '', parts[0]
-        mods = ' '.join(part.upper() for part in parts[:-1])
-        final_key = parts[-1].upper() if len(parts[-1]) == 1 else parts[-1]
-        return mods, final_key
+        mods = ' '.join(p.upper() for p in parts[:-1])
+        k    = parts[-1].upper() if len(parts[-1]) == 1 else parts[-1]
+        return mods, k
 
     def socket_command(self, action: str) -> str:
-        """Build the command shared by compositor binds and setup instructions."""
+        """Build the shell command shared by compositor binds and setup instructions.
+
+        Resolve both the private socket path and the absolute nc executable path.
+        """
         nc = linux_tools.path('nc') or 'nc'
         sock = getattr(self, '_socket_path', None)
         if not sock:
             try:
                 sock = linux_runtime.hotkey_socket_path(create_dir=False)
-            except Exception as error:
-                print(f'[Hotkey] Cannot determine socket path: {error}')
+            except Exception as exc:
+                print(f'[Hotkey] Cannot determine socket path: {exc}')
                 sock = '<socket unavailable>'
         return f'echo -n "{action}" | {nc} -U {sock}'
 
     def setup_instructions(self, compositor: str) -> str:
         """Return compositor instructions built from the real private socket."""
+        # Keep this helper usable with side-effect-free stand-ins in diagnostics
+        # and documentation tests; socket_command itself remains the canonical
+        # command builder for real HotkeyManager instances.
+        command_builder = getattr(self, 'socket_command', None)
+        if not callable(command_builder):
+            command_builder = lambda action: HotkeyManager.socket_command(self, action)
         commands = {
-            action: self.socket_command(action)
-            for action in ('save_clip', 'save_screenshot', 'mark_highlight')
-            if self.hotkeys.get(action, '')
+            action: command_builder(action)
+            for action in ('save_clip', 'save_screenshot')
         }
         if compositor == 'kwin':
             heading = 'KDE: System Settings -> Keyboard -> Shortcuts -> Add New -> Command or Script'
@@ -1413,75 +1681,94 @@ class HotkeyManager(QObject):
         return heading + '\n\n' + '\n'.join(rendered)
 
     def _build_bind_line(self, action: str) -> str:
-        key = self.hotkeys.get(action, '')
-        mod, final_key = self._to_hyprland_bind(key)
-        return f'bind = {mod}, {final_key}, exec, {self.socket_command(action)}'
+        key       = self.hotkeys.get(action, '')
+        mod, k    = self._to_hyprland_bind(key)
+        return f'bind = {mod}, {k}, exec, {self.socket_command(action)}'
 
-    def _write_hyprland_config(self) -> None:
-        """Write ~/.config/hypr/fthr-hotkeys.conf with current hotkeys."""
+    def _write_hyprland_config(self) -> bool:
+        """Write ~/.config/hypr/fthr-hotkeys.conf; True when content changed."""
         lines = [
             '# FTHRClips hotkeys — auto-generated, do not edit manually.',
             '# Change hotkeys inside FTHRClips → Hotkeys menu.',
-            self._build_bind_line('save_clip'),
-            self._build_bind_line('save_screenshot'),
+            *(self._build_bind_line(a) for a in self._hyprland_bind_actions()),
+            '',
         ]
-        if self.hotkeys.get('mark_highlight', ''):
-            lines.append(self._build_bind_line('mark_highlight'))
-        lines.append('')
-        temporary = _FTHR_HYPR_CONF.with_suffix('.conf.tmp')
+        text = '\n'.join(lines)
+        tmp = _FTHR_HYPR_CONF.with_suffix('.conf.tmp')
         try:
-            _FTHR_HYPR_CONF.parent.mkdir(parents=True, exist_ok=True)
-            temporary.write_text('\n'.join(lines))
-            os.replace(str(temporary), str(_FTHR_HYPR_CONF))
-            print(f'[Hotkey] Written {_FTHR_HYPR_CONF}')
-        except Exception as error:
-            print(f'[Hotkey] Failed to write Hyprland config: {error}')
             try:
-                temporary.unlink(missing_ok=True)
+                if _FTHR_HYPR_CONF.read_text() == text:
+                    return False
             except OSError:
-                pass
+                pass  # No readable previous file: write a fresh one below.
+            _FTHR_HYPR_CONF.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(text)
+            os.replace(str(tmp), str(_FTHR_HYPR_CONF))
+            print(f'[Hotkey] Written {_FTHR_HYPR_CONF}')
+            return True
+        except Exception as e:
+            print(f'[Hotkey] Failed to write Hyprland config: {e}')
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass  # The write failure is already logged; a stray tmp is harmless.
+            return False
 
     def _ensure_hyprland_source(self) -> None:
-        """Add a source line to hyprland.conf if it is not already present."""
+        """Add a source line to hyprland.conf if it doesn't already exist.
+
+        Skipped if the user already has fthr_hotkey.sock bind lines directly
+        in hyprland.conf — we don't want to add a second set of binds.
+        """
         if not _HYPR_CONF.exists():
             return
         try:
             content = _HYPR_CONF.read_text()
         except Exception:
-            return
-        if 'fthr-hotkeys.conf' in content or 'fthr_hotkey.sock' in content:
+            return  # No readable hyprland.conf: never create or edit one blindly.
+        # Already sourced, or user has manual FTHR binds — either way, skip.
+        if ('fthr-hotkeys.conf' in content or 'fthr_hotkey.sock' in content
+                or 'hotkey.sock' in content):
             return
         source_line = f'\n# FTHRClips hotkeys (auto-added)\nsource = {_FTHR_HYPR_CONF}\n'
         try:
-            with open(_HYPR_CONF, 'a') as stream:
-                stream.write(source_line)
+            with open(_HYPR_CONF, 'a') as f:
+                f.write(source_line)
             print(f'[Hotkey] Added source line to {_HYPR_CONF}')
-        except Exception as error:
-            print(f'[Hotkey] Could not add source line to {_HYPR_CONF}: {error}')
+        except Exception as e:
+            print(f'[Hotkey] Could not add source line: {e}')
 
     def _apply_compositor_config(self) -> None:
-        """Write and apply the Hyprland configuration on Linux."""
+        """Write compositor config and apply live. Hyprland only for now."""
         if sys.platform == 'win32':
             return
         try:
             from core.compositor import detect_compositor
-            compositor = detect_compositor()
+            comp = detect_compositor()
         except Exception:
+            return  # Unknown desktop: compositor binds are Hyprland-only.
+        if comp != 'hyprland':
             return
-        if compositor != 'hyprland':
-            return
-        self._write_hyprland_config()
-        self._ensure_hyprland_source()
-        if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+        if _HYPR_CUSTOM_LUA.exists() or _HYPR_LUA_CONF.exists():
+            changed = self._write_hyprland_lua_config()
+        else:
+            changed = self._write_hyprland_config()
+            self._ensure_hyprland_source()
+        # A full `hyprctl reload`, run only when the generated file changed.
+        if changed and os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
             def _reload():
                 try:
                     hyprctl = linux_tools.path('hyprctl')
                     if not hyprctl:
-                        raise FileNotFoundError(linux_tools.missing_message('hyprctl'))
-                    subprocess.run([hyprctl, 'reload'], capture_output=True, timeout=5)
+                        raise FileNotFoundError(
+                            linux_tools.missing_message('hyprctl'))
+                    subprocess.run(
+                        [hyprctl, 'reload'],
+                        capture_output=True, timeout=5,
+                    )
                     print('[Hotkey] Hyprland config reloaded.')
-                except Exception as error:
-                    print(f'[Hotkey] hyprctl reload failed: {error}')
+                except Exception as e:
+                    print(f'[Hotkey] hyprctl reload failed: {e}')
                     self.error_occurred.emit(
                         'HOTKEY CONFIG ERROR',
                         'Hyprland config reload failed. Re-apply manually in Hotkey settings.',
@@ -1493,6 +1780,8 @@ class HotkeyManager(QObject):
     def _start_socket_server(self):
         """Listen on the private hotkey socket for compositor bind commands."""
         if sys.platform == 'win32' or not hasattr(socket, 'AF_UNIX'):
+            return
+        if self._socket_running:
             return
         legacy = linux_runtime.cleanup_legacy_socket()
         if legacy:
@@ -1604,14 +1893,6 @@ class HotkeyManager(QObject):
     def _unregister_keyboard_action(self, action: str, key: str | None) -> None:
         if sys.platform == 'win32':
             self._unregister_windows_hotkey(action)
-            return
-        registered = getattr(self, '_registered_hotkeys', [])
-        if key and key in registered:
-            try:
-                keyboard.remove_hotkey(key)
-                registered.remove(key)
-            except Exception as error:
-                print(f'[Hotkey] Fallback unregister failed key={key}: {error}')
 
     def _unregister_keyboard_hotkeys(self):
         """Remove only process-wide keyboard registrations, retaining sockets."""
@@ -1622,13 +1903,6 @@ class HotkeyManager(QObject):
             self._raw_keyboard_modifiers = 0
             self._raw_keyboard_down.clear()
             self._raw_keyboard_devices.clear()
-            return
-        for key in getattr(self, '_registered_hotkeys', []):
-            try:
-                keyboard.remove_hotkey(key)
-            except Exception as error:
-                print(f'[Hotkey] Fallback unregister failed key={key}: {error}')
-        self._registered_hotkeys.clear()
 
     def unregister_all(self):
         """Unregister keyboard and controller hotkeys."""
@@ -1640,6 +1914,9 @@ class HotkeyManager(QObject):
         """Clean up hotkeys on exit"""
         self._closed = True
         self.unregister_all()
+        if self._portal is not None:
+            self._portal.stop()
+            self._portal = None
         if _USER32 is not None and self._raw_keyboard_registered:
             device = _RAWINPUTDEVICE(RAW_KEYBOARD_USAGE[0], RAW_KEYBOARD_USAGE[1],
                                      RIDEV_REMOVE, None)

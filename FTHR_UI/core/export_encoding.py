@@ -1,9 +1,11 @@
 """Editor/share encoding policy. Hardware is verified with the actual options."""
 from __future__ import annotations
 
+import os
+import re
 import subprocess
 import threading
-import re
+from itertools import pairwise
 
 from core.ffmpeg_tools import (
     _NO_WINDOW, _sdr_color_args, _seekable_video_args, software_video_args,
@@ -13,6 +15,12 @@ from core.ffmpeg_tools import (
 QUALITY_OPTIONS = (('Very fast', 'fast'), ('High quality', 'quality'),
                    ('Lossless · MKV', 'lossless'))
 VIDEO_PLACEHOLDER = ['-c:v', 'fthr_export_encoder']
+# NVENC can reject 128x128 even when the same settings work for real clips.
+_HARDWARE_PROBE_SOURCE = 'color=s=320x240:r=30'
+_HARDWARE_VIDEO_ENCODERS = {
+    'h264_nvenc', 'h264_amf', 'h264_qsv', 'hevc_nvenc', 'hevc_qsv', 'hevc_amf',
+}
+_CPU_HEAVY_PICTURE_EFFECT = re.compile(r'(?:^|[,;\]])\s*(?:curves|unsharp)=')
 _working = {}
 _probe_lock = threading.Lock()
 
@@ -22,7 +30,7 @@ def hdr_safe_template(template):
     safe = {'crop', 'scale', 'setsar', 'setdar', 'fps', 'trim', 'setpts',
             'concat', 'split', 'null', 'asplit', 'atrim', 'asetpts', 'amix',
             'volume', 'alimiter', 'aformat', 'aresample', 'atempo', 'asetrate',
-            'anull', 'pan', 'adelay', 'apad'}
+            'anull', 'anullsrc', 'anullsink', 'pan', 'adelay', 'apad'}
     for i, flag in enumerate(template[:-1]):
         if flag not in {'-vf', '-filter_complex'}:
             continue
@@ -54,7 +62,7 @@ def choose_hdr_video_args(ffmpeg, color, quality='quality', cancel=None):
         if works is None:
             result = run_media_process(
                 [ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
-                 'color=s=128x128:r=30,format=p010le', '-frames:v', '2',
+                 f'{_HARDWARE_PROBE_SOURCE},format=p010le', '-frames:v', '2',
                  *args, '-f', 'null', '-'], cancel, timeout_seconds=8)
             if cancel.is_set():
                 return None
@@ -121,7 +129,7 @@ def choose_video_args(ffmpeg, quality='quality', bitrate=None, hardware=True, ca
                     try:
                         works = subprocess.run(
                             [ffmpeg, '-v', 'error', '-f', 'lavfi', '-i',
-                             'color=s=128x128:r=30', '-frames:v', '1', *args,
+                             _HARDWARE_PROBE_SOURCE, '-frames:v', '1', *args,
                              '-f', 'null', '-'], stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, timeout=8, **_NO_WINDOW,
                         ).returncode == 0
@@ -137,11 +145,19 @@ def choose_video_args(ffmpeg, quality='quality', bitrate=None, hardware=True, ca
 
 def encode_command(template, args, quality):
     command = list(template)
+    filter_threads = '2'
     if 'fthr_export_encoder' in command:
         index = command.index('fthr_export_encoder') - 1
         command[index:index + 2] = args
-    # Limit decoder/filter/encoder CPU work even with a hardware encoder.
-    command[1:1] = ['-threads', '2', '-filter_threads', '2', '-filter_complex_threads', '2']
+        if (len(args) > 1 and args[1] in _HARDWARE_VIDEO_ENCODERS
+                and (os.cpu_count() or 0) >= 8
+                and any(_CPU_HEAVY_PICTURE_EFFECT.search(graph)
+                        for flag, graph in pairwise(command)
+                        if flag in {'-vf', '-filter_complex'})):
+            # Curves and sharpening still run on the CPU with hardware encoding.
+            filter_threads = '4'
+    command[1:1] = ['-threads', '2', '-filter_threads', filter_threads,
+                    '-filter_complex_threads', filter_threads]
     # An edited export no longer has the original capture-to-playback mapping.
     # Preserve provenance only in the dedicated, timeline-aware merge writer.
     command[-1:-1] = ['-threads:v', '2', '-metadata', 'fthr_capture_timeline=']

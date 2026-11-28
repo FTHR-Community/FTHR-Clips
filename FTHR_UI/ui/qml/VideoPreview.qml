@@ -19,6 +19,7 @@ Rectangle {
     property vector4d cropArea: Qt.vector4d(0, 0, 1, 1)
     property string cropLabel: ""
     property alias videoSink: video.videoSink
+    readonly property rect displayRect: Qt.rect(display.x, display.y, display.width, display.height)
     signal shaderFailed()
 
     Item {

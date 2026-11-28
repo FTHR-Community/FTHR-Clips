@@ -600,8 +600,11 @@ class GameProfilesWidget(QWidget):
         # Only errors interrupt the otherwise minimal profile list.
         status = QHBoxLayout()
         self._state_label = self._label()
-        self._state_label.hide()
         status.addWidget(self._state_label, 1)
+        self._status_details = self._button('Technical details')
+        self._status_details.clicked.connect(self._show_status_details)
+        status.addWidget(self._status_details)
+        self._hide_status()
         self.reload_button = self._button('Reload profiles')
         self.reload_button.hide()
         self.reload_button.clicked.connect(self._reload_catalog)
@@ -781,7 +784,7 @@ class GameProfilesWidget(QWidget):
 
     def _show_library(self):
         self._flow.setCurrentWidget(self._library_page)
-        self._state_label.hide()
+        self._hide_status()
         self.reload_button.setVisible(self._future_catalog)
         self.new_button.setFocus()
         self._resize_flow()
@@ -800,7 +803,7 @@ class GameProfilesWidget(QWidget):
     def _begin_add_profile(self):
         if self._catalog is None or self._future_catalog or not self._resolve_draft():
             return
-        self._state_label.hide()
+        self._hide_status()
         self.manual_path_edit.clear()
         self._source_tabs.setCurrentIndex(0)
         self._flow.setCurrentWidget(self._app_page)
@@ -809,7 +812,7 @@ class GameProfilesWidget(QWidget):
 
     def _source_changed(self, index):
         self._source_pages.setCurrentIndex(index)
-        self._state_label.hide()
+        self._hide_status()
         self._sync_actions()
         if index == 1 and sys.platform == 'win32':
             self.refresh_windows_requested.emit()
@@ -846,7 +849,7 @@ class GameProfilesWidget(QWidget):
     def _open_profile(self, *_args):
         if self._draft is None or self._future_catalog:
             return
-        self._state_label.hide()
+        self._hide_status()
         self._flow.setCurrentWidget(self._editor_page)
         self._section_tabs.setCurrentIndex(0)
         self._show_section(0)
@@ -905,13 +908,11 @@ class GameProfilesWidget(QWidget):
         self._draft_is_new = False
         self._dirty = False
         self._rebuild_rows()
-        if self._future_catalog:
-            self._state_label.setText(f'Profile catalog unavailable: {self._catalog_error}')
-            self._state_label.setStyleSheet(label_body(Colors.ERROR, Fonts.SIZE_LABEL))
-        else:
-            self._state_label.clear()
         self._show_library()
-        self._state_label.setVisible(self._future_catalog)
+        if self._future_catalog:
+            self._show_error(
+                'Profile catalog unavailable. Select Reload profiles to try again.',
+                detail=self._catalog_error, details_title='Profile catalog unavailable')
         self._sync_actions()
 
     def _reload_catalog(self):
@@ -1082,7 +1083,7 @@ class GameProfilesWidget(QWidget):
         self._sync_actions()
         self._section_tabs.setCurrentIndex(0)
         self._show_section(0)
-        self._state_label.hide()
+        self._hide_status()
         self._name_edit.setFocus()
         self._name_edit.selectAll()
 
@@ -1118,7 +1119,9 @@ class GameProfilesWidget(QWidget):
                     'or the disk write failed. Your profile list is unchanged.')
                 return
         except (ProfileDataError, ProfileValidationError, OSError, ValueError, TypeError) as exc:
-            self._show_error(f'Profile could not be deleted: {exc}')
+            self._show_error(
+                'Profile could not be deleted. Reload profiles before trying again.',
+                detail=str(exc), details_title='Could not delete profile')
             return
         self._catalog = candidate
         self._draft = None
@@ -1147,8 +1150,14 @@ class GameProfilesWidget(QWidget):
                     'Profile could not be saved. The catalog may have changed '
                     'or the disk write failed. Draft kept for review.')
                 return False
-        except (ProfileDataError, ProfileValidationError, OSError, ValueError, TypeError) as exc:
-            self._show_error(f'Profile was not saved: {exc}')
+        except ProfileValidationError as exc:
+            self._show_error(f'Profile could not be saved. Review the profile and try again. {exc}')
+            return False
+        except (ProfileDataError, OSError, ValueError, TypeError) as exc:
+            self._show_error(
+                'Profile could not be saved. Your draft is still open. Check that the '
+                'settings folder is writable, then try saving again.',
+                detail=str(exc), details_title='Could not save profile')
             return False
         self._catalog = candidate
         saved_id = profile_data['id']
@@ -1586,18 +1595,31 @@ class GameProfilesWidget(QWidget):
             return
         self._load_catalog()
 
-    def _show_error(self, message: str):
+    def _hide_status(self):
+        self._state_label.hide()
+        self._status_details.hide()
+        self._status_detail = ''
+
+    def _show_status_details(self):
+        FthrMessageDialog.warning(
+            self, self._status_details_title, self._status_detail, plain_text=True)
+
+    def _show_error(self, message: str, *, detail: str = '', details_title: str = ''):
+        self._status_detail = detail
+        self._status_details_title = details_title
+        self._status_details.setVisible(bool(detail))
         self._state_label.setText(str(message))
         self._state_label.show()
-        self._state_label.setStyleSheet(label_body(Colors.ERROR, Fonts.SIZE_LABEL))
+        set_theme_style(self._state_label, lambda: label_body(Colors.ERROR, Fonts.SIZE_LABEL))
         if self._flow.currentWidget() is not self._app_page:
             self._write_failed = True
             self.reload_button.show()
 
     def _show_info(self, message: str):
+        self._hide_status()
         self._state_label.setText(str(message))
         self._state_label.show()
-        self._state_label.setStyleSheet(label_body(Colors.SUCCESS, Fonts.SIZE_LABEL))
+        set_theme_style(self._state_label, lambda: label_body(Colors.SUCCESS, Fonts.SIZE_LABEL))
 
     def _sync_actions(self):
         ready = self._catalog is not None and not self._future_catalog

@@ -7,7 +7,7 @@ from ui.timeline_segments import TimelineSegment
 from ui.editor_timeline import TrimSlider
 from ui.editor_layout import AUDIO_LANE_HEIGHT, audio_lane_capacity
 from ui.editor_state import (
-    EditorSnapshot, _MAX_STRETCH_PIXELS, _bound_stretch_size,
+    EditorSnapshot, OverlayPositionChange, OverlayRemoval, _MAX_STRETCH_PIXELS, _bound_stretch_size,
     _editor_snapshot_from_draft, _editor_snapshot_to_draft,
     _stretch_axis_limits, _stretch_preview_ratio, _valid_stretch_size,
 )
@@ -39,7 +39,7 @@ from core.library_ownership import (
 from core.library_tags import format_tags_text, parse_tags_text
 from core.highlight_markers import decode_highlight_markers, marker_dicts
 from core.capture_highlights import media_identity, read_capture_highlights
-from core.settings_manager import clips_directory_from
+from core.settings_manager import TRASH_SOURCE_AFTER_EDITOR_EXPORT, clips_directory_from
 from core.ffmpeg_playback import (
     FFmpegPlaybackController, PlaybackError, discover_playback_sources, probe_audio_streams,
 )
@@ -149,7 +149,9 @@ def _run_bounded_validation(process, cancel_event: threading.Event | None,
 
 
 def _validate_export_output(path: Path, ffmpeg: str,
-                            cancel_event: threading.Event | None = None) -> None:
+                            cancel_event: threading.Event | None = None, *,
+                            expected_duration: float | None = None,
+                            source_fps: float = 0.0) -> None:
     """Probe media and decode one frame, both with bounded child ownership."""
 
     probe = get_ffprobe_exe()
@@ -169,15 +171,36 @@ def _validate_export_output(path: Path, ffmpeg: str,
                for stream in streams if isinstance(stream, dict)):
         raise RuntimeError('Export has no video stream')
 
+    command = [ffmpeg, '-v', 'error', '-i', str(path), '-map', '0:v:0']
+    validation_timeout = 15.0
+    if expected_duration is None:
+        command += ['-frames:v', '1']
+    else:
+        # A truncated MP4 can still expose its original duration in container
+        # metadata and decode its first frame. Verify the actual video extent.
+        command[1:1] = ['-xerror', '-progress', 'pipe:1', '-nostats']
+        validation_timeout = min(3600., max(30., expected_duration * 4))
     checked_process = subprocess.Popen(
-        [ffmpeg, '-v', 'error', '-i', str(path), '-map', '0:v:0',
-         '-frames:v', '1', '-f', 'null', '-'],
+        [*command, '-f', 'null', '-'],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
         encoding='utf-8', errors='replace', **_NO_WINDOW)
-    _checked_stdout, checked_stderr = _run_bounded_validation(
-        checked_process, cancel_event)
+    checked_stdout, checked_stderr = _run_bounded_validation(
+        checked_process, cancel_event, validation_timeout)
     if checked_process.returncode != 0:
         raise RuntimeError(checked_stderr.strip() or 'first-frame decode failed')
+    if expected_duration is not None:
+        fields = dict(line.split('=', 1) for line in checked_stdout.splitlines() if '=' in line)
+        try:
+            decoded_frames = int(fields.get('frame', '0'))
+            decoded_seconds = int(fields['out_time_us']) / 1_000_000
+        except (ValueError, KeyError) as error:
+            raise RuntimeError('Export verification could not measure the decoded video') from error
+        tolerance = min(.4, max(.15, 3 / source_fps)) if source_fps > 0 else .25
+        if (decoded_frames < 1 or decoded_seconds <= 0
+                or abs(decoded_seconds - expected_duration) > tolerance):
+            raise RuntimeError(
+                f'The export decoded {decoded_seconds:.2f} seconds, '
+                f'but the edit requires {expected_duration:.2f} seconds')
 
 
 os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
@@ -210,6 +233,7 @@ from ui.style import (
     ThemedDropdownButton, WheelSafeComboBox,
 )
 from ui.dialogs import FthrInputDialog, FthrMessageDialog, install_fthr_titlebar
+from ui.error_bar import ErrorBar
 
 
 
@@ -1222,6 +1246,7 @@ class LiveVideoPreview(CropPreviewOverlay):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.video_sink = QVideoSink(self)
         self.video_sink.videoFrameChanged.connect(self._on_video_frame)
+        self.editable_overlays = None
         self._frame_image = QImage()
         self._poster_image = QImage()
         self._frame_serial = 0
@@ -1352,6 +1377,8 @@ class LiveVideoPreview(CropPreviewOverlay):
     def set_playback_clock(self, position_ms: int | float | None) -> None:
         self._playback_clock_ms = (
             None if position_ms is None else float(position_ms))
+        if self.editable_overlays is not None and position_ms is not None:
+            self.editable_overlays.seek(position_ms)
 
     def set_latest_video_pts(self, timestamp_ms: int | float | None) -> None:
         self._latest_video_pts_ms = (
@@ -2038,7 +2065,6 @@ class LiveVideoPreview(CropPreviewOverlay):
 
 
 
-
 class StretchOverlay(QWidget):
     """Crop-aware preview that visibly stretches as either edge is dragged."""
 
@@ -2427,12 +2453,12 @@ class _DragZone(QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._file_path:
-            self._drag_start = event.pos()
+            self._drag_start = event.position().toPoint()
 
     def mouseMoveEvent(self, event):
-        if not self._file_path or not self._drag_start:
+        if not self._file_path or self._drag_start is None:
             return
-        if (event.pos() - self._drag_start).manhattanLength() < 10:
+        if (event.position().toPoint() - self._drag_start).manhattanLength() < 10:
             return
         self._drag_start = None
         drag = QDrag(self)
@@ -2473,7 +2499,7 @@ class CropDialog(QDialog):
         self._frame_worker = None
         self.destroyed.connect(self._frame_cancelled.set)
 
-        self.setWindowTitle('FTHR — set crop')
+        self.setWindowTitle('FTHRClips — set crop')
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
         self.setModal(True)
         self.setMinimumSize(620, 400)
@@ -2916,6 +2942,7 @@ class ShareWindow(QDialog):
 
     _export_sig  = Signal(bool, str)
     _plan_sig = Signal(str)
+    _status_sig = Signal(str)
     export_error = Signal(str, str, str)   # title, detail, level
 
     def __init__(self, clip_path: str, start_s: float, end_s: float,
@@ -2935,11 +2962,12 @@ class ShareWindow(QDialog):
                  limiter_enabled: bool = True,
                  stretch_size: tuple[int, int] | None = None,
                  audio_silences: tuple[tuple[float, float], ...] = (),
-                 source_audio_silences=None):
+                 source_audio_silences=None, overlay_export=None):
         super().__init__(parent,
                          Qt.WindowType.FramelessWindowHint |
                          Qt.WindowType.Dialog)
         self._clip_path          = clip_path
+        self._overlay_export     = overlay_export
         self.clip_path           = clip_path  # shared editor command builder
         self._start_s            = start_s
         self._end_s              = end_s
@@ -2952,15 +2980,14 @@ class ShareWindow(QDialog):
         self._stretch_size       = stretch_size
         self._speed_rate         = _normalise_speed(speed_rate)
         self._preserve_pitch     = bool(preserve_pitch)
-        self._settings           = settings_info
+        self._settings           = dict(settings_info)
         self._watermark_enabled  = bool(
             settings_info.get('watermark_enabled', False))
         self._export_path        = None
-        self._pending_export_out = None  # set before Popen, cleared after success
-        self._proc               = None
         self._export_job         = None
         self._export_thread      = None
         self._export_cancel      = threading.Event()
+        self.destroyed.connect(self._export_cancel.set)
         self._cancelled          = False
         self._win_drag_pos       = None
         self._export_preset = export_preset or (
@@ -2973,17 +3000,18 @@ class ShareWindow(QDialog):
         self._master_volume = master_volume
         self._limiter_enabled = limiter_enabled
         self._playback_sources = tuple(playback_sources)
-        self._preserve_tracks = not discord_mode
+        from core.playback_mix_model import AudioExportInputs
+        self._audio_inputs = AudioExportInputs.capture(self._playback_sources)
         # Clip-local semantic keys and FFmpeg audio-stream positions. This is
         # intentionally supplied by the clip manifest, never by fixed legacy
         # categories or by currently-running processes.
         self._audio_tracks = tuple(audio_tracks)
-        self._multitrack_audio = bool(multitrack_audio and self._audio_tracks)
 
         self.setFixedSize(340, 242)
         self._build_ui()
         self._export_sig.connect(self._on_export_done)
         self._plan_sig.connect(self._on_export_plan)
+        self._status_sig.connect(self._on_export_status)
 
         thumb = self._make_thumbnail()
         if thumb:
@@ -3060,8 +3088,8 @@ class ShareWindow(QDialog):
         hdr_lay.addWidget(title_lbl)
         hdr_lay.addStretch()
 
-        self._status_badge = QLabel('Exporting...')
-        set_theme_style(self._status_badge, lambda: (f'color: {Colors.TEXT_GHOST}; font-size: 7px; font-weight: 600; '
+        self._status_badge = QLabel('Preparing share…')
+        set_theme_style(self._status_badge, lambda: (f'color: {Colors.TEXT_MUTED}; font-size: 8px; font-weight: 600; '
             f'font-family: {Fonts.DISPLAY}; letter-spacing: 0px; '
             'background: transparent;'))
         hdr_lay.addWidget(self._status_badge)
@@ -3087,12 +3115,14 @@ class ShareWindow(QDialog):
 
         self._thumb_lbl = QLabel()
         self._thumb_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._thumb_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._thumb_lbl.setFixedHeight(174)
         set_theme_style(self._thumb_lbl, lambda: (f'background-color: {Colors.SURFACE_1};'))
         dz_inner.addWidget(self._thumb_lbl)
 
         self._drag_hint = QLabel('⊡  drag to share', self._drag_zone)
         self._drag_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._drag_hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self._drag_hint.setFixedHeight(28)
         set_theme_style(self._drag_hint, lambda: (f'background-color: {_theme_rgba(Colors.BG, 180)}; '
             f'color: {Colors.TEXT_GHOST}; '
@@ -3109,15 +3139,18 @@ class ShareWindow(QDialog):
         fb_lay = QHBoxLayout(fname_bar)
         fb_lay.setContentsMargins(14, 0, 14, 0)
 
-        self._fname_lbl = QLabel('Preparing...')
+        self._fname_lbl = QLabel()
+        self._fname_lbl.setTextFormat(Qt.TextFormat.PlainText)
         set_theme_style(self._fname_lbl, lambda: (f'color: {Colors.TEXT_GHOST}; font-size: 8px; '
             f'font-family: {Fonts.DISPLAY}; background: transparent;'))
         fb_lay.addWidget(self._fname_lbl)
         fb_lay.addStretch()
+        self._set_export_filename(self._clip_path)
         root.addWidget(fname_bar)
 
         # FTHRClips corner popup (slides in over thumbnail when ready)
         self._popup_lbl = QLabel('FTHRClips', self._drag_zone)
+        self._popup_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         set_theme_style(self._popup_lbl, lambda: (f'background-color: {_theme_rgba(Colors.BG, 170)}; '
             f'color: {Colors.TEXT}; '
             f'font-size: 9px; font-weight: 600; font-family: {Fonts.DISPLAY}; '
@@ -3162,47 +3195,40 @@ class ShareWindow(QDialog):
             self._export_started = True
             self._export_thread = threading.Thread(
                 target=self._export_worker, name='fthr-share-export', daemon=True)
-            self._export_thread.start()
-
-    def _build_audio_filter_chain(self) -> tuple[list[str], str | None]:
-        """Return (filter snippets, output label) for the per-source audio mix.
-
-        Returns ([], None) if multi-track audio isn't present so the caller
-        knows to skip the filter and fall through to a stream-copy or
-        single-encode path.
-        """
-        if not self._multitrack_audio or self._preserve_tracks:
-            return [], None
-        states = {
-            source.source_id: SourceMixState(
-                gain_percent=self._source_volumes.get(source.source_id, 100),
-                muted=self._source_mutes.get(source.source_id, source.default_muted))
-            for source in self._playback_sources
-        }
-        return ffmpeg_mix_filter(self._playback_sources, states, self._master_volume,
-                                 limiter_enabled=self._limiter_enabled)
+            try:
+                self._export_thread.start()
+            except (OSError, RuntimeError) as error:
+                self._export_thread = None
+                emit_event('export', 'init_failed', state='FAILED', kind='share',
+                           error=DiagnosticError.EXPORT_INIT_FAILED, detail=str(error))
+                self._on_export_done(False, f'Could not start the export worker: {error}')
 
     def _export_worker(self):
-        """Run share preparation/export and surface unexpected failures."""
+        """Hold source files while preparing, exporting and validating the share."""
+        from core.export_queue import hold_read_paths
+
         try:
-            self._export_worker_impl()
+            overlay_paths = self._overlay_export.read_paths if self._overlay_export else ()
+            paths = (self._clip_path, *self._audio_inputs.read_paths, *overlay_paths)
+            with hold_read_paths(paths):
+                self._export_worker_impl()
         except Exception as error:
-            staged = getattr(self, '_pending_export_out', None)
-            if staged:
-                discard_staged_output(staged)
-                self._pending_export_out = None
-            self._export_job = None
             detail = f'{type(error).__name__}: {error}'
             emit_event('export', 'process_failed', state='FAILED', kind='share',
                        error=DiagnosticError.EXPORT_PROCESS_FAILED,
                        detail=detail)
-            if not self._cancelled:
-                self._export_sig.emit(
-                    False, 'Export cancelled' if getattr(
-                        self, '_export_cancel', threading.Event()).is_set()
-                    else detail)
+            if not self._export_cancel.is_set():
+                self._export_sig.emit(False, detail)
 
     def _export_worker_impl(self):
+        from core.editor_overlay_export import OVERLAY_VIDEO_INPUT
+        from core.export_encoding import VIDEO_PLACEHOLDER, normalize_quality
+        from core.export_queue import run_export
+
+        started = time.monotonic()
+        if self._export_cancel.is_set():
+            return
+        self._audio_inputs.check_sources()
         emit_event('export', 'preparing', state='PREPARING', kind='share')
         try:
             ffmpeg = get_ffmpeg_exe()
@@ -3221,131 +3247,95 @@ class ShareWindow(QDialog):
             )
             return
 
-        stem      = Path(self._clip_path).stem
-        share_dir = clips_directory_from(self._settings) / 'Shared'
         try:
-            share_dir.mkdir(parents=True, exist_ok=True)
-        except OSError as e:
-            # An uncaught error here kills the worker thread silently and the
-            # window sits on 'EXPORTING…' forever.
-            self._export_sig.emit(False, f'Cannot create {share_dir}: {e}')
-            emit_event(
-                'export', 'init_failed', state='FAILED',
-                error=DiagnosticError.EXPORT_INIT_FAILED,
-                kind='share', detail=f'{type(e).__name__}: {e}')
+            source_info = probe_media(self._clip_path, cancel_event=self._export_cancel)
+        except Exception as exc:
+            if not self._export_cancel.is_set():
+                detail = f'Media inspection failed: {exc}'
+                emit_event('export', 'init_failed', state='FAILED', kind='share',
+                           error=DiagnosticError.EXPORT_INIT_FAILED, detail=detail)
+                self._export_sig.emit(False, detail)
             return
-        from datetime import datetime as _dt
-        import uuid
-        ts        = _dt.now().strftime('%H-%M-%S') + '_' + uuid.uuid4().hex[:8]
-        suffix    = f'_discord_{ts}.mp4' if self._discord_mode else f'_share_{ts}.mp4'
-        if self._settings.get('export_quality') == 'lossless':
-            suffix = suffix[:-4] + '.mkv'
-        out_p     = share_dir / f'{stem}{suffix}'
-        n = 2
-        while out_p.exists():   # same-second re-export must not overwrite (-y)
-            out_p = share_dir / f'{stem}{suffix[:-4]}_{n}{suffix[-4:]}'
-            n += 1
-        out       = str(out_p)
-        staged    = str(create_staged_output_path(out_p))
-        self._pending_export_out = staged
-        from core.export_encoding import VIDEO_PLACEHOLDER, normalize_quality
+        if self._export_cancel.is_set():
+            return
+
         quality = normalize_quality(self._settings.get('export_quality', 'quality'))
         if quality == 'lossless' and self._export_preset is not None:
             raise ValueError('Lossless cannot be combined with a file-size preset.')
-        cr        = self._crop_rect
-        source_duration_s = max(sum(end - start for start, end in self._segments), 0.1)
+        source_duration_s = sum(end - start for start, end in self._segments)
         duration_s = _speed_adjusted_duration(source_duration_s, self._speed_rate)
+        # Stream copy can retain discarded pictures/audio as hidden packets.
+        # Encode both streams so shared files do not carry those edits' source data.
+        trimmed = self._start_s > 0 or self._end_s + .001 < source_info.duration_s
+        needs_mp4_conversion = quality != 'lossless' and Path(self._clip_path).suffix.lower() != '.mp4'
+        force_video = trimmed or needs_mp4_conversion
+        force_audio = trimmed or needs_mp4_conversion
+        overlay = self._overlay_export
+        video_input = OVERLAY_VIDEO_INPUT if overlay is not None else None
 
-        has_timeline_edits = len(self._segments) > 1
-        # Watermarking is an export-time look edit. Treating it as such forces
-        # a video encode even when the selected clip range could otherwise be
-        # copied, and resets the animation to this shared video's time zero.
-        has_look_edits = (
-            any(self._effects.values()) or self._watermark_enabled)
-        has_stretch = self._stretch_size is not None or abs(self._stretch_ratio - 1.0) > 0.005
-        has_speed = abs(self._speed_rate - 1.0) > 1e-6
-
+        export_plan = None
         if self._export_preset is not None:
-            try:
-                source_info = probe_media(self._clip_path)
-                if self._stretch_size is not None:
-                    width, height = self._stretch_size
-                    source_info = replace(source_info, width=width, height=height)
-                export_plan = plan_export(
-                    source_info, self._export_preset, duration_s=duration_s)
-            except Exception as exc:
-                discard_staged_output(staged)
-                self._export_sig.emit(False, f'Media inspection failed: {exc}')
-                return
-            self._plan_sig.emit(export_plan.summary)
+            width, height = source_info.width, source_info.height
+            if self._crop_rect:
+                width, height = (side & ~1 for side in self._crop_rect[2:])
+            if self._stretch_size is not None:
+                width, height = self._stretch_size
+            elif abs(self._stretch_ratio - 1.0) > .005:
+                width = int(width * float(f'{self._stretch_ratio:.4f}') / 2) * 2
+                height &= ~1
+            has_audio = source_info.has_audio or bool(self._audio_tracks)
+            planned_fps = max(source_info.fps, source_info.fps * self._speed_rate)
+            edited_info = replace(
+                source_info, width=width, height=height, fps=planned_fps, has_audio=has_audio)
+            export_plan = plan_export(edited_info, self._export_preset, duration_s=duration_s)
+            force_audio |= export_plan.reencode_audio or (
+                source_info.has_audio
+                and (source_info.audio_codec != 'aac'
+                     or source_info.audio_bitrate_kbps > export_plan.audio_bitrate_kbps + 8))
 
-            def preset_command(bitrate, *, retry=False):
+        stem = Path(self._clip_path).stem
+        share_dir = clips_directory_from(self._settings) / 'Shared'
+        share_dir.mkdir(parents=True, exist_ok=True)
+        suffix = '.mkv' if quality == 'lossless' else '.mp4'
+        label = 'discord' if self._discord_mode else 'share'
+        out = str(share_dir / f'{stem}_{label}_{datetime.now():%H-%M-%S}_{uuid4().hex[:12]}{suffix}')
+        staged = str(create_staged_output_path(out))
+
+        def build_command(bitrate, *, retry=False):
+            video_args = VIDEO_PLACEHOLDER
+            audio_bitrate = '320k'
+            extra_filters = []
+            if export_plan is not None:
                 video_args = [
-                    *VIDEO_PLACEHOLDER,
-                    '-maxrate', f'{int(bitrate * 1.15)}k',
+                    *video_args, '-maxrate', f'{int(bitrate * 1.15)}k',
                     '-bufsize', f'{bitrate * 2}k',
                 ]
-                extra_filters = (
-                    plan_video_filters(export_plan)
-                    if export_plan.reencode_video else [])
-                return ClipViewer._build_export_cmd(
-                    self, ffmpeg, self._start_s, self._end_s - self._start_s,
-                    staged, cr, video_args, segments=self._segments,
-                    effects=self._effects, stretch_ratio=self._stretch_ratio,
-                    stretch_size=self._stretch_size,
-                    audio_bitrate=f'{export_plan.audio_bitrate_kbps}k',
-                    extra_video_filters=extra_filters,
-                    force_video_encode=retry or export_plan.reencode_video,
-                    force_audio_encode=export_plan.reencode_audio)
-
-            cmd = preset_command(export_plan.video_bitrate_kbps)
-        elif (has_timeline_edits or has_look_edits or has_stretch or has_speed
-              or self._audio_silences or self._source_audio_silences
-              or self._audio_tracks):
-            cmd = ClipViewer._build_export_cmd(
+                audio_bitrate = f'{export_plan.audio_bitrate_kbps}k' if export_plan.audio_bitrate_kbps else '320k'
+                if export_plan.reencode_video:
+                    extra_filters = plan_video_filters(export_plan)
+            return ClipViewer._build_export_cmd(
                 self, ffmpeg, self._start_s, self._end_s - self._start_s,
-                staged, cr, VIDEO_PLACEHOLDER,
-                segments=self._segments,
+                staged, self._crop_rect, video_args, segments=self._segments,
                 effects=self._effects, stretch_ratio=self._stretch_ratio,
-                stretch_size=self._stretch_size,
-                audio_bitrate='320k')
-        else:
-            audio_filters, audio_out = self._build_audio_filter_chain()
-            if cr or audio_out:
-                filters = []
-                if cr:
-                    x, y, w, h = cr
-                    w &= ~1; h &= ~1
-                    filters.append(f'[0:v]crop={w}:{h}:{x}:{y}[vout]')
-                filters += audio_filters
+                stretch_size=self._stretch_size, audio_bitrate=audio_bitrate,
+                extra_video_filters=extra_filters,
+                force_video_encode=force_video or retry or bool(export_plan and export_plan.reencode_video),
+                force_audio_encode=force_audio, video_input=video_input)
 
-                cmd = [ffmpeg, '-y',
-                       '-ss', str(self._start_s), '-i', self._clip_path,
-                       '-t', str(duration_s),
-                       '-filter_complex', ';'.join(filters),
-                       '-map', '[vout]' if cr else '0:v:0',
-                       '-map', audio_out if audio_out else '0:a?']
-                if cr:
-                    cmd += VIDEO_PLACEHOLDER
-                else:
-                    cmd += ['-c:v', 'copy']
-                if audio_out:
-                    cmd += ['-c:a', 'aac', '-b:a', '320k']
-                else:
-                    cmd += ['-c:a', 'copy']
-                cmd.append(staged)
-            else:
-                cmd = [ffmpeg, '-y',
-                       '-ss', str(self._start_s), '-i', self._clip_path,
-                       '-t', str(duration_s),
-                       # FFmpeg's automatic stream choice keeps every audio stem.
-                       '-map', '0:v?', '-map', '0:a?', '-c', 'copy', staged]
+        bitrate = export_plan.video_bitrate_kbps if export_plan is not None else None
+        cmd = build_command(bitrate)
+        if export_plan is not None:
+            summary = ' · '.join(export_plan.changes)
+            self._plan_sig.emit(summary or f'Target size ≤ {export_plan.preset.target_size_mb:g} MB')
 
         oversized_bytes = None
 
         def _validate(path: Path, cancel_event: threading.Event) -> None:
             nonlocal oversized_bytes
             _validate_export_output(path, ffmpeg, cancel_event)
+            self._audio_inputs.check_sources()
+            if overlay is not None:
+                overlay.check_sources()
             if self._export_preset is not None:
                 size = path.stat().st_size
                 limit = self._export_preset.target_size_mb * 1024 * 1024
@@ -3356,6 +3346,8 @@ class ShareWindow(QDialog):
                         f'{self._export_preset.target_size_mb:g} MB target')
 
         def _state_changed(state: ExportState) -> None:
+            if state is ExportState.FINALIZING:
+                self._status_sig.emit('Finalizing…')
             events = {
                 ExportState.EXPORTING: ('process_started', 'PROCESS_STARTED'),
                 ExportState.FINALIZING: ('finalizing', 'FINALIZING'),
@@ -3370,37 +3362,75 @@ class ShareWindow(QDialog):
                            error=(DiagnosticError.EXPORT_STALLED
                                   if state is ExportState.TIMED_OUT else None))
 
-        from core.export_queue import run_export
-        bitrate = export_plan.video_bitrate_kbps if self._export_preset else None
-        for attempt in range(2):
-            oversized_bytes = None
-            result = run_export(
-                cmd, staged, out, quality=quality, duration=duration_s,
-                cancel=self._export_cancel, validate=_validate,
-                bitrate=bitrate,
-                status=lambda status: self._plan_sig.emit(status),
-                state_callback=_state_changed)
-            if (attempt or oversized_bytes is None or result.state is not ExportState.FAILED
-                    or self._export_cancel.is_set()):
-                break
-            # Reserve the planned audio budget while scaling the measured total.
-            audio = export_plan.audio_bitrate_kbps
-            ratio = export_plan.target_bytes / oversized_bytes
-            bitrate = max(1, int((bitrate + audio) * ratio) - audio)
-            cmd = preset_command(bitrate, retry=True)
-            emit_event('export', 'size_retry', state='PREPARING', kind='share',
-                       previous_size_bytes=oversized_bytes, video_bitrate_kbps=bitrate)
-        self._proc = None
-        self._pending_export_out = None
+        options = {}
+        if overlay is not None:
+            # The earlier source frames keep camera and keyboard timing intact.
+            # Nothing after the last kept timestamp can appear in the export.
+            render_until = max(end for _, end in self._segments)
+
+            def render_progress(seconds):
+                percent = min(99, max(0, int(seconds / render_until * 100)))
+                self._status_sig.emit(f'Rendering overlays · {percent}%')
+
+            def render_started():
+                self._status_sig.emit('Rendering overlays…')
+                emit_event('export', 'overlay_render_started', state='PREPARING', kind='share')
+
+            def prepare_overlay(command, cancel):
+                return overlay.prepare(
+                    command, cancel, segments=self._segments, on_render=render_started,
+                    on_progress=render_progress)
+
+            from functools import partial
+            from core.camera_export_acceleration import accelerated_camera_command
+            options['hardware_overlay'] = partial(accelerated_camera_command, overlay=overlay,
+                                                  segments=tuple(self._segments))
+            options['prepare'] = prepare_overlay
+
+        stage = ''
+
+        def set_stage(value):
+            nonlocal stage
+            stage = value
+            self._status_sig.emit(value)
+
+        try:
+            for attempt in range(2):
+                oversized_bytes = None
+                result = run_export(
+                    cmd, staged, out, quality=quality, duration=duration_s,
+                    cancel=self._export_cancel, validate=_validate,
+                    bitrate=bitrate,
+                    status=set_stage,
+                    progress=lambda percent: self._status_sig.emit(f'{stage} · {int(percent)}%'),
+                    state_callback=_state_changed, **options)
+                if (attempt or oversized_bytes is None or result.state is not ExportState.FAILED
+                        or self._export_cancel.is_set()):
+                    break
+                # Reserve the planned audio budget while scaling the measured total.
+                audio = export_plan.audio_bitrate_kbps
+                ratio = export_plan.target_bytes / oversized_bytes
+                bitrate = max(1, int((bitrate + audio) * ratio) - audio)
+                cmd = build_command(bitrate, retry=True)
+                emit_event('export', 'size_retry', state='PREPARING', kind='share',
+                           previous_size_bytes=oversized_bytes, video_bitrate_kbps=bitrate)
+        finally:
+            try:
+                discard_staged_output(staged)
+            except OSError:
+                # The export job already handles process shutdown and cleanup.
+                pass
         output_exists = os.path.isfile(out)
         emit_event(
             'export', 'terminal', state=result.state.value, kind='share',
-            elapsed_ms=round(result.elapsed_seconds * 1000),
+            elapsed_ms=round((time.monotonic() - started) * 1000),
             exit_code=result.returncode,
             stderr_tail=result.stderr_tail,
             detail=result.detail or None,
             output_exists=output_exists,
             output_size_bytes=(os.path.getsize(out) if output_exists else 0))
+        if self._export_cancel.is_set():
+            return
         if result.state is ExportState.COMPLETED:
             self._export_sig.emit(True, out)
         elif not self._cancelled:
@@ -3414,15 +3444,22 @@ class ShareWindow(QDialog):
         self._fname_lbl.setText(summary)
         self._fname_lbl.setToolTip(summary)
 
+    def _on_export_status(self, status: str):
+        if not self._cancelled:
+            self._status_badge.setText(status)
+
+    def _set_export_filename(self, path):
+        name = Path(path).name
+        self._fname_lbl.setText(self._fname_lbl.fontMetrics().elidedText(
+            name, Qt.TextElideMode.ElideMiddle, self.width() - 28))
+        self._fname_lbl.setToolTip(name)
+
     def _on_export_done(self, success: bool, msg: str):
         if self._cancelled:
             return
         if success:
             self._export_path = msg
-            fname = Path(msg).name
-            if len(fname) > 42:
-                fname = fname[:40] + '…'
-            self._fname_lbl.setText(fname)
+            self._set_export_filename(msg)
             set_theme_style(self._fname_lbl, lambda: (f'color: {Colors.TEXT_MUTED}; font-size: 8px; '
                 f'font-family: {Fonts.DISPLAY}; background: transparent;'))
             self._status_badge.setText('Ready')
@@ -3435,6 +3472,7 @@ class ShareWindow(QDialog):
         else:
             short = msg if len(msg) <= 44 else msg[:42] + '…'
             self._fname_lbl.setText(short)
+            self._fname_lbl.setToolTip(msg)
             set_theme_style(self._fname_lbl, lambda: (f'color: {Colors.ERROR}; font-size: 8px; '
                 f'font-family: {Fonts.DISPLAY}; background: transparent;'))
             self._status_badge.setText('Failed')
@@ -3462,28 +3500,11 @@ class ShareWindow(QDialog):
         job = getattr(self, '_export_job', None)
         if job is not None:
             job.cancel()
-        process_active = bool(
-            job is not None
-            and job.state not in {
-                ExportState.COMPLETED, ExportState.FAILED,
-                ExportState.CANCELLED, ExportState.TIMED_OUT,
-            })
+        worker = getattr(self, '_export_thread', None)
+        process_active = worker is not None and worker.is_alive()
         emit_event(
             'export', 'close_requested',
             state='CANCELLED' if process_active else 'CLOSED', kind='share')
-        worker = getattr(self, '_export_thread', None)
-        if worker is not None and worker is not threading.current_thread():
-            worker.join(timeout=2.5)
-        # Remove the partially-written output file if the user closed before
-        # the export finished (ffmpeg was killed mid-write above).
-        pending = self._pending_export_out
-        if pending:
-            self._pending_export_out = None
-            try:
-                os.remove(pending)
-            except OSError:
-                # A worker may still hold the incomplete output. Closing the dialog must proceed.
-                pass
         # QDialog.closeEvent calls reject(). Our reject routes back through
         # close() for cleanup, so delegating there recursively leaves the
         # Share dialog visible. Finish the dialog directly after cleanup.
@@ -3955,7 +3976,8 @@ class ClipViewer(QDialog):
                  upload_enabled: bool = False, metadata_manager=None,
                  linked_import: bool = False, *, embedded: bool = False,
                  autoplay: bool = False, upload_coordinator=None, trash_handler=None, rename_handler=None,
-                 preloaded_media=None, native_preview=None, _interface_sample=None):
+                 preloaded_media=None, native_preview=None, export_trash_prepare=None,
+                 _interface_sample=None):
         super().__init__(parent)
         self._interface_sample = _interface_sample is not None
         if self._interface_sample:
@@ -3966,7 +3988,8 @@ class ClipViewer(QDialog):
                               metadata_manager=metadata_manager, linked_import=linked_import,
                               embedded=embedded, autoplay=autoplay,
                               upload_coordinator=upload_coordinator, trash_handler=trash_handler, rename_handler=rename_handler,
-                              preloaded_media=preloaded_media, native_preview=native_preview)
+                              preloaded_media=preloaded_media, native_preview=native_preview,
+                              export_trash_prepare=export_trash_prepare)
 
     @classmethod
     def interface_sample(cls, poster, *, title='Sample clip.mp4', duration_ms=24000):
@@ -4006,9 +4029,10 @@ class ClipViewer(QDialog):
                          settings_manager=None, upload_enabled=False, metadata_manager=None,
                          linked_import=False, embedded=True, autoplay=False,
                          upload_coordinator=None, trash_handler=None, rename_handler=None, preloaded_media=None,
-                         native_preview=None):
+                         native_preview=None, export_trash_prepare=None):
         self._trash_handler = trash_handler
         self._rename_handler = rename_handler
+        self._export_trash_prepare = export_trash_prepare
         self._trash_completion_token = None
         reusing = hasattr(self, 'player')
         if reusing:
@@ -4159,8 +4183,8 @@ class ClipViewer(QDialog):
             'sharpness': 0,
             'vignette': 0,
         }
-        self._undo_stack: list[EditorSnapshot] = []
-        self._redo_stack: list[EditorSnapshot] = []
+        self._undo_stack: list[EditorSnapshot | OverlayPositionChange | OverlayRemoval] = []
+        self._redo_stack: list[EditorSnapshot | OverlayPositionChange | OverlayRemoval] = []
         self._restoring_state = False
         self._pending_trim_snapshot: EditorSnapshot | None = None
         self._pending_effect_snapshot: EditorSnapshot | None = None
@@ -4200,7 +4224,7 @@ class ClipViewer(QDialog):
         self._export_cancel = threading.Event()
         self._export_staged_path: str | None = None
 
-        self.setWindowTitle(f'FTHR — {Path(clip_path).name}')
+        self.setWindowTitle(f'FTHRClips — {Path(clip_path).name}')
         if not reusing:
             self.setWindowFlags(Qt.WindowType.Widget if embedded else (
                 Qt.WindowType.Dialog |
@@ -4266,6 +4290,7 @@ class ClipViewer(QDialog):
         else:
             self._reset_clip_ui()
             self._create_media_player(preloaded_media)
+        self._load_editable_overlay_preview()
         self._bind_upload_coordinator()
         self._refresh_quick_crop_btn()
 
@@ -4391,6 +4416,7 @@ class ClipViewer(QDialog):
         completion_token = getattr(self, '_trash_completion_token', None) if pending is not None else None
         options.setdefault('trash_handler', getattr(self, '_trash_handler', None))
         options.setdefault('rename_handler', getattr(self, '_rename_handler', None))
+        options.setdefault('export_trash_prepare', getattr(self, '_export_trash_prepare', None))
         worker = self._export_thread
         if worker is not None and worker.is_alive():
             raise RuntimeError('Cannot replace a clip while exporting')
@@ -4696,6 +4722,7 @@ class ClipViewer(QDialog):
         self._refresh_file_metadata_labels()
         self.time_label.setText(f'0:00 / {self._fmt(self.duration_ms)}')
         self._playback_status_lbl.setText('Preparing clip…')
+        self._playback_error.clear()
         self._sdr_preview_lbl.hide()
         self.preview_quality_combo.blockSignals(True)
         self.preview_quality_combo.setCurrentIndex(
@@ -4712,7 +4739,7 @@ class ClipViewer(QDialog):
         self.delete_btn.setText('Linked original — protected' if self._linked_import else 'Move to Trash')
         self.delete_btn.setEnabled(not self._linked_import)
         self.delete_btn.setToolTip(
-            'Remove its import folder from FTHR; the original stays on disk.'
+            'Remove its import folder from FTHRClips; the original stays on disk.'
             if self._linked_import else '')
         self.split_btn.setText('Split')
         self.save_qc_btn.setText('Save as quick crop')
@@ -4805,8 +4832,17 @@ class ClipViewer(QDialog):
 
         title = self._title_label = QLabel(Path(self.clip_path).stem[:50])
         title.setObjectName('editorTitle')
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         hdr.addWidget(title)
-        hdr.addStretch()
+        hdr.setStretchFactor(title, 1)
+
+        self._studio_inspector_choice = WheelSafeComboBox()
+        self._studio_inspector_choice.setAccessibleName('Editor inspector')
+        self._studio_inspector_choice.addItems(('Video tools', 'Clip details'))
+        set_theme_style(self._studio_inspector_choice, lambda: combo_qss(compact=True))
+        self._studio_inspector_choice.hide()
+        hdr.addWidget(self._studio_inspector_choice)
+        self._studio_inspector_choice.currentIndexChanged.connect(self._update_studio_layout)
 
         min_btn = IconButton('minimize.png', label='Minimize')
         min_btn.setObjectName('editorMin')
@@ -4908,6 +4944,8 @@ class ClipViewer(QDialog):
         ctrl_lay.addWidget(self.time_label)
         self._playback_status_lbl = QLabel('Preparing clip…')
         self._playback_status_lbl.setObjectName('timeLabel')
+        self._playback_status_lbl.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._playback_status_lbl.setToolTip(
             'Loading the media pipeline and inspecting the clip audio.')
         self._sdr_preview_lbl = QLabel('SDR')
@@ -4950,6 +4988,8 @@ class ClipViewer(QDialog):
         self._multitrack_audio = False
         self._volume_popup: VolumePopup | None = None
         vid_col.addWidget(ctrl)
+        self._playback_error = ErrorBar(self)
+        vid_col.addWidget(self._playback_error)
 
         trim_frame = QFrame()
         trim_frame.setObjectName('trimBar')
@@ -4980,11 +5020,18 @@ class ClipViewer(QDialog):
         self.trim_range_lbl.setObjectName('trimRangeLbl')
         trim_hdr.addWidget(self.trim_range_lbl)
         trim_lay.addLayout(trim_hdr)
+        self._audio_capture_warning = ''
+        self._audio_warning_btn = QPushButton('Audio capture warning')
+        self._audio_warning_btn.setObjectName('timelineAction')
+        self._audio_warning_btn.clicked.connect(self._show_audio_capture_warning)
+        self._audio_warning_btn.hide()
+        trim_lay.addWidget(self._audio_warning_btn, alignment=Qt.AlignmentFlag.AlignLeft)
 
         # Navigation and edit actions get a dedicated row. This avoids the
         # right-edge pile-up visible at 1080p while preserving a wide filmstrip.
         trim_tools = QHBoxLayout()
         trim_tools.setSpacing(6)
+        self._studio_timeline_tools = trim_tools
 
         self.undo_btn = QPushButton('Undo')
         self.undo_btn.setObjectName('timelineHistory')
@@ -5055,6 +5102,7 @@ class ClipViewer(QDialog):
         self._audio_mix_panel.source_changed.connect(self._on_source_volume_changed)
         self._audio_mix_panel.source_muted.connect(self._on_source_muted)
         self._audio_mix_panel.source_removed.connect(self._on_audio_source_removed)
+        self.trim_slider.installEventFilter(self)
         self.trim_slider.audio_geometry_changed.connect(self._layout_timeline_audio_controls)
         self.trim_slider.set_hide_deleted_segments(bool(
             self.sm and self.sm.get('hide_deleted_timeline_segments', False)))
@@ -5396,7 +5444,7 @@ class ClipViewer(QDialog):
             self.delete_btn.setText('Linked original — protected')
             self.delete_btn.setEnabled(False)
             self.delete_btn.setToolTip(
-                'Remove its import folder from FTHR; the original stays on disk.')
+                'Remove its import folder from FTHRClips; the original stays on disk.')
         sb_outer.addWidget(self.delete_btn)
         self.refresh_library_flags()
 
@@ -5436,6 +5484,8 @@ class ClipViewer(QDialog):
         video_shell.addWidget(self._video_tools_scroll)
         main.insertWidget(0, video_sidebar)
         main.addWidget(sidebar)
+        self._studio_body = main
+        self._studio_compact_inspector = False
 
         actions = QFrame()
         actions.setObjectName('editorActions')
@@ -5582,7 +5632,12 @@ class ClipViewer(QDialog):
         self._playback_ready = False
         self._playback_stall_timer.stop()
         self._set_player_state(PlayerLifecycleState.FAILED, detail)
-        self._playback_status_lbl.setText('Playback failed')
+        self._playback_status_lbl.setText('')
+        self._playback_error.push(
+            'Playback failed',
+            'Check that the original file still plays in a video player. Reopen the '
+            'clip in FTHRClips and try a lower preview quality if playback still fails.',
+            key='editor-playback', technical_detail=detail)
         self.play_btn.blockSignals(True)
         self.play_btn.setChecked(False)
         self.play_btn.blockSignals(False)
@@ -5591,9 +5646,16 @@ class ClipViewer(QDialog):
                    error=error, detail=detail)
 
     def eventFilter(self, obj, event):
+        if (obj is getattr(self, 'trim_slider', None)
+                and event.type() == QEvent.Type.MouseButtonPress):
+            overlay = getattr(self.video_widget, 'editable_overlays', None)
+            if overlay is not None:
+                overlay.select('')
+                overlay.clearFocus()
         if obj is self._video_clip_frame and event.type() == QEvent.Type.Resize:
             self._relayout_video()
-        if (obj in (self.video_widget, getattr(self, '_native_video_widget', None))
+        if (obj in (self.video_widget, getattr(self, '_native_video_widget', None),
+                    getattr(self.video_widget, 'editable_overlays', None))
                 and event.type() == QEvent.Type.MouseButtonDblClick
                 and event.button() == Qt.MouseButton.LeftButton):
             self._toggle_fullscreen()
@@ -5607,6 +5669,9 @@ class ClipViewer(QDialog):
         if isinstance(surface, QuickVideoPreview):
             # A failed scene graph must also fall back for neutral playback.
             return not surface.gpu_ready
+        if getattr(getattr(self, 'video_widget', None), 'editable_overlays', None) is not None:
+            # QVideoWidget embeds a native window that sits above raster siblings.
+            return True
         if getattr(surface, 'gpu_ready', False) is True:
             return False
         if not self._live_clip_preview:
@@ -5922,6 +5987,17 @@ class ClipViewer(QDialog):
             else:
                 self.video_widget.hide()
             self._software_surface_visible = software_visible
+        overlay = getattr(self.video_widget, 'editable_overlays', None)
+        if overlay is not None:
+            overlay.setGeometry(self.video_widget.geometry())
+            overlay.raise_()
+            overlay.update()
+
+    def _editable_overlay_bounds(self):
+        native = self._native_video_widget
+        if self._native_surface_visible and isinstance(native, QuickVideoPreview):
+            return native.display_rect()
+        return self.video_widget._video_display_rect()
 
     def _refresh_software_renderer_frame(self, position: int,
                                          was_playing: bool):
@@ -6050,7 +6126,7 @@ class ClipViewer(QDialog):
             designer = getattr(self, '_interface_editor_designer', None)
             if designer is not None:
                 designer.prepare_editor_layout(self)
-            from ui.editor_layout import studio_layout_metrics
+            from ui.editor_layout import COMPACT_INSPECTOR_WIDTH, studio_layout_metrics
             width, height = self.width(), self.height()
             source_w, source_h = self._src_w, self._src_h
             # Both preview renderers show the source with a crop overlay.
@@ -6065,6 +6141,38 @@ class ClipViewer(QDialog):
                 width, height, aspect, audio_rows=lane_count)
             self._studio_video_sidebar.setFixedWidth(left)
             self._studio_audio_sidebar.setFixedWidth(right)
+            compact = width < COMPACT_INSPECTOR_WIDTH
+            if compact != self._studio_compact_inspector:
+                self._studio_compact_inspector = compact
+                self._studio_body.removeWidget(self._studio_audio_sidebar)
+                self._studio_body.insertWidget(1 if compact else -1, self._studio_audio_sidebar)
+                self._studio_inspector_choice.setVisible(compact)
+                self._studio_video_column.setMinimumWidth(260 if compact else 280)
+                timeline_margin = 10 if compact else 16
+                self._studio_timeline.layout().setContentsMargins(
+                    timeline_margin, 10, timeline_margin, 12)
+                self._studio_timeline_tools.setSpacing(4 if compact else 6)
+                actions_layout = self._studio_actions.layout()
+                actions_margin = 8 if compact else 12
+                actions_layout.setContentsMargins(actions_margin, 6, actions_margin, 6)
+                actions_layout.setSpacing(6 if compact else 8)
+                self.export_quality_combo.setFixedWidth(130 if compact else 166)
+                self.share_btn.setFixedWidth(72 if compact else 88)
+                self.export_btn.setFixedWidth(100 if compact else 144)
+            show_tools = self._studio_inspector_choice.currentIndex() == 0
+            self._studio_video_sidebar.setVisible(not compact or show_tools)
+            self._studio_audio_sidebar.setVisible(not compact or not show_tools)
+            inspector_width = (left if show_tools else right) if compact else left + right
+            transport = self._studio_transport
+            preview_layout = self._studio_video_column.layout()
+            root = self.layout()
+            if width - inspector_width < transport.minimumSizeHint().width():
+                if root.indexOf(transport) == -1:
+                    preview_layout.removeWidget(transport)
+                    root.insertWidget(root.indexOf(self._studio_timeline), transport)
+            elif preview_layout.indexOf(transport) == -1:
+                root.removeWidget(transport)
+                preview_layout.insertWidget(preview_layout.indexOf(self._playback_error), transport)
             columns = 2 if left >= 620 else 1
             if columns != self._studio_video_columns:
                 self._studio_video_columns = columns
@@ -6115,6 +6223,7 @@ class ClipViewer(QDialog):
     def _set_media_source(self, *, preloader_sink=None):
         if self._closing:
             return
+        self._playback_error.remove_by_key('editor-playback')
         try:
             transition_frame = self._native_latest_frame
             resume_position = self._renderer_resume_position_ms
@@ -6777,6 +6886,44 @@ class ClipViewer(QDialog):
             return {}
         return self._effects
 
+    def _load_editable_overlay_preview(self):
+        from core.editable_overlays import load_editable_layout
+        from ui.editable_overlay_preview import EditableOverlayPreview
+
+        layout = load_editable_layout(self.clip_path)
+        if layout is not None:
+            try:
+                ffmpeg = get_ffmpeg_exe()
+            except FFmpegUnavailable:
+                ffmpeg = None
+            overlay = EditableOverlayPreview(
+                self._video_clip_frame, self.clip_path, layout, ffmpeg,
+                self._editable_overlay_bounds)
+            overlay.moved.connect(self._persist_editable_overlay_move)
+            overlay.installEventFilter(self)
+            self.video_widget.editable_overlays = overlay
+            overlay.show()
+        self._update_video_renderer()
+
+    def _persist_editable_overlay_move(self, suffix, rect):
+        overlay = self.video_widget.editable_overlays
+        before = overlay.position(suffix)
+        if self._save_editable_overlay_positions({suffix: rect}):
+            after = overlay.position(suffix)
+            if before != after:
+                self._record_editor_history(OverlayPositionChange(suffix, before, after))
+
+    def _save_editable_overlay_positions(self, positions):
+        from core.editable_overlays import update_editable_positions
+
+        try:
+            layout = update_editable_positions(self.clip_path, positions)
+        except (OSError, ValueError) as error:
+            self.export_error.emit('OVERLAY POSITION COULD NOT BE SAVED', str(error), 'warning')
+            return False
+        self.video_widget.editable_overlays.set_layout(layout)
+        return True
+
     def _refresh_live_preview(self, immediate: bool = False):
         if hasattr(self, '_studio_panels'):
             self._update_studio_layout()
@@ -7233,7 +7380,7 @@ class ClipViewer(QDialog):
             return
         self._details_warning_active = True
         try:
-            detail = str(error).strip()[:500] or 'The clip details could not be saved.'
+            detail = str(error).strip() or 'The clip details could not be saved.'
             FthrMessageDialog.warning(
                 self, 'Clip details unchanged', detail, plain_text=True)
         finally:
@@ -7328,14 +7475,17 @@ class ClipViewer(QDialog):
     def _commit_editor_change(self, before: EditorSnapshot):
         if self._restoring_state or before == self._capture_editor_state():
             return
-        self._undo_stack.append(before)
+        self._record_editor_history(before)
+        scheduler = getattr(self, '_schedule_editor_draft_save', None)
+        if callable(scheduler):
+            scheduler()
+
+    def _record_editor_history(self, change: EditorSnapshot | OverlayPositionChange | OverlayRemoval):
+        self._undo_stack.append(change)
         if len(self._undo_stack) > 100:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
         self._update_history_controls()
-        scheduler = getattr(self, '_schedule_editor_draft_save', None)
-        if callable(scheduler):
-            scheduler()
 
     def _restore_editor_state(self, state: EditorSnapshot, *, persist: bool = True):
         self._restoring_state = True
@@ -7432,20 +7582,29 @@ class ClipViewer(QDialog):
                 scheduler()
 
     def _undo(self):
-        if not self._undo_stack:
-            return
-        current = self._capture_editor_state()
-        state = self._undo_stack.pop()
-        self._redo_stack.append(current)
-        self._restore_editor_state(state)
+        self._restore_editor_history(self._undo_stack, self._redo_stack, undo=True)
 
     def _redo(self):
-        if not self._redo_stack:
+        self._restore_editor_history(self._redo_stack, self._undo_stack, undo=False)
+
+    def _restore_editor_history(self, source, destination, *, undo):
+        if not source:
             return
-        current = self._capture_editor_state()
-        state = self._redo_stack.pop()
-        self._undo_stack.append(current)
-        self._restore_editor_state(state)
+        state = source[-1]
+        if isinstance(state, OverlayRemoval):
+            if self._set_overlay_removed(state.suffix, not undo):
+                destination.append(source.pop())
+                self._update_history_controls()
+            return
+        if isinstance(state, OverlayPositionChange):
+            values = state.before if undo else state.after
+            rect = dict(zip(('x', 'y', 'w', 'h'), values, strict=True))
+            if self._save_editable_overlay_positions({state.suffix: rect}):
+                destination.append(source.pop())
+                self._update_history_controls()
+            return
+        destination.append(self._capture_editor_state())
+        self._restore_editor_state(source.pop())
 
     def _update_history_controls(self):
         if hasattr(self, 'undo_btn'):
@@ -7867,6 +8026,9 @@ class ClipViewer(QDialog):
             cancel_waveform()
         self._pending_seek_ms = max(0, min(self.duration_ms,
                                             int(pct * self.duration_ms)))
+        overlays = getattr(getattr(self, 'video_widget', None), 'editable_overlays', None)
+        if overlays is not None:
+            overlays.seek(self._pending_seek_ms)
         self._latest_paused_seek_ms = self._pending_seek_ms
         self._seek_position_acknowledged = False
         self._seek_frame_acknowledged = False
@@ -8133,9 +8295,10 @@ class ClipViewer(QDialog):
                 if failed_path == self._playback_path else None))
             return
         try:
-            err_str = self.player.errorString()
+            err_str = (args[1] if len(args) > 1 and args[1] else self.player.errorString())
         except Exception:
-            err_str = '(unknown)'
+            err_str = ''
+        err_str = err_str or self._player_failure_detail or 'The playback backend did not return a reason.'
         print(f'[ClipViewer] media player error: {err_str}')
         emit_event(
             'playback', 'backend_error', state='FAILED',
@@ -8182,11 +8345,15 @@ class ClipViewer(QDialog):
         if count != len(tracks):
             self._update_studio_layout()
         self._layout_timeline_audio_controls()
-        # Capture warnings remain available without a permanent diagnostic
-        # block in the editor. The mixer itself still owns fallback behavior.
-        warnings = tuple(dict.fromkeys(source.capture_warning for source in self._playback_sources
-                                       if source.capture_warning))
-        panel.setToolTip(' '.join(warnings))
+        self._audio_capture_warning = ' '.join(dict.fromkeys(
+            source.capture_warning for source in self._playback_sources if source.capture_warning))
+        self._audio_warning_btn.setVisible(bool(self._audio_capture_warning))
+
+    def _show_audio_capture_warning(self):
+        FthrMessageDialog.warning(
+            self, 'Audio capture warning',
+            f'{self._audio_capture_warning} Check the audio sources in Settings before recording again.',
+            plain_text=True)
 
     def _on_master_volume_changed(self, value: int):
         before = self._capture_editor_state()
@@ -8326,7 +8493,7 @@ class ClipViewer(QDialog):
         self._audio_import_busy = False
         if error:
             self._refresh_audio_mix_panel()
-            QMessageBox.warning(self, 'Could not add audio', error)
+            FthrMessageDialog.warning(self, 'Could not add audio', error)
             return
         before = self._capture_editor_state()
         self._playback_sources += tuple(sources)
@@ -9115,9 +9282,14 @@ class ClipViewer(QDialog):
             self.upload_btn.setEnabled(True)
 
     def _upload_is_neutral(self, segments: list[tuple[float, float]]) -> bool:
+        """Return true only for a known, unchanged source state."""
+        from core.editable_overlays import OVERLAY_LAYOUT_SUFFIX, overlay_asset_path
+
+        source = getattr(self, 'clip_path', None)
+        if source and os.path.lexists(overlay_asset_path(source, OVERLAY_LAYOUT_SUFFIX)):
+            return False
         if getattr(self, '_audio_silences', ()) or getattr(self, '_source_audio_silences', ()):
             return False
-        """Return true only for a known, unchanged source state."""
         if (not self._audio_preparation_ready
                 or bool(getattr(self, '_audio_inspection_error', False))
                 or not bool(getattr(self, '_metadata_loaded', False))
@@ -9160,6 +9332,7 @@ class ClipViewer(QDialog):
     def _build_upload_request(self):
         from core.editor_upload import EditorUploadRequest
         from core.export_encoding import VIDEO_PLACEHOLDER, normalize_quality
+        from core.editor_overlay_export import OVERLAY_VIDEO_INPUT, capture_editor_overlay_export
 
         if (not bool(getattr(self, '_metadata_loaded', False))
                 or int(getattr(self, 'duration_ms', 0)) <= 0):
@@ -9171,6 +9344,7 @@ class ClipViewer(QDialog):
             raise ValueError('The edit has no kept segments.')
         ClipViewer._check_cut_audio_inventory(self, segments)
         source = str(self.clip_path)
+        overlay = capture_editor_overlay_export(source)
         quality = normalize_quality(self.export_quality_combo.currentData())
         kept_duration = sum(end - start for start, end in segments)
         neutral = self._upload_is_neutral(list(segments))
@@ -9212,7 +9386,8 @@ class ClipViewer(QDialog):
                 state, ffmpeg, segments[0][0], segments[-1][1] - segments[0][0],
                 staged, crop_rect, VIDEO_PLACEHOLDER,
                 segments=list(segments), effects=effects_dict,
-                stretch_ratio=stretch_ratio, stretch_size=stretch_size, audio_bitrate='320k')
+                stretch_ratio=stretch_ratio, stretch_size=stretch_size, audio_bitrate='320k',
+                video_input=OVERLAY_VIDEO_INPUT if overlay is not None else None)
 
         directory = clips_directory_from(self.sm) / 'Exported'
         return EditorUploadRequest(
@@ -9224,7 +9399,8 @@ class ClipViewer(QDialog):
             edited=True,
             audio_ready=bool(self._audio_preparation_ready
                              and not self._audio_inspection_error),
-            segment_count=len(segments), kept_duration_seconds=round(kept_duration, 3))
+            segment_count=len(segments), kept_duration_seconds=round(kept_duration, 3),
+            overlay=overlay)
 
     def _on_upload_click(self):
         # Don't show 'Queued' when the manager will silently drop the
@@ -9281,8 +9457,11 @@ class ClipViewer(QDialog):
         self._export_clip()
 
     def _export_clip(self):
+        from contextlib import contextmanager, nullcontext
         from core.export_encoding import VIDEO_PLACEHOLDER, normalize_quality
         from core.export_queue import configure, submit
+        from core.editor_overlay_export import OVERLAY_VIDEO_INPUT, capture_editor_overlay_export
+        from core.playback_mix_model import AudioExportInputs
         segments = self._kept_segments_seconds()
         if not segments or sum(end - start for start, end in segments) < .1:
             self.export_error.emit('EXPORT FAILED', 'The edit has no kept segments.', 'warning')
@@ -9295,6 +9474,54 @@ class ClipViewer(QDialog):
             ffmpeg = get_ffmpeg_exe()
             directory = clips_directory_from(self.sm) / 'Exported'
             directory.mkdir(parents=True, exist_ok=True)
+            imported = AudioExportInputs.capture(getattr(self, '_playback_sources', ()))
+            options = {'read_paths': imported.read_paths}
+            duration = _speed_adjusted_duration(kept_duration, self._speed_rate)
+            prepare_trash = getattr(self, '_export_trash_prepare', None)
+            on_verified = None
+            if (settings.get(TRASH_SOURCE_AFTER_EDITOR_EXPORT, False) is True
+                    and not getattr(self, '_linked_import', False) and callable(prepare_trash)):
+                try:
+                    on_verified = prepare_trash(self.clip_path)
+                except (OSError, ValueError) as error:
+                    self.export_error.emit('Source clip kept', str(error), 'warning')
+            if on_verified is not None:
+                options['on_verified'] = on_verified
+                fps = self._fps * self._speed_rate
+                options['validate_published'] = lambda path, cancel_event: _validate_export_output(
+                    path, ffmpeg, cancel_event, expected_duration=duration, source_fps=fps)
+            overlay = capture_editor_overlay_export(self.clip_path)
+            frozen_segments = tuple(segments)
+            if overlay is not None:
+                from functools import partial
+                from core.camera_export_acceleration import accelerated_camera_command
+                options.update(
+                    hardware_overlay=partial(accelerated_camera_command, overlay=overlay, segments=frozen_segments),
+                    read_paths=(*imported.read_paths, *overlay.read_paths))
+
+            @contextmanager
+            def prepare(command, cancel):
+                imported.check_sources()
+                context = (overlay.prepare(command, cancel, segments=frozen_segments)
+                           if overlay is not None else nullcontext((command, None)))
+                with context as prepared:
+                    yield prepared
+
+            if imported.read_paths or overlay is not None:
+                options['prepare'] = prepare
+
+            def validate(path, cancel):
+                _validate_export_output(path, ffmpeg, cancel)
+                imported.check_sources()
+                if overlay is not None:
+                    overlay.check_sources()
+
+            # A copied stream starts at a keyframe. Use the decoder for cuts
+            # and reserve stream copy for a complete compatible source.
+            whole_source = frozen_segments == ((0., getattr(self, 'duration_ms', 0) / 1000.),)
+            compatible_container = (
+                Path(self.clip_path).suffix.lower() == '.mp4' or quality == 'lossless')
+            allow_copy = whole_source and compatible_container
             # The builder runs now, on the GUI thread. The worker only receives
             # strings, never the reusable editor or mutable audio/effect state.
             submit(
@@ -9304,11 +9531,13 @@ class ClipViewer(QDialog):
                     staged, self._crop_rect, VIDEO_PLACEHOLDER,
                     segments=segments, effects=dict(self._effects),
                     stretch_ratio=self._stretch_ratio, stretch_size=self._stretch_size,
-                    audio_bitrate='320k'),
-                _speed_adjusted_duration(kept_duration, self._speed_rate),
-                lambda path, cancel_event: _validate_export_output(path, ffmpeg, cancel_event),
+                    audio_bitrate='320k',
+                    video_input=OVERLAY_VIDEO_INPUT if overlay is not None else None,
+                    force_video_encode=not allow_copy, force_audio_encode=not allow_copy),
+                duration,
+                validate,
                 kind='editor', segment_count=len(segments),
-                kept_duration_seconds=round(kept_duration, 3))
+                kept_duration_seconds=round(kept_duration, 3), **options)
         except Exception as error:
             emit_event('export', 'init_failed', state='FAILED', kind='editor',
                        error=DiagnosticError.EXPORT_INIT_FAILED, detail=str(error))
@@ -9326,7 +9555,8 @@ class ClipViewer(QDialog):
                           extra_video_filters: list[str] | None = None,
                           force_video_encode: bool = False,
                           force_audio_encode: bool = False,
-                          stretch_size: tuple[int, int] | None = None) -> list:
+                          stretch_size: tuple[int, int] | None = None,
+                          video_input: str | None = None) -> list:
         """Build the editor export command.
 
         Use video_args when edits require re-encoding; stream-copy compatible
@@ -9360,7 +9590,8 @@ class ClipViewer(QDialog):
             crop_rect, effects, stretch_ratio,
             speed_rate=speed_rate if len(selected_segments) == 1 else 1.0,
             stretch_size=stretch_size)
-        video_filters.extend(extra_video_filters or [])
+        if len(selected_segments) == 1:
+            video_filters.extend(extra_video_filters or [])
         settings = getattr(self, 'sm', None)
         if settings is not None:
             watermark_enabled = bool(settings.get('watermark_enabled', False))
@@ -9369,12 +9600,17 @@ class ClipViewer(QDialog):
                 getattr(self, '_watermark_enabled', False))
         use_video_filter = bool(video_filters) or watermark_enabled
         use_audio_filter = bool(getattr(self, '_audio_tracks', ()))
+        force_video_encode = force_video_encode or video_input is not None
 
         # Multiple kept ranges require a filter concat. A single range retains
         # the efficient stream-copy path used by the editor before this feature.
         if len(selected_segments) > 1:
             base = [ffmpeg, '-y', '-i', clip_path]
             base += audio_input_arguments(getattr(self, '_playback_sources', ()))
+            video_index = 0
+            if video_input is not None:
+                video_index = base.count('-i')
+                base += ['-i', video_input]
             filters: list[str] = []
             video_labels: list[str] = []
             for index, (segment_start, segment_end) in enumerate(selected_segments):
@@ -9383,7 +9619,7 @@ class ClipViewer(QDialog):
                     'setpts=PTS-STARTPTS',
                     *video_filters,
                 ]
-                filters.append(f'[0:v]{",".join(chain)}[v{index}]')
+                filters.append(f'[{video_index}:v]{",".join(chain)}[v{index}]')
                 video_labels.append(f'[v{index}]')
 
             audio_labels: list[str] = []
@@ -9423,7 +9659,9 @@ class ClipViewer(QDialog):
                     audio_labels.append(f'[a{index}]')
 
             video_output = 'vbase' if watermark_enabled else 'vout'
-            video_concat_label = 'vjoined' if speed_audio else video_output
+            final_video_filters = [f'setpts=PTS/{_speed_text(speed_rate)}'] if speed_audio else []
+            final_video_filters.extend(extra_video_filters or [])
+            video_concat_label = 'vjoined' if final_video_filters else video_output
             if has_audio and audio_labels:
                 concat_inputs = ''.join(
                     video + audio
@@ -9432,12 +9670,20 @@ class ClipViewer(QDialog):
                     f'{concat_inputs}concat=n={len(selected_segments)}:v=1:a=1'
                     f'[{video_concat_label}][aout]')
             else:
+                # Video-only concat assigns a zero duration to a one-frame
+                # segment. Give each cut an audio clock and discard that output.
+                for index, (segment_start, segment_end) in enumerate(selected_segments):
+                    filters.append(
+                        f'anullsrc=r=48000:cl=mono:d={segment_end - segment_start:.6f}[clock{index}]')
+                concat_inputs = ''.join(
+                    f'{video}[clock{index}]' for index, video in enumerate(video_labels))
                 filters.append(
-                    f'{"".join(video_labels)}concat=n={len(selected_segments)}:'
-                    f'v=1:a=0[{video_concat_label}]')
+                    f'{concat_inputs}concat=n={len(selected_segments)}:v=1:a=1'
+                    f'[{video_concat_label}][concatclock]')
+                filters.append('[concatclock]anullsink')
 
-            if speed_audio:
-                filters.append(f'[vjoined]setpts=PTS/{_speed_text(speed_rate)}[{video_output}]')
+            if final_video_filters:
+                filters.append(f'[vjoined]{",".join(final_video_filters)}[{video_output}]')
             if watermark_enabled:
                 filters.extend(capture_card_watermark_filters('vbase'))
 
@@ -9459,8 +9705,17 @@ class ClipViewer(QDialog):
             return cmd
 
         segment_start, segment_end = selected_segments[0]
+        if (segment_start > 0.0 and (use_video_filter or force_video_encode)
+                and 'copy' not in video_args):
+            # Keep the fractional offset from the cut to the first frame.
+            # Rate-grid rounding can push the final retained frame past -t.
+            video_args = [*video_args, '-fps_mode:v', 'vfr', '-enc_time_base:v', 'filter']
         base = [ffmpeg, '-y', '-ss', str(segment_start), '-i', clip_path]
         base += audio_input_arguments(getattr(self, '_playback_sources', ()), segment_start)
+        video_index = 0
+        if video_input is not None:
+            video_index = base.count('-i')
+            base += ['-ss', str(segment_start), '-i', video_input]
         base += ['-t', str(_speed_adjusted_duration(
             segment_end - segment_start, speed_rate))]
         audio_effects = [effect for effect in (
@@ -9472,7 +9727,7 @@ class ClipViewer(QDialog):
             if not force_video_encode and not force_audio_encode and not audio_effects:
                 return base + [
                     '-map', '0:v?', '-map', '0:a?', '-c', 'copy', out_path]
-            command = base + ['-map', '0:v:0', '-map', '0:a?']
+            command = base + ['-map', f'{video_index}:v:0', '-map', '0:a?']
             command += video_args if force_video_encode else ['-c:v', 'copy']
             if audio_effects:
                 command += ['-af', ','.join(audio_effects)]
@@ -9486,7 +9741,7 @@ class ClipViewer(QDialog):
         if use_video_filter:
             video_base_label = 'vbase' if watermark_enabled else 'vout'
             chain = ','.join(video_filters) if video_filters else 'null'
-            filters.append(f'[0:v]{chain}[{video_base_label}]')
+            filters.append(f'[{video_index}:v]{chain}[{video_base_label}]')
             if watermark_enabled:
                 filters.extend(capture_card_watermark_filters('vbase'))
         audio_output = None
@@ -9509,7 +9764,7 @@ class ClipViewer(QDialog):
                 audio_output = effect_label
 
         cmd = base + ['-filter_complex', ';'.join(filters)]
-        cmd += ['-map', '[vout]' if use_video_filter else '0:v:0']
+        cmd += ['-map', '[vout]' if use_video_filter else f'{video_index}:v:0']
         cmd += ['-map', audio_output or '0:a?']
 
         if use_video_filter or force_video_encode:
@@ -9682,6 +9937,11 @@ class ClipViewer(QDialog):
     # Share
 
     def _show_share_overlay(self):
+        for picker in self.findChildren(ShareModeDialog):
+            if picker.isVisible():
+                picker.raise_()
+                picker.activateWindow()
+                return
         dlg = ShareModeDialog(self.sm, parent=self)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dlg.mode_selected.connect(self._open_share_window)
@@ -9703,6 +9963,8 @@ class ClipViewer(QDialog):
 
     def _create_share_window(
             self, discord_mode: bool, export_preset: ExportPreset | None = None):
+        from core.editor_overlay_export import capture_editor_overlay_export
+
         segments = self._kept_segments_seconds()
         ClipViewer._check_cut_audio_inventory(self, segments)
         if not segments:
@@ -9745,6 +10007,7 @@ class ClipViewer(QDialog):
             limiter_enabled=self._limiter_enabled,
             audio_silences=self._audio_silences,
             source_audio_silences=self._source_audio_silences,
+            overlay_export=capture_editor_overlay_export(self.clip_path),
             parent=None,
         )
         sw.export_error.connect(self.export_error)
@@ -9988,6 +10251,10 @@ class ClipViewer(QDialog):
         emit_event('playback', 'close_requested', state='CLOSING')
         self._set_player_state(PlayerLifecycleState.CLOSING)
         self._closing = True
+        overlay = getattr(getattr(self, 'video_widget', None), 'editable_overlays', None)
+        if overlay is not None:
+            self.video_widget.editable_overlays = None
+            overlay.close()
         self._prepare_cancel.set()
         pending = getattr(self, '_pending_editor_media', None)
         self._pending_editor_media = None
@@ -10151,8 +10418,7 @@ class ClipViewer(QDialog):
 
     def _bar_mouse_press(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            if (sys.platform == 'win32'
-                    and start_system_move(self.window().windowHandle())):
+            if start_system_move(self.window().windowHandle()):
                 self._drag_pos = None
                 return
             self._drag_pos = (event.globalPosition().toPoint()
@@ -10166,6 +10432,8 @@ class ClipViewer(QDialog):
         self._drag_pos = None
 
     def _bar_double_click(self, event):
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
         if self.window().isMaximized():
             self.window().showNormal()
         else:
@@ -10219,7 +10487,7 @@ class ClipViewer(QDialog):
                 'sidebar_next': lambda: self.sidebar_navigation_requested.emit(1),
                 'sidebar_previous': lambda: self.sidebar_navigation_requested.emit(-1),
                 'editor_split': self._split_at_playhead,
-                'editor_delete': lambda: self._set_selected_segment_deleted(True),
+                'editor_delete': self._delete_editor_selection,
                 'editor_restore': lambda: self._set_selected_segment_deleted(False),
                 'editor_crop': self.quick_crop_btn.click,
                 'editor_export': self._export_now,
@@ -10300,6 +10568,25 @@ class ClipViewer(QDialog):
         self.time_label.setText(f'{self._fmt(position)} / {self._fmt(self.duration_ms)}')
         self._refresh_highlight_markers()
 
+
+    def _delete_editor_selection(self):
+        overlay = getattr(self.video_widget, 'editable_overlays', None)
+        suffix = overlay.selected_visible_suffix() if overlay is not None else None
+        if suffix or (overlay is not None and overlay.hasFocus()):
+            if suffix and self._set_overlay_removed(suffix, True):
+                self._record_editor_history(OverlayRemoval(suffix))
+            return
+        self._set_selected_segment_deleted(True)
+
+    def _set_overlay_removed(self, suffix, removed):
+        from core.editable_overlays import set_editable_layer_removed
+        try:
+            layout = set_editable_layer_removed(self.clip_path, suffix, removed)
+        except (OSError, ValueError) as error:
+            self.export_error.emit('OVERLAY EDIT COULD NOT BE SAVED', str(error), 'warning')
+            return False
+        self.video_widget.editable_overlays.set_layout(layout)
+        return True
 
     def _set_selected_segment_deleted(self, deleted):
         timeline = self.trim_slider

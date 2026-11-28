@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QPixmap
 
 from core.camera_overlay import (
@@ -80,6 +82,40 @@ def test_composite_preview_keeps_multiple_image_layers(qtbot, tmp_path):
     image = rendered.toImage()
     assert image.pixelColor(editor._pixel_rect_for('image:0').center().toPoint()).red() > 150
     assert image.pixelColor(editor._pixel_rect_for('image:1').center().toPoint()).green() > 120
+
+
+@pytest.mark.parametrize(('kind', 'source_size'), [
+    ('camera', (960, 706)), ('keyboard', (600, 200)), ('image:0', (100, 180)),
+])
+def test_preview_frame_tracks_source_through_horizontal_resize(qtbot, tmp_path, kind, source_size):
+    preview = UnifiedOverlayPreview()
+    qtbot.addWidget(preview)
+    preview.resize(800, 450)
+    pixmap = QPixmap(*source_size)
+    pixmap.fill(QColor('red'))
+    legacy = dict(x=.05, y=.05, w=.55, h=.15)
+    preview.set_rects({kind: legacy})
+    if kind == 'image:0':
+        path = tmp_path / 'portrait.png'
+        assert pixmap.save(str(path))
+        preview.set_image_layers([dict(path=str(path), enabled=True, rect=legacy)])
+    elif kind == 'keyboard':
+        preview.set_keyboard_pixmap(pixmap)
+    else:
+        preview.set_camera_pixmap(pixmap)
+    preview.show()
+    box = preview._pixel_rect_for(kind)
+    aspect = source_size[0] / source_size[1]
+    assert box.width() / box.height() == pytest.approx(aspect, rel=.01)
+    corner = box.bottomRight().toPoint() - QPoint(3, 3)
+    qtbot.mousePress(preview, Qt.MouseButton.LeftButton, pos=corner)
+    qtbot.mouseMove(preview, pos=corner + QPoint(150, 0))
+    qtbot.mouseRelease(preview, Qt.MouseButton.LeftButton, pos=corner + QPoint(150, 0))
+    resized = preview._pixel_rect_for(kind)
+    assert resized.width() > box.width()
+    canvas = preview._canvas_rect()
+    rect = preview.rects_data()[kind]
+    assert rect['w'] * canvas.width() / (rect['h'] * canvas.height()) == pytest.approx(aspect, rel=.01)
 
 
 def test_new_overlay_settings_are_safe_and_off_by_default(monkeypatch, tmp_path):

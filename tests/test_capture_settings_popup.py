@@ -400,6 +400,7 @@ def test_stale_stored_monitor_recovers_to_primary_for_native_startup(monkeypatch
 
 def test_background_startup_resolves_monitor_without_source_popup(monkeypatch):
     import main
+    monkeypatch.setattr(main.sys, 'platform', 'win32')
 
     settings = _SettingsStub()
     settings.settings['capture_monitor'] = ''
@@ -425,6 +426,46 @@ def test_background_startup_resolves_monitor_without_source_popup(monkeypatch):
     assert config.monitor == r'\\?\display#primary'
     assert settings.get('capture_monitor') == r'\\?\display#primary'
     assert settings.save_calls == 1
+
+
+def test_linux_portal_source_picker_reopens_without_changing_mode(qtbot, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main.sys, 'platform', 'linux')
+    monkeypatch.setattr(main, 'detect_compositor', lambda: 'kwin')
+    popup = main.SourcePopup(_SettingsStub())
+    qtbot.addWidget(popup)
+    assert popup.monitor_combo.isHidden()
+    assert popup.portal_picker_button.text() == 'Choose screen…'
+    with qtbot.waitSignal(popup.portal_picker_requested, timeout=500):
+        popup.portal_picker_button.click()
+    popup.mode_combo.setCurrentIndex(1)
+    assert popup.portal_picker_button.text() == 'Choose window…'
+
+
+def test_linux_portal_reselection_preserves_token_during_recording(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import main
+
+    monkeypatch.setattr(main.Path, 'home', lambda: tmp_path)
+    token = tmp_path / '.fthr' / 'portal_screencast_token'
+    token.parent.mkdir()
+    token.write_text('previous selection')
+    restarts = []
+    host = SimpleNamespace(
+        source_popup=SimpleNamespace(cur_mode='desktop', hide=lambda: None),
+        _capture_resources_busy=lambda: True, _capture_settings_applying=False,
+        push_error=lambda *args, **kwargs: None,
+        _restart_capture_engine=lambda **kwargs: restarts.append(kwargs))
+    main.MainWindow._reopen_portal_picker(host)
+    assert token.is_file() and not restarts
+    host._capture_resources_busy = lambda: False
+    host.source_popup.cur_mode = 'window'
+    main.MainWindow._reopen_portal_picker(host)
+    assert token.is_file() and restarts == [{'reopen_portal': True}]
+    host.source_popup.cur_mode = 'desktop'
+    main.MainWindow._reopen_portal_picker(host)
+    assert not token.exists() and restarts == [{'reopen_portal': True}] * 2
 
 
 def test_source_popup_recovers_stale_monitor_to_current_primary(

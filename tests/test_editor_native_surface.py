@@ -1,12 +1,16 @@
 import ctypes
+from ctypes import wintypes
 import sys
 
 import pytest
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QWidget
 
 from ui.clip_editor_window import ClipEditorWindow
+from ui.frameless_window_windows import (
+    HT_BOTTOMRIGHT, HT_CAPTION, HT_CLIENT, HT_MAXBUTTON, HT_TOPLEFT,
+)
 from ui.quick_video_preview import QuickVideoPreview, quick_preview_supported
 
 
@@ -22,6 +26,19 @@ class _WindowEvents(QObject):
         return super().eventFilter(watched, event)
 
 
+def _native_hit(window, point):
+    user32 = ctypes.windll.user32
+    user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT,
+                                    wintypes.WPARAM, wintypes.LPARAM]
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    scale = window.devicePixelRatioF()
+    cursor = wintypes.POINT(round(point.x() * scale), round(point.y() * scale))
+    hwnd = wintypes.HWND(int(window.winId()))
+    assert user32.ClientToScreen(hwnd, ctypes.byref(cursor))
+    coordinates = (cursor.x & 0xFFFF) | ((cursor.y & 0xFFFF) << 16)
+    return user32.SendMessageW(hwnd, 0x0084, 0, coordinates)  # WM_NCHITTEST
+
+
 def test_windows_editor_keeps_native_window_during_deferred_page_handoff(
         qtbot, monkeypatch, tmp_path):
     if sys.platform != 'win32' or QApplication.platformName() != 'windows':
@@ -35,7 +52,10 @@ def test_windows_editor_keeps_native_window_during_deferred_page_handoff(
     monkeypatch.setattr(ClipViewer, '_discover_audio_sources_async', lambda _self: None)
     path = tmp_path / 'editor.mp4'
     path.touch()
-    window = ClipEditorWindow(str(path), None, defer_initial_clip=True, autoplay=False)
+    parent = QWidget()
+    qtbot.addWidget(parent)
+    parent.winId()
+    window = ClipEditorWindow(str(path), None, parent, defer_initial_clip=True, autoplay=False)
     qtbot.addWidget(window)
     # Exercise the real Win32 backing surface without covering the user's apps.
     window.setWindowFlag(Qt.WindowType.WindowDoesNotAcceptFocus)
@@ -50,6 +70,13 @@ def test_windows_editor_keeps_native_window_during_deferred_page_handoff(
         window.show()
         hwnd = int(window.winId())
         assert ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(hwnd))
+        assert _native_hit(window, QPoint(20, 16)) == HT_CAPTION
+        user32 = ctypes.windll.user32
+        user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        user32.GetWindow.restype = wintypes.HWND
+        assert not user32.GetWindow(hwnd, 4)  # GW_OWNER
+        style = user32.GetWindowLongW(wintypes.HWND(hwnd), -16)
+        assert style & 0x00CF0000 == 0x00CF0000  # WS_OVERLAPPEDWINDOW
         changes = _WindowEvents(window)
         # Windows can omit exposure events for windows outside the desktop.
         skeleton.render(QPixmap(skeleton.size()))
@@ -58,6 +85,13 @@ def test_windows_editor_keeps_native_window_during_deferred_page_handoff(
     assert reserved_preview.rootObject() is not None
     reserved_preview.show()
     qtbot.wait(50)
+    maximize = window.clip_page.maximize_btn
+    close = window.clip_page.close_editor_btn
+    max_point = maximize.mapTo(window, maximize.rect().center())
+    assert _native_hit(window, max_point) == HT_MAXBUTTON, window.childAt(max_point)
+    assert _native_hit(window, close.mapTo(window, close.rect().center())) == HT_CLIENT
+    assert _native_hit(window, QPoint(1, 1)) == HT_TOPLEFT
+    assert _native_hit(window, QPoint(window.width() - 2, window.height() - 2)) == HT_BOTTOMRIGHT
     assert int(window.winId()) == hwnd
     assert ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(hwnd))
     assert changes.events == []

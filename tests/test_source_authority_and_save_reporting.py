@@ -678,9 +678,10 @@ def test_final_publication_waits_for_measured_video_duration_off_ui_thread(
         _clip_readiness=SimpleNamespace(can_access=lambda _path: True),
         capture_card=SimpleNamespace(
             show_clip=lambda *args: cards.append(args),
-            show_error=lambda: statuses.append(('error', None))),
+            show_error=lambda detail: statuses.append(('error', detail))),
         clip_saved=_Signal(),
         _set_status=lambda *args: statuses.append(('status', args[0])),
+        push_error=lambda title, detail, **kwargs: statuses.append((title, detail)),
         _update_status=lambda: None,
         _clip_readiness_warnings=(),
     )
@@ -716,8 +717,11 @@ def test_final_publication_waits_for_measured_video_duration_off_ui_thread(
             if args[1] == 'save_finalized'] == [60, 60, 60]
     assert len(notifications) == 2
     assert cards == []
+    assert ('error', 'Too little gameplay yet. Wait before saving.') in statuses
+    assert any(title == 'CLIP NOT SAVED' and 'less than half a second' in detail
+               for title, detail in statuses)
     assert ('status', 'PARTIAL SAVED 43.9/60s') in statuses
-    assert statuses.count(('error', None)) == 1
+    assert sum(kind == 'error' for kind, _ in statuses) == 1
     assert sum(args[1] == 'save_rejected' for args, _ in events) == 1
 
 
@@ -749,7 +753,7 @@ def test_duration_probe_capacity_is_bounded_and_publishes_unknown(monkeypatch):
         _ui_call=_Dispatcher(),
         capture_card=SimpleNamespace(
             show_prompt=lambda value: statuses.append(value),
-            show_error=lambda: statuses.append('error')),
+            show_error=lambda _detail='': statuses.append('error')),
         _set_status=lambda value, _style: statuses.append(value),
     )
     monkeypatch.setattr(main, 'emit_event',
@@ -797,7 +801,7 @@ def test_duration_probe_exception_releases_concurrency_slot(monkeypatch):
         }},
         _save_duration_probe_inflight=set(), _ui_call=_Dispatcher(),
         capture_card=SimpleNamespace(show_prompt=lambda _value: None,
-                                     show_error=lambda: None),
+                                     show_error=lambda _detail='': None),
         _set_status=lambda *_args: None,
     )
     monkeypatch.setattr(main, 'probe_video_presentation_duration', fail_probe)

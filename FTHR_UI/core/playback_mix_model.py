@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable, Sequence
 from core.audio_processing import SourceProcessing, master_filter
 from core.audio_effects import microphone_effect_filter
 from core.audio_timeline import ffmpeg_silence_filter
+from core.media_identity import file_identity
 
 
 CANONICAL_SAMPLE_RATE = 48_000
@@ -395,6 +397,33 @@ def audio_input_paths(sources: Sequence[PlaybackSource]) -> tuple[str, ...]:
     """Stable FFmpeg input ordering shared by every export builder."""
     return tuple(dict.fromkeys(source.media_path for source in sources
                                if source.media_path and source.available))
+
+
+@dataclass(frozen=True)
+class AudioExportInputs:
+    """Imported files a queued export will read."""
+
+    identities: tuple[tuple[str, tuple], ...]
+
+    @classmethod
+    def capture(cls, sources: Sequence[PlaybackSource]) -> AudioExportInputs:
+        return cls(tuple((path, cls._identity(path)) for path in audio_input_paths(sources)))
+
+    @staticmethod
+    def _identity(path):
+        try:
+            return file_identity(path)
+        except OSError as error:
+            raise OSError(f'Imported audio is unavailable: {Path(path).name}') from error
+
+    @property
+    def read_paths(self) -> tuple[str, ...]:
+        return tuple(path for path, _ in self.identities)
+
+    def check_sources(self):
+        for path, identity in self.identities:
+            if self._identity(path) != identity:
+                raise OSError(f'Imported audio changed during export: {Path(path).name}')
 
 
 def audio_input_arguments(sources: Sequence[PlaybackSource],

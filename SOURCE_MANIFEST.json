@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "snapshot_date": "2026-11-23",
-  "version": "2.1.4",
+  "snapshot_date": "2026-11-28",
+  "version": "2.1.5",
   "files": [
     {
       "path": ".gitattributes",
@@ -15,8 +15,8 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "bytes": 13285,
-      "sha256": "713098db56574e7cbd2b0e1513351d3ed5a03816e0a66be5e652355a5970060c"
+      "bytes": 13580,
+      "sha256": "f323d46c776491ea6d5939c0a4500fc772fe9c2e3ce21d39e4d30aa72ae8ee65"
     },
     {
       "path": ".gitignore",
@@ -25,8 +25,8 @@
     },
     {
       "path": "BUILDING.md",
-      "bytes": 10912,
-      "sha256": "3ba4f640d89b4dbf4a63733ef3cf548efbfb71d1009c3c78758de37ccf9933b8"
+      "bytes": 10906,
+      "sha256": "02151dab786d13c872ff10f14cd301ac1ef0a4a67f2d6967274f6e56ba80ab12"
     },
     {
       "path": "CONTRIBUTING.md",
@@ -40,8 +40,8 @@
     },
     {
       "path": "FTHR.spec",
-      "bytes": 11911,
-      "sha256": "4ecfdbe52c72181db16ae08ddace46f45f2a2b4fc57e4cb4e8c0d698b5a083ff"
+      "bytes": 11905,
+      "sha256": "3d7684d153dbc84d6cb5a8a1a46d8556bce56881409538524a3d56ae3963ad1c"
     },
     {
       "path": "FTHR_Hardware_ID/PRIVACY_POLICY.txt",
@@ -355,8 +355,8 @@
     },
     {
       "path": "FTHR_UI/core/app_updates.py",
-      "bytes": 9077,
-      "sha256": "ca2bb945d64db503650ae9b5b15559c0cdb7ed008752f3fdfda4b90438f3f2d6"
+      "bytes": 9597,
+      "sha256": "1f21e2104301db605e0f26477c483032e4263b8b0e35360fdcdf8a546012a85c"
     },
     {
       "path": "FTHR_UI/core/audio_effects.py",
@@ -389,14 +389,19 @@
       "sha256": "f729c421bb017488a30993a1548f7c3e1fbd72469b4b8b726ac08c8a98991310"
     },
     {
+      "path": "FTHR_UI/core/camera_export_acceleration.py",
+      "bytes": 6884,
+      "sha256": "646f25954b6aa627e4b9889cf5cf47438e2c8f04cb32484067c7b49596fe2dfc"
+    },
+    {
       "path": "FTHR_UI/core/camera_overlay.py",
-      "bytes": 4120,
-      "sha256": "56595bcd6e8cc9c25ddc5fa509392679dce9ac3efdf163e4e40da51f1510d62c"
+      "bytes": 5398,
+      "sha256": "a8631252ec1e97d262b8d185e13560981d750c53cfa0a63e09c997ad69b3a851"
     },
     {
       "path": "FTHR_UI/core/camera_recorder.py",
-      "bytes": 57322,
-      "sha256": "389c9a87fd4e6a5d04dbb759afa221d365da5c1ec667cfe1df92d4bd90dceb99"
+      "bytes": 58160,
+      "sha256": "22e609df1390f9430f6a4813b5ca83a4d745077ec8c3f1de353748fa04ceedb2"
     },
     {
       "path": "FTHR_UI/core/capture_admission.py",
@@ -405,8 +410,8 @@
     },
     {
       "path": "FTHR_UI/core/capture_bridge.py",
-      "bytes": 36782,
-      "sha256": "2c964079376ae79b5fa048e40d9905de568c8c8b2368cb0dab0acf602f02bb31"
+      "bytes": 37571,
+      "sha256": "e0cf0ecf0b13c24ce860817ce85d8405d95f7d0adf834cb7a09a8ce0432489ab"
     },
     {
       "path": "FTHR_UI/core/capture_card_watermark.py",
@@ -415,13 +420,13 @@
     },
     {
       "path": "FTHR_UI/core/capture_compatibility.py",
-      "bytes": 5052,
-      "sha256": "1a2f863d63a70ddfd89c8d498ee4069ebe7a540b500e16fac0732749f1082075"
+      "bytes": 5204,
+      "sha256": "24a34e94c807bd92983a06e52ee75fbaf325ef840e941561422cb64213bfa0bb"
     },
     {
       "path": "FTHR_UI/core/capture_health.py",
-      "bytes": 14696,
-      "sha256": "f35d77db155c05b11a9fba9122bc61da1aca75b8191a9257c4453947674804c4"
+      "bytes": 17627,
+      "sha256": "fa2801d78062d3aa2fe09c7a5a59a8bddcece3553928d6eed69fd85cc89388e1"
     },
     {
       "path": "FTHR_UI/core/capture_highlights.py",
@@ -430,28 +435,33 @@
     },
     {
       "path": "FTHR_UI/core/capture_profile_policy.py",
-      "bytes": 6136,
-      "sha256": "7f9a6d5d74624df7be82ba24bbf36279f68ee04e5d8eab9ee3d1936f79771611"
+      "bytes": 6269,
+      "sha256": "a878b8efb53b86be67427716d958ab5b4468391a4d7709bbefd63b5c2b3567b3"
     },
     {
       "path": "FTHR_UI/core/capture_session.py",
-      "bytes": 34380,
-      "sha256": "720c22f355cb048232b55e35cdff51cebc9b7530d86526d29065f99d5001b7a5"
+      "bytes": 35780,
+      "sha256": "b84b70542e910644114b0ecd8f10a368297e4b86ee364ee47d97c1f71dbd7645"
     },
     {
       "path": "FTHR_UI/core/capture_settings.py",
-      "bytes": 12376,
-      "sha256": "6b43ebf20439ea303a6af317b15d6eafd07be94744cbc998f35c9cc54359aa5c"
+      "bytes": 12452,
+      "sha256": "50141e670665ace2bc65c889b367988bc45e4be8b3e4ae10284e778992b69fe4"
+    },
+    {
+      "path": "FTHR_UI/core/capture_startup_feedback.py",
+      "bytes": 4240,
+      "sha256": "9d8e169d5d16cec1819da4570627797c282e25bedcc60f50ef6f15c3943ee938"
     },
     {
       "path": "FTHR_UI/core/clip_file_operations.py",
-      "bytes": 23826,
-      "sha256": "604f5f15c2af303a4f60e897b0864445c64167f5157fe25e615da0b585c7a147"
+      "bytes": 25655,
+      "sha256": "1d0c88bebb8079c748d1657f63aad262532c06940afd37081d82f7297c9508d8"
     },
     {
       "path": "FTHR_UI/core/clip_files.py",
-      "bytes": 8863,
-      "sha256": "053237472b071fbe5540e6e1e510c5a49fc4dcc27eb75b5186f7f97adaf0afd7"
+      "bytes": 9315,
+      "sha256": "8f45331f47d1c1fdb5623b76c47616a891545829e5fe276928f8aaa1c259a2ed"
     },
     {
       "path": "FTHR_UI/core/clip_grouping.py",
@@ -460,8 +470,8 @@
     },
     {
       "path": "FTHR_UI/core/clip_metadata_manager.py",
-      "bytes": 215417,
-      "sha256": "4d605471bfd6841ee811fef9d8da046bae721b53d98802a03484a1c4f010c435"
+      "bytes": 216446,
+      "sha256": "261beb51ded28bff63bb2dcd573420529a761830630c08c430054628079c2592"
     },
     {
       "path": "FTHR_UI/core/clip_metadata_types.py",
@@ -470,8 +480,8 @@
     },
     {
       "path": "FTHR_UI/core/clip_mutations.py",
-      "bytes": 3693,
-      "sha256": "5a941744620468d3a757a5b467cae79fdfda0cec80cff747eeea04a4882fba1b"
+      "bytes": 3902,
+      "sha256": "0f62738db00802414036859076a0606355485c56d68e605ad86fab12fd148739"
     },
     {
       "path": "FTHR_UI/core/clip_overlap.py",
@@ -490,8 +500,8 @@
     },
     {
       "path": "FTHR_UI/core/clip_trash.py",
-      "bytes": 27380,
-      "sha256": "89b418c9921d57122715bbd821f84b1ad81ff51c76bd92c1339357b9d8576e72"
+      "bytes": 30626,
+      "sha256": "6337da4649f7fa4a091cce4d8c180ea395dc5ddb994a33358eb821f5c120f115"
     },
     {
       "path": "FTHR_UI/core/combined_audio_policy.py",
@@ -500,8 +510,18 @@
     },
     {
       "path": "FTHR_UI/core/compositor.py",
-      "bytes": 1774,
-      "sha256": "ad24f90903ec1aef72fdda572fff9af02185c66428c4595ba086275ae8d238c0"
+      "bytes": 2187,
+      "sha256": "faefb22d853f4ac734103c44e6811387e41d499697c1e9f2d02080a0d187b669"
+    },
+    {
+      "path": "FTHR_UI/core/crash_logging.py",
+      "bytes": 2360,
+      "sha256": "e1cf9015a394f00b1cf2ce003334579e7dd34433b4bfd6e2e2b4038e8a42b845"
+    },
+    {
+      "path": "FTHR_UI/core/cuda_overlay.py",
+      "bytes": 3292,
+      "sha256": "fbe0cc5fda4ec5571599c11f689bf6aac18a6867b36ae6786cd38dbc2896f6cb"
     },
     {
       "path": "FTHR_UI/core/diagnostics.py",
@@ -509,9 +529,19 @@
       "sha256": "ef3c5690366fcea93b9c709daa739e9f1a2e52eac993e3afe9bf4d41308c608c"
     },
     {
+      "path": "FTHR_UI/core/editable_overlays.py",
+      "bytes": 16421,
+      "sha256": "9010e1af4789d601996c408107f9211631d910de71ae56583a44bf8a674a9355"
+    },
+    {
+      "path": "FTHR_UI/core/editor_overlay_export.py",
+      "bytes": 6529,
+      "sha256": "962da9bda9b11fc8bb385b4eaa8ee3bccce0e6c5b50e135d25e3c39ad729cc40"
+    },
+    {
       "path": "FTHR_UI/core/editor_upload.py",
-      "bytes": 9883,
-      "sha256": "ff62fa63fa2c8031c5b3faa7a1931a48a39d506c228b9fa866767335db8a8a8e"
+      "bytes": 10348,
+      "sha256": "5bc75f10f93fb50dd877c0f25424083472c5a92ddc4bb96d1b50f5f8c8b1d29c"
     },
     {
       "path": "FTHR_UI/core/encoder_capabilities.py",
@@ -530,8 +560,13 @@
     },
     {
       "path": "FTHR_UI/core/error_codes.py",
-      "bytes": 5283,
-      "sha256": "9580c5c196fa0750f5181432022816b51fe33b97d1a469690d7a351b5b9e91e8"
+      "bytes": 5287,
+      "sha256": "5e909211d9a4498078c04b9b04464c32e33fc4f8d88d1e371c45eceda2cec4d5"
+    },
+    {
+      "path": "FTHR_UI/core/error_guidance.py",
+      "bytes": 14877,
+      "sha256": "63c5e2ac2f332595e173ad53733432161647f95ca08acd364223df40f63351dc"
     },
     {
       "path": "FTHR_UI/core/error_recovery.py",
@@ -540,23 +575,23 @@
     },
     {
       "path": "FTHR_UI/core/export_encoding.py",
-      "bytes": 6912,
-      "sha256": "5758cbebfbd657d641b959b414f9fd5ae9c12f82fd779ca567151af8d6af1875"
+      "bytes": 7706,
+      "sha256": "6ba2a7273bf7eb24c4e6d0ace2be0e155ce5f2f4661b9e20006cdb39ab9e4e91"
     },
     {
       "path": "FTHR_UI/core/export_lifecycle.py",
-      "bytes": 22343,
-      "sha256": "ccfb0a0abb120e48b1f96781e9d60892028cc51ae3a098cfc1a0d73d1cbf41e8"
+      "bytes": 22552,
+      "sha256": "52e17fe695e490331de93fcd153e134c51fafb3789483feea2eead24f9a8bae8"
     },
     {
       "path": "FTHR_UI/core/export_profiles.py",
-      "bytes": 21588,
-      "sha256": "ce26694de3b7e950c2d054e0d213193e784065ccce8befefa597278b70bb52b0"
+      "bytes": 22230,
+      "sha256": "bb2a93759fff487da55e9621d6db18c0da7bdf9cda4bbf3a1789ac43ec15b7ac"
     },
     {
       "path": "FTHR_UI/core/export_queue.py",
-      "bytes": 20016,
-      "sha256": "be36880c56d1924ae3f1007fb3a79c8dc8a20cf6cef68189758bd6f6a6000edb"
+      "bytes": 24058,
+      "sha256": "df9c25e437a2db8d2e748761b963f6ccb08b52db245128881a54064461a84d49"
     },
     {
       "path": "FTHR_UI/core/ffmpeg_playback.py",
@@ -570,13 +605,13 @@
     },
     {
       "path": "FTHR_UI/core/field_diagnostics.py",
-      "bytes": 50257,
-      "sha256": "711a480f3e15bc60205ac952daad731e617fd48de60ac2a7c95d026b33ad0d18"
+      "bytes": 50828,
+      "sha256": "6a3530c231560f81304281b72724c8ce6ff518220bac25bdb42102220386c05b"
     },
     {
       "path": "FTHR_UI/core/file_recovery.py",
-      "bytes": 5663,
-      "sha256": "b2b9340adccb71209e84d2206ae39a156c4f7d61c3f2fcc645c1600fd1da9117"
+      "bytes": 5746,
+      "sha256": "fb80cbb0523423b3a92fa3f5462d42a026c85e1e278d29638e3fbe1ec1e6063c"
     },
     {
       "path": "FTHR_UI/core/focus_monitor.py",
@@ -585,8 +620,8 @@
     },
     {
       "path": "FTHR_UI/core/game_detector.py",
-      "bytes": 42022,
-      "sha256": "68be6efeda4612db88f3da20d110619e173ee9f5b798f93c7ce85ab13e77bc5b"
+      "bytes": 42587,
+      "sha256": "df58a0f99ee9afd47de50cf9fc7556bd51921d060ac755d3d4d3d33cf1a2b7a7"
     },
     {
       "path": "FTHR_UI/core/game_profiles.py",
@@ -605,8 +640,8 @@
     },
     {
       "path": "FTHR_UI/core/hotkey_manager.py",
-      "bytes": 71239,
-      "sha256": "8f205f5824d1a7c49c47ddd42c518aee1c18720c8b312d3bf32007e5ce66ae0a"
+      "bytes": 83777,
+      "sha256": "93f6ee876f1f3bec56e747b3729c7b2b22c9299fab13f24a9f349141ae247683"
     },
     {
       "path": "FTHR_UI/core/instance_activation.py",
@@ -660,8 +695,8 @@
     },
     {
       "path": "FTHR_UI/core/library_storage.py",
-      "bytes": 50223,
-      "sha256": "4cc29b55c0218daa8e7d49f0a6f72b77d6844e3380ad2b9389771d47630e7e88"
+      "bytes": 51667,
+      "sha256": "4303fffdf3fe44eb64776f8a6b90b5f1a3c8c2fcb9e43005b0f935d7174ed0db"
     },
     {
       "path": "FTHR_UI/core/library_tags.py",
@@ -670,8 +705,8 @@
     },
     {
       "path": "FTHR_UI/core/linux_runtime.py",
-      "bytes": 6088,
-      "sha256": "408fac39744f9951ae41d8e471cc35f0f8f41a1b895e54a620d905c1e34cb4c3"
+      "bytes": 8867,
+      "sha256": "47ebd46a3e5d0c9bf17bbbcf4723f156ce7b8072f2b450d133aa6358ecc88cc2"
     },
     {
       "path": "FTHR_UI/core/linux_tools.py",
@@ -710,18 +745,23 @@
     },
     {
       "path": "FTHR_UI/core/navigation_bindings.py",
-      "bytes": 7309,
-      "sha256": "42432b126b8989fd311729a623fed64f804160f5fa8c15b586ca3ac0176b44d3"
+      "bytes": 7332,
+      "sha256": "317c8cb78172a18096c157a4de583a0aa638534898337bfe52e6a71291978d41"
     },
     {
       "path": "FTHR_UI/core/original_export.py",
-      "bytes": 14325,
-      "sha256": "7460336c7af0e4a497b0371842f25a30820cbeaa8ab72ff5435dad3e9c926374"
+      "bytes": 14905,
+      "sha256": "670b6b77ad115000ca4094174de671aaa79dd3a3b9f6566a04c130878f4af1d4"
+    },
+    {
+      "path": "FTHR_UI/core/overlay_members.py",
+      "bytes": 1547,
+      "sha256": "44a9e2c9dfe94c5d599e4f2cdba532b95aa5ad70ff4c9684c12d295d7e08cbbe"
     },
     {
       "path": "FTHR_UI/core/playback_mix_model.py",
-      "bytes": 17472,
-      "sha256": "1c9ae84105b6b2ad5e8cddd70bf67077e488587b80dfb524a8e84da72e067c67"
+      "bytes": 18436,
+      "sha256": "bec182e8df74cba0beee272c35358810681eb9d74a1ee0a476e7d965998b5ac0"
     },
     {
       "path": "FTHR_UI/core/playback_proxy.py",
@@ -739,9 +779,19 @@
       "sha256": "75a2e0f8ff83c39568eef19556906cf6cc4c4188239968ecb625b29b7e639f2d"
     },
     {
+      "path": "FTHR_UI/core/portal_shortcuts.py",
+      "bytes": 19085,
+      "sha256": "57e7d069de3d4ec9a7eb4562a784fbbe3295894d8e7d30d2ad00783aa1d1bc15"
+    },
+    {
       "path": "FTHR_UI/core/presets_manager.py",
       "bytes": 2028,
       "sha256": "06294d459af507bd8a00bd92ddc292aa6849da1968ee2c35857805dbba12bdda"
+    },
+    {
+      "path": "FTHR_UI/core/qsv_overlay.py",
+      "bytes": 3169,
+      "sha256": "a6450e898f2e07e3dfe15a32719bb8a00e948dcf6f119869070902dcfa91172c"
     },
     {
       "path": "FTHR_UI/core/recording_recovery.py",
@@ -785,8 +835,8 @@
     },
     {
       "path": "FTHR_UI/core/settings_manager.py",
-      "bytes": 34346,
-      "sha256": "a28f9299fe2ccb2ee7cc0db8a2e6fecd51be2f74b8e8e99e30d245eacac34e38"
+      "bytes": 36663,
+      "sha256": "9592bda2867c82340ba110cf8f97c4e2667741c9bc8c2ea2178a5460c199fc1e"
     },
     {
       "path": "FTHR_UI/core/single_instance.py",
@@ -795,13 +845,13 @@
     },
     {
       "path": "FTHR_UI/core/source_authority.py",
-      "bytes": 1945,
-      "sha256": "be9bea1bda82e04b09561ccab514f6fe6f432d61c878023e64d0409b0952f34f"
+      "bytes": 2124,
+      "sha256": "7d61e44adf57d5755d3ab279e924e9bf90f8e113c0f9aa6b9153ecb51d194ffc"
     },
     {
       "path": "FTHR_UI/core/startup_logging.py",
-      "bytes": 2241,
-      "sha256": "6ae28e62f3586bda13f71126de209171beec286b73d607c48bdc5d17ae7bb2ab"
+      "bytes": 2459,
+      "sha256": "b5938f7395128315e77b5d1f05e3975a87c30b95d85e2cb26c0e11c5943e2ef1"
     },
     {
       "path": "FTHR_UI/core/theme_manager.py",
@@ -810,13 +860,13 @@
     },
     {
       "path": "FTHR_UI/core/third_party_keyboard.py",
-      "bytes": 33865,
-      "sha256": "f9fc78a7ac0c963a0083a7fd2b1ee3fd026c8d8a6d10c02e37e7c3c526307799"
+      "bytes": 34144,
+      "sha256": "70f5bf8265a36556531968cf4c4c0c75c1c69093396126f66d3055a90d0d071e"
     },
     {
       "path": "FTHR_UI/core/transactional_output.py",
-      "bytes": 1156,
-      "sha256": "f154d828c85b694026fd21fd5968384b5cb288458c87eea4770a857093e6c045"
+      "bytes": 1651,
+      "sha256": "311f5c4f46d4d0616d27642e5d24ed6612694a90e9ad811b09f4e622b71c786a"
     },
     {
       "path": "FTHR_UI/core/ui_performance.py",
@@ -830,23 +880,28 @@
     },
     {
       "path": "FTHR_UI/core/update_handoff.py",
-      "bytes": 2647,
-      "sha256": "e916b9a2478e556a13f497ea7509d1a516e432dae8d48e374b06c42bab7f155c"
+      "bytes": 2652,
+      "sha256": "608ba8df7f421146dc2f3b5f49d4458411a917c325f369f9c3f355427f9ff9a2"
     },
     {
       "path": "FTHR_UI/core/upload_manager.py",
-      "bytes": 47411,
-      "sha256": "3e5fd8100b13a4f6febb289498b351fcd0d6a7b4f0b8ab4f850b9eb61a5ff47e"
+      "bytes": 47410,
+      "sha256": "d04e5e5decac9dfb18a8ff34494e663319883074661c0f4f620583c4a5db509f"
     },
     {
       "path": "FTHR_UI/core/uploader_bundle_manifest.py",
       "bytes": 339,
-      "sha256": "cfbd590ad496acced0a0c4b5151fdc86ee57928e89ea1639b52509c895cf4701"
+      "sha256": "bb1b3695cff8ceaa041615e9b1fd8c43620b263a4366e8a57ee26b8fe0386d60"
+    },
+    {
+      "path": "FTHR_UI/core/wayland_screenshot_portal.py",
+      "bytes": 16150,
+      "sha256": "6432f500a18fcd2064648b1dbf5b7e094f5258274148dae22a9bc97f0039e308"
     },
     {
       "path": "FTHR_UI/core/window_geometry.py",
-      "bytes": 7848,
-      "sha256": "ac204feed3d1473d2790085352a185efacc014c6282610b33b126e132b1cbda4"
+      "bytes": 7928,
+      "sha256": "05f12cf2092a3f892b2c0fbea74f2cc2e9b442feccdb23113a4d05b0ac550756"
     },
     {
       "path": "FTHR_UI/core/window_preview.py",
@@ -865,13 +920,13 @@
     },
     {
       "path": "FTHR_UI/core/windows_microphone_devices.py",
-      "bytes": 17013,
-      "sha256": "144d37f9eafe83744dcec844611c782c91207edb21de335aca4f4148d486a1ac"
+      "bytes": 17151,
+      "sha256": "2f9baaae806b88585fd9f611a76e9dcf3b41d979b67dc27b02fb49399a815971"
     },
     {
       "path": "FTHR_UI/core/windows_monitor.py",
-      "bytes": 32262,
-      "sha256": "ddb30c829354144c02c68bdabba84569246102727164efb4b0d54656d0d4bb19"
+      "bytes": 33226,
+      "sha256": "282dc2105c593642ba8e6d596a509ebb3e41b466760328bcd73bd8e73bc76017"
     },
     {
       "path": "FTHR_UI/core/windows_startup.py",
@@ -885,8 +940,8 @@
     },
     {
       "path": "FTHR_UI/main.py",
-      "bytes": 1187150,
-      "sha256": "de024556dd28c891896a763c39d39220b4f1fc6288ea8e621e69183fb3a6a956"
+      "bytes": 1237878,
+      "sha256": "e47345387a09ecd31d76e85425780b9ff5a5b3811a7de32a72d052011b6e48d2"
     },
     {
       "path": "FTHR_UI/ui/__init__.py",
@@ -900,8 +955,8 @@
     },
     {
       "path": "FTHR_UI/ui/app_updates.py",
-      "bytes": 14651,
-      "sha256": "6560b0ae1dd6f328aad68b7c2ca9590fef8c7598709349812989c5bc8b4ee519"
+      "bytes": 15062,
+      "sha256": "98e7483951655c5217fa3b6b2acc5c2bf52231c4eb87e2df29abc494e0c76fd8"
     },
     {
       "path": "FTHR_UI/ui/audio_exclusions.py",
@@ -910,13 +965,13 @@
     },
     {
       "path": "FTHR_UI/ui/basic_clip_viewer.py",
-      "bytes": 4203,
-      "sha256": "46a9e37420ab028793cd6ce42d91188faeb2a818db48e4af886a5aa34b5fc4ed"
+      "bytes": 4804,
+      "sha256": "118563f16113677b75d6d3b5b4b29242436b91016ba917a7cd13836a712e5303"
     },
     {
       "path": "FTHR_UI/ui/camera_overlay_editor.py",
-      "bytes": 29022,
-      "sha256": "1c9efc4d8bba4f9284f7e424f1b292ff449ee8e5ed4c8388dfb05555541ce13a"
+      "bytes": 30319,
+      "sha256": "5048a658dad5e92ad0782abc5ce2b083227e0da6b61a8ca794ae417090ba40ff"
     },
     {
       "path": "FTHR_UI/ui/capture_admission.py",
@@ -925,13 +980,13 @@
     },
     {
       "path": "FTHR_UI/ui/capture_card.py",
-      "bytes": 23682,
-      "sha256": "7fd6aee0d759a28f69db58cb5b7ffcd5b573bd385b63b5ad45609072714a1797"
+      "bytes": 25188,
+      "sha256": "5b8c5aadf09b1b8f929639a2a68313abf2a5db34facf96b14216b75b61fed13d"
     },
     {
       "path": "FTHR_UI/ui/capture_card_client.py",
-      "bytes": 10365,
-      "sha256": "d83dc83296762b52d50c003d45e6517fefba01afbf97f591ca5baf2d6d68ac31"
+      "bytes": 10378,
+      "sha256": "b151d97e18f11deed20f0ff05c40ae93ebc249358e5e6d0597b8f4ccc1f33fe8"
     },
     {
       "path": "FTHR_UI/ui/capture_card_process.py",
@@ -950,13 +1005,13 @@
     },
     {
       "path": "FTHR_UI/ui/clip_editor_window.py",
-      "bytes": 20704,
-      "sha256": "32fa564df653e1f37d9fdb60ff7597f0377dca8d652dcaf463067809d4b93d99"
+      "bytes": 21199,
+      "sha256": "927b0df5e57c1e89c325169ecb1d9b451fa879720f916785a77dbc8766bd5e73"
     },
     {
       "path": "FTHR_UI/ui/clip_grid.py",
-      "bytes": 338147,
-      "sha256": "06072c3aa8b3b24f469c092dcbb0f31749be5154d3ba290d7ffc5afa903213b0"
+      "bytes": 338602,
+      "sha256": "6829ce20134c27d70c5ff1e1e73371680f35322589f4115c1f32ef77f8b2c523"
     },
     {
       "path": "FTHR_UI/ui/clip_overlap.py",
@@ -965,8 +1020,8 @@
     },
     {
       "path": "FTHR_UI/ui/clip_viewer.py",
-      "bytes": 479343,
-      "sha256": "2321f745c9f6b003e9a6c068a0a55cef4e8c4e2020cbe9b13fb2f2770fbaff00"
+      "bytes": 496221,
+      "sha256": "c81e36f37f12818026fa36a79086157d2957ab00e05f1ebbf1d17e4f1fef97a6"
     },
     {
       "path": "FTHR_UI/ui/clip_worker.py",
@@ -975,8 +1030,8 @@
     },
     {
       "path": "FTHR_UI/ui/customize_page.py",
-      "bytes": 75288,
-      "sha256": "00b8e51300fbe33f36a0a5a056be564489a07e06a009921637451a96f8d4d207"
+      "bytes": 75293,
+      "sha256": "2237ab6b8e56ca4e398252e9c4bfc28b866769371478fac1c0d78a30ffe54db2"
     },
     {
       "path": "FTHR_UI/ui/diagnostic_report.py",
@@ -985,8 +1040,8 @@
     },
     {
       "path": "FTHR_UI/ui/dialogs.py",
-      "bytes": 10864,
-      "sha256": "8af190cb5bc1c51e9afe2798bbd13cac81bab162dfe612b827e47ce6ed7687f3"
+      "bytes": 12071,
+      "sha256": "0b8679b711162e8991baa49ec0483dbe00dbd94cab56e3e86ec668f48e06cded"
     },
     {
       "path": "FTHR_UI/ui/dropdown_menu.py",
@@ -994,9 +1049,14 @@
       "sha256": "ba7f960a9fa92292ff48628b62e8e21378f16e1389f9f1ab3bb10a71991dadab"
     },
     {
+      "path": "FTHR_UI/ui/editable_overlay_preview.py",
+      "bytes": 18052,
+      "sha256": "eca26c6c0fba42aac9e23e5c2d60c1e619fbaa52cd19f835d9ba31a4121d44ed"
+    },
+    {
       "path": "FTHR_UI/ui/editor_layout.py",
-      "bytes": 1803,
-      "sha256": "66a4d62c156edcf0856cedbbba2c3b746bd921261f9a66f445e9cc4b0b9811db"
+      "bytes": 1937,
+      "sha256": "c32afabae7a316a6aec812f33686e7d61e9c54dd77f32436db85c9ec5d1d6ffd"
     },
     {
       "path": "FTHR_UI/ui/editor_preload_policy.py",
@@ -1010,13 +1070,13 @@
     },
     {
       "path": "FTHR_UI/ui/editor_sessions.py",
-      "bytes": 342,
-      "sha256": "a60a7e3e1a96d4cae328501ea12f71da92f97db3dd1e0374d87582ad184c1138"
+      "bytes": 381,
+      "sha256": "2551790362bcd6d6285d44e74757cbe0631164400755e02e55febe06cf87cf96"
     },
     {
       "path": "FTHR_UI/ui/editor_state.py",
-      "bytes": 11991,
-      "sha256": "f55479c527c6d215df49a33f83b90a6e51509055c3116b12071984a55b05b391"
+      "bytes": 12290,
+      "sha256": "b70a7b31f966928fd1c507b50e409c7d11441354c508351543b5ad56dadb8b9d"
     },
     {
       "path": "FTHR_UI/ui/editor_timeline.py",
@@ -1025,13 +1085,13 @@
     },
     {
       "path": "FTHR_UI/ui/error_bar.py",
-      "bytes": 9007,
-      "sha256": "94f7988f799d132146f76a25ea7478060f55482bd18f290bb65a338615843b4c"
+      "bytes": 14339,
+      "sha256": "a791f13f335ecbd64ebe38c0542465d981460e6949463d79701614f10c9ad755"
     },
     {
       "path": "FTHR_UI/ui/export_jobs.py",
-      "bytes": 8610,
-      "sha256": "739167c260f738e16b6f3ee04443a811d614385d4d1c7171cabf5db102f4f610"
+      "bytes": 8688,
+      "sha256": "e0f1f5ef59183fd53855eea0eb82eba046bff7bb3d53e1993edef9e095416e62"
     },
     {
       "path": "FTHR_UI/ui/export_presets_widget.py",
@@ -1045,8 +1105,8 @@
     },
     {
       "path": "FTHR_UI/ui/frameless_window_windows.py",
-      "bytes": 8216,
-      "sha256": "a6e0150b4ba1f8ecfb51184130e93152973d67b4c37713fc89b217f12057266f"
+      "bytes": 11909,
+      "sha256": "a5766839c6cd78cf8f09073797bd4f57b70c4da9bb5686287c8a0a3dfc031d9a"
     },
     {
       "path": "FTHR_UI/ui/game_crop_dialog.py",
@@ -1055,13 +1115,13 @@
     },
     {
       "path": "FTHR_UI/ui/game_profiles.py",
-      "bytes": 72848,
-      "sha256": "e63beb266575e6fe208cc491660105c9d8842bb49d9c8b857a028ec82abd6ecf"
+      "bytes": 73909,
+      "sha256": "d1a02c650c6933a1a4ec55b3eaf38a2ec3f41bd5d96e28989e4de39d5c35206d"
     },
     {
       "path": "FTHR_UI/ui/highlight_markers.py",
-      "bytes": 6115,
-      "sha256": "a01794710f45cfd4780c65e495bca0927355d342d96840a524213e375ed87b02"
+      "bytes": 6786,
+      "sha256": "e9f4c74d004f59a5e0d81f35d39abf0f7e2483dff04b6cdd233660c1e12e6d7c"
     },
     {
       "path": "FTHR_UI/ui/icons.py",
@@ -1075,8 +1135,8 @@
     },
     {
       "path": "FTHR_UI/ui/keyboard_navigation.py",
-      "bytes": 15752,
-      "sha256": "fc675ab95a5d28975056f517a04a4d5141c835524c199a833d1861792ca46c74"
+      "bytes": 16187,
+      "sha256": "1b8249266655a656b55ed1ab55bada534a3057604c4bb2c9c924646ddfdc8f46"
     },
     {
       "path": "FTHR_UI/ui/keyboard_overlay_preview.py",
@@ -1095,13 +1155,13 @@
     },
     {
       "path": "FTHR_UI/ui/library_backup.py",
-      "bytes": 36765,
-      "sha256": "9eac50a9a995ddeca4c2b22b18aac1b911768a94a974a762f21184efe3d21fd3"
+      "bytes": 36928,
+      "sha256": "9913fa597cef45e69f9e4ff1915d8d82b2fdcacdbe91a20ef884f497ad369b4a"
     },
     {
       "path": "FTHR_UI/ui/library_storage.py",
-      "bytes": 67408,
-      "sha256": "97efb4820f2ed82076f0726ce6346a7e0ab6d122ff1ab0d0f187b71b7c83a9b2"
+      "bytes": 67486,
+      "sha256": "2b640b1e4aefae4c0a3a202f796af4141d8097428a30f1d69b80c66192c85a97"
     },
     {
       "path": "FTHR_UI/ui/library_thumbnails.py",
@@ -1117,6 +1177,11 @@
       "path": "FTHR_UI/ui/number_spinbox.py",
       "bytes": 5183,
       "sha256": "95bb15ab6b97e24f28316a5a31a5461da32c890bb48196efd6c80c569c321671"
+    },
+    {
+      "path": "FTHR_UI/ui/obs_game_capture_exclusions.py",
+      "bytes": 7693,
+      "sha256": "0530376b6d6788d72e7a020b3f4be9df25e52af7cc9c64fb90f3423a347c9f45"
     },
     {
       "path": "FTHR_UI/ui/plugin_settings.py",
@@ -1135,8 +1200,8 @@
     },
     {
       "path": "FTHR_UI/ui/qml/VideoPreview.qml",
-      "bytes": 3397,
-      "sha256": "0e6e6c14dbb3ba95556715e9220f1ed1e0c05b07ed1f784ab91df60ac1810153"
+      "bytes": 3498,
+      "sha256": "f57f425aa316c15a2978aaa99180efdc31865655322264da26bf38108de2d6b2"
     },
     {
       "path": "FTHR_UI/ui/qml/color.frag",
@@ -1150,8 +1215,8 @@
     },
     {
       "path": "FTHR_UI/ui/quick_video_preview.py",
-      "bytes": 4777,
-      "sha256": "d9d11f65ca870f1baf8554bee4b4adbb5b6c78d3209cb2a55c38ed3e9202109e"
+      "bytes": 4879,
+      "sha256": "f76b9b54ee4c294b5aac0a1094e7cc69d1fba5d4548f3b9da4f7b2fa31d1f370"
     },
     {
       "path": "FTHR_UI/ui/replay_storage.py",
@@ -1165,8 +1230,8 @@
     },
     {
       "path": "FTHR_UI/ui/screenshot_editor.py",
-      "bytes": 11956,
-      "sha256": "a641f286a4d36e3b588dd7db590fbbb97e4b9d8dedca79d911606b8b330f5564"
+      "bytes": 11966,
+      "sha256": "9077839394aeff44304cf843e5e82f44e33d1d6cbd7ab8712d916b0da4f55186"
     },
     {
       "path": "FTHR_UI/ui/settings_highlight.py",
@@ -1180,8 +1245,8 @@
     },
     {
       "path": "FTHR_UI/ui/settings_search.py",
-      "bytes": 11391,
-      "sha256": "477ba3bdb958751f1f6f6be254822be86a108c0eef5ab6fbad476833f5eca362"
+      "bytes": 12268,
+      "sha256": "d8fab458e23c3a4b418906a5c011dfa6aaea6ce5ef272ba451125080e07985df"
     },
     {
       "path": "FTHR_UI/ui/sliders.py",
@@ -1195,8 +1260,8 @@
     },
     {
       "path": "FTHR_UI/ui/style.py",
-      "bytes": 24451,
-      "sha256": "705ae3b85299b688812c41d7c0db0e516c7f18727884242e789bb86babedcc73"
+      "bytes": 24724,
+      "sha256": "f6d0f631ad203d40b8cc6249088c82c6940a69cdbde8406495838721eaa4d456"
     },
     {
       "path": "FTHR_UI/ui/timeline_segments.py",
@@ -1210,18 +1275,18 @@
     },
     {
       "path": "FTHR_UI/ui/toolbar_popups.py",
-      "bytes": 23250,
-      "sha256": "3c538d603fcf8254f65bbab800e721f75d5da9df83108a12365dab958db4c790"
+      "bytes": 23886,
+      "sha256": "f5c27f59cf01d822d77de562f85aa2dea7509d5f08358e4b619eecd75cbedc87"
     },
     {
       "path": "FTHR_UI/ui/ultra_performance.py",
-      "bytes": 12941,
-      "sha256": "06799ab3b835b49746dfff7001dbe9d3eebc7f76db675ca08871a4041ed07226"
+      "bytes": 12935,
+      "sha256": "32a82a892a04c42848cc186b4f1b04c18dbddba5ea46171f0663edef2739e8ae"
     },
     {
       "path": "FTHR_UI/ui/upload_settings_widget.py",
-      "bytes": 37740,
-      "sha256": "b674cf825680459c0f3ad28830ab8c6c1ab12377d68bb6265d2b2a8f9cb9a889"
+      "bytes": 38980,
+      "sha256": "05c17705c589de1fa4f90f08107f2eb2bf2a83b5ef390ab87a5b509300f474a3"
     },
     {
       "path": "FTHR_UI/ui/wheel_scroll.py",
@@ -1236,7 +1301,7 @@
     {
       "path": "FTHR_UI/version.py",
       "bytes": 1468,
-      "sha256": "d7a6f044bb6aff3bc69b985dc3bcff9a3d1f3e4a50c4d0c5aca24a9e3913f6d5"
+      "sha256": "1d30073687fe3d67bf3e95c6fb03c5fe96b89d613da4eb307b8c85377a5c7cdd"
     },
     {
       "path": "FTHR_Uploader/PRIVACY_POLICY.txt",
@@ -1265,13 +1330,13 @@
     },
     {
       "path": "FTHR_Uploader/upload_runtime.py",
-      "bytes": 10983,
-      "sha256": "0c541b9733e73d6464123911116e7b944e9b9a9e23e5100b344c12d94b9d09dc"
+      "bytes": 10982,
+      "sha256": "c4b813ecabdba5511ee67b5869b4751255f8dddebbcac7421dd21e914ce381a2"
     },
     {
       "path": "FTHR_Uploader/uploader_service.py",
-      "bytes": 6085,
-      "sha256": "19ee3006e498da4ff7b9f86decf46d3026dcaff51f034c401c43fd76f85a4856"
+      "bytes": 6082,
+      "sha256": "2c26b2e6273d05a8315e189104217a8bdb6a5184da420cdc8970a083b7a4c75d"
     },
     {
       "path": "FTHRcapture/FTHRPlaybackMixer/FTHRPlaybackMixer.vcxproj",
@@ -1285,8 +1350,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/FTHRclips.vcxproj",
-      "bytes": 12769,
-      "sha256": "9f22b1b5f23c21c449fce862d0a90b94160239061451b37929a78a1a1425bb95"
+      "bytes": 12843,
+      "sha256": "b25060e3562746cb05ab2547b479fd7fcdaddab27d42c322839d41695e98acdf"
     },
     {
       "path": "FTHRcapture/FTHRclips/FTHRclips.vcxproj.filters",
@@ -1360,13 +1425,13 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/include/capture_engine.h",
-      "bytes": 25958,
-      "sha256": "7a5b19d0e680d9a2d491062ca024ec1e3bbb3f25cfe13b757573310a17dd6fd7"
+      "bytes": 26381,
+      "sha256": "5906c20516f2275124e366b10a31f8765557e9228a48af41d04f8928dc5773e4"
     },
     {
       "path": "FTHRcapture/FTHRclips/include/capture_focus_policy.h",
-      "bytes": 1127,
-      "sha256": "35429fb6cbb6340c85b603500b7dec670969cd0ba893f66ab58abd40b8cf6ff0"
+      "bytes": 2962,
+      "sha256": "23e4324e8212b3a6efaa9f8a7118044e9418a0ea93e76ac45d37ad3faf8a23a5"
     },
     {
       "path": "FTHRcapture/FTHRclips/include/capture_scale_geometry.h",
@@ -1490,8 +1555,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/include/shared_memory.h",
-      "bytes": 8107,
-      "sha256": "099b96513272f2a20bdea52b78cc5a7a5f279f3c64d8e87cc63a352bb1431b86"
+      "bytes": 8567,
+      "sha256": "4bdd483c3ae34a1d4253ad2e378832584fce7049fd11b81269ee593b699cf1fd"
     },
     {
       "path": "FTHRcapture/FTHRclips/include/software_replay_encoder.h",
@@ -1525,8 +1590,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/include/window_capture_identity.h",
-      "bytes": 2365,
-      "sha256": "54dd486e0298f6b2ef7b94bb137bd136a4346f5aad8a74a6b20adb5e5e5829fd"
+      "bytes": 2479,
+      "sha256": "6ebf021da593b3103805e789d500b8358fe02f975d12f786eca8b54127eea119"
     },
     {
       "path": "FTHRcapture/FTHRclips/include/windows_audio_session_registry.h",
@@ -1535,8 +1600,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/include/windows_capture_backend_policy.h",
-      "bytes": 14219,
-      "sha256": "eb60a947befe1959c23b9a7a4f0e65d1e2104cad0767d9b894b2ae4702304f3a"
+      "bytes": 18961,
+      "sha256": "e37d68c856221bd4cedd2d1f08bd0ca8a26d9eae88adaf7d90cec607fdacdd78"
     },
     {
       "path": "FTHRcapture/FTHRclips/include/windows_capture_border_policy.h",
@@ -1545,8 +1610,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/include/windows_dxgi_recovery.h",
-      "bytes": 14013,
-      "sha256": "e74c58e7894c8cb5696a89c420647bd56af5926a95c7e1badbdde87d2a06133b"
+      "bytes": 15087,
+      "sha256": "6b4d48c03cfe91888e5b6535339eb16a4d59c908571a5a040319abad7ec1ddfa"
     },
     {
       "path": "FTHRcapture/FTHRclips/include/windows_microphone_audio_provider.h",
@@ -1567,6 +1632,11 @@
       "path": "FTHRcapture/FTHRclips/include/windows_process_loopback_audio_provider.h",
       "bytes": 9290,
       "sha256": "f53c1676c3e24dda6a1ddf9d19d90fd2510494d4153cc593a5714d6d31cc5eef"
+    },
+    {
+      "path": "FTHRcapture/FTHRclips/include/windows_protected_capture_processes.h",
+      "bytes": 2083,
+      "sha256": "b784ce17d446d658bbfcc11c184e0739e21a7c0498419aa578b8dd24595452ed"
     },
     {
       "path": "FTHRcapture/FTHRclips/src/audio_capture.cpp",
@@ -1610,8 +1680,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/src/capture_engine.cpp",
-      "bytes": 517355,
-      "sha256": "a40906f8881fcdf3ba0422ef6fa8f52d60eb15cd71415e88d24e03188de5b2b6"
+      "bytes": 542916,
+      "sha256": "a97738a6bd1e6f4232c430a0e8883edd9efc33fc4579a764c475a5bc21b771c4"
     },
     {
       "path": "FTHRcapture/FTHRclips/src/clip_audio_manifest.cpp",
@@ -1620,8 +1690,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/src/continuous_recording_writer.cpp",
-      "bytes": 30512,
-      "sha256": "3c579cc81f224d13bf0e8562245cc365558e846934d2783399a41d9e16df2b8d"
+      "bytes": 30720,
+      "sha256": "a46b1dd1246cfe9596440e6cfbcd8b2c6993de0e9e46099c90dd017cb0b4c7da"
     },
     {
       "path": "FTHRcapture/FTHRclips/src/dxgi_cursor.cpp",
@@ -1635,8 +1705,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/src/encoded_video_config.cpp",
-      "bytes": 3631,
-      "sha256": "d51c84fbdc01fa15acd6a1f6178268ba67bafb44527119c9ba9f075d4fccd588"
+      "bytes": 3694,
+      "sha256": "22e103714fb3f77d3d2bb5ee11f800790a5e033321d8be3acfbc6c6c2622fa45"
     },
     {
       "path": "FTHRcapture/FTHRclips/src/ffmpeg_amf_replay_encoder.cpp",
@@ -1660,8 +1730,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips/src/main.cpp",
-      "bytes": 32119,
-      "sha256": "7a1634e48afb036c0e561ef991beac10adb04a8e271bdb83e13abaa835d7b504"
+      "bytes": 33331,
+      "sha256": "db19ce2c21cad3e9f2197ad176d859bf52e3ec3d56ca7f950f86d156333faf4a"
     },
     {
       "path": "FTHRcapture/FTHRclips/src/native_encoder_probe.cpp",
@@ -2610,8 +2680,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips_tests/tests/capture_source_safety_test.cpp",
-      "bytes": 19360,
-      "sha256": "74b1943a330358e5ff1b6d5cc6b9b13d57641a34bfe1b088b1fde734b6ddc718"
+      "bytes": 20117,
+      "sha256": "b69c7fea5f5812ab13a76d5290f1569dfce21f51e212cb8d3c1256c57811a89c"
     },
     {
       "path": "FTHRcapture/FTHRclips_tests/tests/capture_timeline_test.cpp",
@@ -2670,8 +2740,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips_tests/tests/windows_capture_backend_policy_test.cpp",
-      "bytes": 22105,
-      "sha256": "4e5bb30f0ef81b55a1647eac3bb891b67c7306e8ac3959330d1bd635f1483746"
+      "bytes": 30741,
+      "sha256": "7b846c7a0d27f993e525ee88fc96d1d30f0080d5511bdccc7952e8f43a23cacf"
     },
     {
       "path": "FTHRcapture/FTHRclips_tests/tests/windows_capture_border_policy_test.cpp",
@@ -2685,8 +2755,8 @@
     },
     {
       "path": "FTHRcapture/FTHRclips_tests/tests/windows_monitor_resolver_test.cpp",
-      "bytes": 72290,
-      "sha256": "aa50bb71a6b76ff965ed60243d2c057d710852194607677ddc179b73089253c2"
+      "bytes": 74246,
+      "sha256": "8ada6e62c1aac37b81c52dc9572c26e7dd8b3a4c04f54372a396ad771f187ea2"
     },
     {
       "path": "FTHRcapture/FTHRclips_tests/tests/windows_process_loopback_audio_provider_test.cpp",
@@ -2710,13 +2780,13 @@
     },
     {
       "path": "FTHRcapture/game_source/THIRD_PARTY.md",
-      "bytes": 1941,
-      "sha256": "0a02336962f64ce68b97d71c973920d98ed2cd9f07ef1a446e23b535d4fe33ed"
+      "bytes": 1936,
+      "sha256": "5c6ccbc517129d6dbbc8b23330624d7c0f3a4745a459be5a113b8ac871ede6bd"
     },
     {
       "path": "FTHRcapture/game_source/main.cpp",
-      "bytes": 11423,
-      "sha256": "af4867fc2ee82a423b79e7229b2bcc0a2dec139213fa12880180901eb1583d87"
+      "bytes": 12225,
+      "sha256": "560e6d1e355f1396107b33cdfbff215947874d294e44ac3c1ffda009a58acc7f"
     },
     {
       "path": "FTHRcapture/game_source/obs-32.1.2-sha256.json",
@@ -2840,8 +2910,8 @@
     },
     {
       "path": "FTHRcapture_common/transactional_save.h",
-      "bytes": 13735,
-      "sha256": "11d131f39b26f3a8820edce1cce638e4e9e7246b6874febff6923dcfdabe39bd"
+      "bytes": 15803,
+      "sha256": "a7216a5f1c44d308163f9996f702a73d6d849ee7854890be10f8ccab78cee423"
     },
     {
       "path": "FTHRcapture_common/wgc_readback_queue.h",
@@ -2865,13 +2935,13 @@
     },
     {
       "path": "README.md",
-      "bytes": 9853,
-      "sha256": "768855b826c9c3095def19d01e8302021eb0e2a0e9c9c48113a8c21698fe902a"
+      "bytes": 9806,
+      "sha256": "b028c23ca075d1607d8560036aeb637063e9cca54ba3de0154b31fa35c9e6641"
     },
     {
       "path": "RELEASE_NOTES.md",
-      "bytes": 14002,
-      "sha256": "50715f427855701585a22f96f2c5893dd6306e93850b494b5c4545662043da7b"
+      "bytes": 14479,
+      "sha256": "37811d5ff74ba3d3411547e931bbffeed5b3e963fd683be46eb237e51fd55383"
     },
     {
       "path": "SECURITY.md",
@@ -2880,8 +2950,8 @@
     },
     {
       "path": "START_HERE.md",
-      "bytes": 718,
-      "sha256": "0707ee283aee46476fb40ec4f2063f05cd1cd54ddf0daad8c6eb5e1b3cb81383"
+      "bytes": 694,
+      "sha256": "c03afc34c53e788e8810cb269ff848ce62a2118a84b4e9e7a1df30a85e1a0cf1"
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
@@ -2910,8 +2980,8 @@
     },
     {
       "path": "docs/app-updates.md",
-      "bytes": 6856,
-      "sha256": "67597145166be4611f73505f5a5d7bdf6673edaac88e2cb5c589b6d8f04be565"
+      "bytes": 7420,
+      "sha256": "06f8d91db87c6f641e83523f13468078d6ffbaff0c17d4a8d0c0fca61f4afd77"
     },
     {
       "path": "docs/application-audio-exclusions-2026-11-07.md",
@@ -3160,8 +3230,8 @@
     },
     {
       "path": "docs/ultra-performance-mode.md",
-      "bytes": 2573,
-      "sha256": "508f543442c95e89d295bba35173f1f88d1b0a69561f6d24fa1d0ee0660e4e91"
+      "bytes": 2645,
+      "sha256": "2f64e3aad0c9fd3c2eb4e7c5425bebb6a3e973bc1716c485bf1934ad735663ad"
     },
     {
       "path": "docs/ultra-performance-narrow.png",
@@ -3895,8 +3965,8 @@
     },
     {
       "path": "installer_windows.iss",
-      "bytes": 57362,
-      "sha256": "6ee9b130e2d680690e30ad8d34d84b5e9db35b616b9255a2552d3cd022984acd"
+      "bytes": 57416,
+      "sha256": "f93f6ce758fc0d64673fb7688e49220c3937e8bdf0468e4b26043cad42968554"
     },
     {
       "path": "launch_windows.bat",
@@ -4135,13 +4205,13 @@
     },
     {
       "path": "tests/test_alpha_ui_truth.py",
-      "bytes": 40765,
-      "sha256": "74a5952193e72dff639efa414705e1558efc7fa9017f5992477741f357fc5e11"
+      "bytes": 40889,
+      "sha256": "f7b760260f0f971fd5289b6f19c4123efe109bdf90627143e43bf09ba41bf53a"
     },
     {
       "path": "tests/test_app_updates.py",
-      "bytes": 8127,
-      "sha256": "a9db2d2dd91e250f6cf6db30c9276d88699d971b1bf88944b06ee6c098077296"
+      "bytes": 8908,
+      "sha256": "6766c5e4d39e0a1ddede7c63ae135e4dc87b8fa2c2134b59c06fb62d7459e37c"
     },
     {
       "path": "tests/test_app_updates_ui.py",
@@ -4165,8 +4235,8 @@
     },
     {
       "path": "tests/test_audio_device_tracks_settings.py",
-      "bytes": 10628,
-      "sha256": "47a360f6e34d1be9afc847d276bd7c6b94d2f26b45570f793109839402a8b1d8"
+      "bytes": 10639,
+      "sha256": "86450b864275a71fe08989c146e92e10fe79549dd4159af9ff9f730e90236be2"
     },
     {
       "path": "tests/test_audio_effect_plugins.py",
@@ -4190,8 +4260,8 @@
     },
     {
       "path": "tests/test_automatic_engine_recovery.py",
-      "bytes": 10541,
-      "sha256": "b46048204e05297f070ead704de74be133f3b71ca67e39c183edc145a09278be"
+      "bytes": 16777,
+      "sha256": "b1952a42b116754dc7920e8363eed7733a355a806166b13c75368a7ddd9df6c6"
     },
     {
       "path": "tests/test_av_sync_diagnostics.py",
@@ -4207,6 +4277,11 @@
       "path": "tests/test_border_free_capture.py",
       "bytes": 13185,
       "sha256": "cf74212e2613a339ca3404e11aef37dc293bf0707ec04fe725166cd08aa073dd"
+    },
+    {
+      "path": "tests/test_camera_export_acceleration.py",
+      "bytes": 3636,
+      "sha256": "25a28c45a0191a9a6e3ea2ed1befa51d786da62c3ba430f77734fd1dc9ef1f93"
     },
     {
       "path": "tests/test_camera_profile_runtime.py",
@@ -4225,8 +4300,8 @@
     },
     {
       "path": "tests/test_camera_settings_failures.py",
-      "bytes": 16241,
-      "sha256": "f141af25da0c389fb02372453749826da406afb3596681243c124b21a1b42882"
+      "bytes": 16509,
+      "sha256": "e38cdb649aef42d7921e3b1f7e2cfbbdf8dcb93a7a9f44d8dec7262ce5fe6c7c"
     },
     {
       "path": "tests/test_capture_admission.py",
@@ -4245,8 +4320,8 @@
     },
     {
       "path": "tests/test_capture_admission_integration.py",
-      "bytes": 78652,
-      "sha256": "1714cd50bbcadc2fa09e111872bf2c02efe7cf9d5b514a61253058013a5e5ff3"
+      "bytes": 78663,
+      "sha256": "d85993dbff3c8fb682ba6d4ceb39d246d7866a0d9f95f17bf59bc566ca16bcd7"
     },
     {
       "path": "tests/test_capture_admission_revocation.py",
@@ -4265,18 +4340,18 @@
     },
     {
       "path": "tests/test_capture_bridge.py",
-      "bytes": 15056,
-      "sha256": "2108578bdd8e72dfceb2012da7ab3b704ddf2a32297b5286299220849662a8c7"
+      "bytes": 16107,
+      "sha256": "109530a73af38223ae17e5276db9a2f73351ffb62986095f38075feecec971a8"
     },
     {
       "path": "tests/test_capture_card_client.py",
-      "bytes": 11640,
-      "sha256": "1c01be5133b320325760c697b614d8e31c8443770650f9e73027e86e6d494a67"
+      "bytes": 11741,
+      "sha256": "57491cfe0c655d796c521a8f30044c06400ce0a918da2983c11608e9f76ecdcb"
     },
     {
       "path": "tests/test_capture_card_notifications.py",
-      "bytes": 9768,
-      "sha256": "c2ee379e30d5860f58812f59703d29cf8b56a3329adee2615495b0a66c740a0c"
+      "bytes": 11399,
+      "sha256": "aa5b8354bafaf55e62e12d2404478d4ac408bd087af6e2b3e8452190d5c12505"
     },
     {
       "path": "tests/test_capture_cursor_settings.py",
@@ -4290,8 +4365,8 @@
     },
     {
       "path": "tests/test_capture_health_contract.py",
-      "bytes": 2135,
-      "sha256": "a05e25aa9ab25cefe6fd208131e505122c8755c8f90fd7dc8833a9045deece07"
+      "bytes": 2259,
+      "sha256": "7beaef0e4395fe3019af845c082837b28458ee2ed1459642cb15a020f9ac02b5"
     },
     {
       "path": "tests/test_capture_highlights.py",
@@ -4320,8 +4395,8 @@
     },
     {
       "path": "tests/test_capture_settings_popup.py",
-      "bytes": 37917,
-      "sha256": "d47ff27e5a2a26e373d2476fc765f050efcf2b763333b821508aeeee553b134b"
+      "bytes": 39732,
+      "sha256": "4e34a7fac66b59bd3d4a2456f4ac044a88a3e1a68df2abdcdec72762bdfdea35"
     },
     {
       "path": "tests/test_capture_shutdown_recovery.py",
@@ -4335,8 +4410,8 @@
     },
     {
       "path": "tests/test_ci_contract.py",
-      "bytes": 5316,
-      "sha256": "f5cda264f1f29d1a6ae7903096670b41ea925c9db9d94a084d80547ca9cbc337"
+      "bytes": 5292,
+      "sha256": "ee9d4fd77e50ebda28085ce4197318bbdcbef1e47b9a8b61e516008db371a93a"
     },
     {
       "path": "tests/test_click_to_seek_slider.py",
@@ -4355,8 +4430,8 @@
     },
     {
       "path": "tests/test_clip_editor_timeline.py",
-      "bytes": 30698,
-      "sha256": "e8aaec845d7f39f6b32ed9fe5a861c9e020565377663e9e41c6f583496d32c18"
+      "bytes": 30887,
+      "sha256": "c799a82584dc6f8ee6a227a80ef41dd9b6e558eb7ae9839a1678e05b58cb2233"
     },
     {
       "path": "tests/test_clip_file_operations.py",
@@ -4380,8 +4455,8 @@
     },
     {
       "path": "tests/test_clip_grouping.py",
-      "bytes": 12571,
-      "sha256": "d2e51a42fd5403c3eaaa7e9caee95cb7bf913d952a2bf71b6028e917ddb39ecd"
+      "bytes": 12582,
+      "sha256": "744988415588fa00c5b692659cb2b37a9fdfa7bfffbada3a4619e37a653071a9"
     },
     {
       "path": "tests/test_clip_library_flags.py",
@@ -4415,8 +4490,8 @@
     },
     {
       "path": "tests/test_clip_viewer_audio_export.py",
-      "bytes": 20534,
-      "sha256": "9a97da02d34d15bc7649ede8bc3b0f90840e379584d2c959613fcdb47e6a7ae3"
+      "bytes": 25811,
+      "sha256": "77da0ffacb925aef69bede098f2459946c903f2367e71e5117fb66bbd01ddf56"
     },
     {
       "path": "tests/test_clip_viewer_compatibility.py",
@@ -4459,9 +4534,19 @@
       "sha256": "27a1e040bf1278e56426e2849665cefabaa3c01bb87a60b63c496bc46079a918"
     },
     {
+      "path": "tests/test_crash_logging.py",
+      "bytes": 3083,
+      "sha256": "11a1f2945087d6c161c2e589499c549bf8aa53185ca90c9a6f6c4d8c9b82a10a"
+    },
+    {
       "path": "tests/test_crop_preview_async.py",
       "bytes": 4441,
       "sha256": "61003f2bbd2fb88c7fa91c1daee6974aaa09ef50b3d6a4163c0c2a3d0444d279"
+    },
+    {
+      "path": "tests/test_cuda_overlay.py",
+      "bytes": 2902,
+      "sha256": "f0db2f0cb91a7453bd9530700cdd40a3b861b7c68e29beffda099bfff2f76b74"
     },
     {
       "path": "tests/test_custom_clip_shortcuts.py",
@@ -4475,8 +4560,8 @@
     },
     {
       "path": "tests/test_design_overhaul_repairs.py",
-      "bytes": 5736,
-      "sha256": "ce9b5c273f9029018a5cb3cb3835291fd6a5077f5f2fca12e44abf95587a9e84"
+      "bytes": 5878,
+      "sha256": "1cc41361e2ea2b3fca0db082763276aef6b98a2c667adaeea75c5e4b2982cc22"
     },
     {
       "path": "tests/test_diagnostics.py",
@@ -4487,6 +4572,16 @@
       "path": "tests/test_dropdown_presentation.py",
       "bytes": 2254,
       "sha256": "ac7c0fea3b7196c91345b31b96e6d55622f534501930ee1dbffb23c5038efba2"
+    },
+    {
+      "path": "tests/test_editable_overlay_capture.py",
+      "bytes": 11088,
+      "sha256": "d64c91839efff7ac6e0221182207d6f45bce5c99afc34723c9b378dc9670cc93"
+    },
+    {
+      "path": "tests/test_editable_overlay_export.py",
+      "bytes": 13999,
+      "sha256": "dcfabee0780293694a59b1251786610f6880be34bbab95d1cfa1c4822392d38e"
     },
     {
       "path": "tests/test_editor_audio_preload.py",
@@ -4505,8 +4600,13 @@
     },
     {
       "path": "tests/test_editor_native_surface.py",
-      "bytes": 2604,
-      "sha256": "7c45f3609532663f0c6465b56405adb05feb3656d2b25a953aca67d1cb00b3e0"
+      "bytes": 4355,
+      "sha256": "8fa6753b39a3ef88886b990b0f9ef9e390bc79027fd474f14b776fe56b9c8a4d"
+    },
+    {
+      "path": "tests/test_editor_overlay_single_pass.py",
+      "bytes": 12752,
+      "sha256": "72289a0d4ba4993a5ee5086cdc9b14908846f9ba37cc4c079c6ca711dff96d10"
     },
     {
       "path": "tests/test_editor_pending_preload.py",
@@ -4535,13 +4635,13 @@
     },
     {
       "path": "tests/test_editor_sessions.py",
-      "bytes": 31419,
-      "sha256": "7c5cdefd62c66b59395f3bd536842370169c09bd814d6e70279e3b370859a11d"
+      "bytes": 32113,
+      "sha256": "ce347c46ea800eb88830c9d5aa915d8c156c64374cf4027cac5cad3ab2a8f03b"
     },
     {
       "path": "tests/test_editor_studio_layout.py",
-      "bytes": 9603,
-      "sha256": "de4048df31328edeb4bf963bf059370feb4780730731705510b5cacdd793b7fa"
+      "bytes": 10970,
+      "sha256": "16e226c53769804ee9d5f6805933fd65650c0390992f7f7a532b17ed49b4b35b"
     },
     {
       "path": "tests/test_editor_switch_performance.py",
@@ -4570,8 +4670,8 @@
     },
     {
       "path": "tests/test_engine_error_recovery.py",
-      "bytes": 89254,
-      "sha256": "7c211b89dca1408dbdaa02954c4080e07ceb2c65c805cb3b3b10dd8ded3de60c"
+      "bytes": 95288,
+      "sha256": "c1ba6de9304e07798f2edd8a700428a16ca876e9ce534aa82270de09469cdd2f"
     },
     {
       "path": "tests/test_engine_startup_diagnostics.py",
@@ -4580,13 +4680,13 @@
     },
     {
       "path": "tests/test_error_bar.py",
-      "bytes": 3785,
-      "sha256": "f67a4569fc396a91e9e3cad70498b3302c9215e2110dfd7d315003e14c0da24f"
+      "bytes": 10446,
+      "sha256": "852a60afc4cc7491caacef543cb9f22eb5ac70180e506e2ee61cd1456febfdd4"
     },
     {
       "path": "tests/test_error_codes.py",
-      "bytes": 847,
-      "sha256": "26ee6b139ba267a19fdb83527c9450160123733b7d02e383a8404ea9970414db"
+      "bytes": 1055,
+      "sha256": "27b9950666cb2d2dc6baa41dc6796e3ad86d9fb39bdacf791f9969e76745d336"
     },
     {
       "path": "tests/test_error_recovery.py",
@@ -4599,14 +4699,19 @@
       "sha256": "ed49068c4ef9d8b50673dde6371af1cb722bd0987a25c595ea8fd0b0b79ff494"
     },
     {
+      "path": "tests/test_export_encoding.py",
+      "bytes": 2791,
+      "sha256": "9f4c2a6c1894b7daba717e21733200f24181b1f505f2cf49904e9f5d589449ec"
+    },
+    {
       "path": "tests/test_export_profiles.py",
       "bytes": 2675,
       "sha256": "38867c09537df767062b8e19287385056ca5bf89f236fa6d2014b9da00cbc732"
     },
     {
       "path": "tests/test_export_queue.py",
-      "bytes": 35119,
-      "sha256": "44635946ca95e99628ffc91865d81efce9c212f68b735ff9cac366ae55bf1f1b"
+      "bytes": 38098,
+      "sha256": "35e079b3c2de8169d6c7072baefd1cab4e52e3588c6f78d09178fe99005e8318"
     },
     {
       "path": "tests/test_ffmpeg_playback_origin.py",
@@ -4659,6 +4764,11 @@
       "sha256": "43400b0315b11e78058ea64b9fc913c72920ebedf69f7f0a75795cc680b7b7da"
     },
     {
+      "path": "tests/test_fullscreen_game_capture_settings.py",
+      "bytes": 11922,
+      "sha256": "96970c276e3df108dc15440b8d6d411606e4d79d3120291b4b75773c4bf28941"
+    },
+    {
       "path": "tests/test_game_auto_setup.py",
       "bytes": 13689,
       "sha256": "419d0466e2d18f919f85dddc0cfec394124b8072d95d9ff91496506c19bbbcb8"
@@ -4680,8 +4790,8 @@
     },
     {
       "path": "tests/test_game_profile_integration.py",
-      "bytes": 61673,
-      "sha256": "cab0d6859294ac6cfe6e8a2985c0d70354415310792c908908f020250d4f70cb"
+      "bytes": 61811,
+      "sha256": "6c20fa1c83e3cd0134d20befde7630beee2506a49f4658e02e9a4918d9bd09ea"
     },
     {
       "path": "tests/test_game_profiles.py",
@@ -4690,8 +4800,8 @@
     },
     {
       "path": "tests/test_game_profiles_ui.py",
-      "bytes": 41345,
-      "sha256": "7b35c9c69ed80d0679b730c0b0fe71e8d2fd065e81cb1af20f830bf647e48c7d"
+      "bytes": 41760,
+      "sha256": "83a81f578495505d10a4185aa117f4ad6b749a06739bab2726a44894cf341538"
     },
     {
       "path": "tests/test_gary_plugin.py",
@@ -4725,8 +4835,8 @@
     },
     {
       "path": "tests/test_highlight_marker_ui.py",
-      "bytes": 2672,
-      "sha256": "b318bdf05be51c2a922e323e7d2a87bc2c1378d9d992c70907625bf0ab393c2b"
+      "bytes": 3564,
+      "sha256": "e20c7f647cafb538f996af7033a511cf8a4be1ea99654174df4165da7d293a18"
     },
     {
       "path": "tests/test_highlight_markers.py",
@@ -4740,13 +4850,13 @@
     },
     {
       "path": "tests/test_hotkey_persistence_failures.py",
-      "bytes": 9937,
-      "sha256": "c3e24971a8b4c7695cbb5ec5bd6eb9253b8cced5ce11b4db5940dfea1cf0c18a"
+      "bytes": 10105,
+      "sha256": "79e4c0ca0e692482d4e308619ae9e3cbb7f7fbf384dd0e275e55f6de05826dfa"
     },
     {
       "path": "tests/test_hotkey_visibility_persistence.py",
-      "bytes": 5472,
-      "sha256": "6535a6c55480c66a976a7f378e52616fc8e2b3fad044ba08229e2b1de55da787"
+      "bytes": 5529,
+      "sha256": "cf8fada6462473d3efa276f26821576ee2f51d5fa1a507727964f68e9f5c4e1e"
     },
     {
       "path": "tests/test_hover_transitions.py",
@@ -4765,8 +4875,8 @@
     },
     {
       "path": "tests/test_keyboard_navigation.py",
-      "bytes": 15659,
-      "sha256": "a3fd468ad10e7a4d3fee1e5ad9ec289dab6c29cc810337580b9b52bb4a3c5752"
+      "bytes": 15662,
+      "sha256": "00e34052a6b33402d592779e94da8f0a89a65cbeb3f43ab741c1a7caa692c4a1"
     },
     {
       "path": "tests/test_library_active_outputs.py",
@@ -4910,8 +5020,8 @@
     },
     {
       "path": "tests/test_library_trash_integration.py",
-      "bytes": 35038,
-      "sha256": "219bd805e4048bf35e0d6f4091831ee7d6d98c452c7bcc4ed4f99d48b759f3ff"
+      "bytes": 40411,
+      "sha256": "7f553b5b814f39be061ffd2c7afd19c9e669db6991b50ceab5f1747a69669d93"
     },
     {
       "path": "tests/test_library_trash_view.py",
@@ -4935,13 +5045,13 @@
     },
     {
       "path": "tests/test_main_popup_layout.py",
-      "bytes": 3325,
-      "sha256": "d0a19e2f4c57ac402ae01c4f86f438d1de5fcd69cc5dba38433dad36535cb37e"
+      "bytes": 3340,
+      "sha256": "c7e27109751d707b72c6b10ab9e9c1fd6c0377b8e461cfcdf1ace3d018c241c5"
     },
     {
       "path": "tests/test_manual_preparation.py",
-      "bytes": 12279,
-      "sha256": "7bc16d265c87028914ab5e8be60e3d639a7b581eeeffdc18bab9f1dd24a6ab26"
+      "bytes": 12470,
+      "sha256": "06e2a5a3ebf0be67f38f602c3bac0b4d1ad903796e4073611771ce30fe45a7ee"
     },
     {
       "path": "tests/test_media_metadata.py",
@@ -4984,6 +5094,11 @@
       "sha256": "65a008b0787e9c1d1582543f54f39c20b82ba2c74a422bb71b1166e26d9c0fa5"
     },
     {
+      "path": "tests/test_obs_game_capture_settings.py",
+      "bytes": 9474,
+      "sha256": "066bf82d500687d613e46918cc3ad7c6a6bb110afa8f350c0c88d90926e108d9"
+    },
+    {
       "path": "tests/test_optional_multimedia_failures.py",
       "bytes": 6792,
       "sha256": "307a34ada489100d059a3b645ed3c253dc5a93f2a65b8863441395e0946567f5"
@@ -4997,6 +5112,11 @@
       "path": "tests/test_original_export.py",
       "bytes": 12840,
       "sha256": "8063a0c9e82f6fe7c6cd2bdf7aee98d982e99ef795373c30eafe6065d7cce051"
+    },
+    {
+      "path": "tests/test_overlay_bundle_trash.py",
+      "bytes": 5879,
+      "sha256": "1ff686968702ed3acd8b7f3049d4c19d2a249a8b702b3594825020719e530c0f"
     },
     {
       "path": "tests/test_playback_inventory_status.py",
@@ -5070,8 +5190,13 @@
     },
     {
       "path": "tests/test_pyside_ui_smoke.py",
-      "bytes": 4845,
-      "sha256": "20ccff5fbaaf35eb0e3869c243aa2b91cab038f9e5b64895264066bba31e7329"
+      "bytes": 5635,
+      "sha256": "e5e07b15c3e273381124be9a5fa3d80e38574a53e9b631aaa3d3ca6614cb98b2"
+    },
+    {
+      "path": "tests/test_qsv_overlay.py",
+      "bytes": 4568,
+      "sha256": "0eaa0080c02666de61c995a353768e0a84113ddebedf204ac6f59db7b0ef2529"
     },
     {
       "path": "tests/test_qt_license_gate.py",
@@ -5085,8 +5210,8 @@
     },
     {
       "path": "tests/test_quick_packaging.py",
-      "bytes": 4079,
-      "sha256": "b2ce717d4a062f0e5863a2bce9593be7ef05ebba2998ff7093d3a9b5bc1aa4af"
+      "bytes": 4069,
+      "sha256": "a999538c7ca8bfecb1fcf6e17b0df7a890f4c3b171e12c555129950114bb5911"
     },
     {
       "path": "tests/test_quick_snapshots.py",
@@ -5095,8 +5220,8 @@
     },
     {
       "path": "tests/test_quick_video_preview.py",
-      "bytes": 5917,
-      "sha256": "f3687e43ab2fc223ce207b6292c84fc5fa0a9834abd7167b3b0030505984cd5c"
+      "bytes": 6833,
+      "sha256": "33d07a21b06492163cd9f5debe6cdec3809f31af777a65e32ccfde7fbef3e6d6"
     },
     {
       "path": "tests/test_recorded_provenance.py",
@@ -5181,7 +5306,7 @@
     {
       "path": "tests/test_settings_corrupt_preservation.py",
       "bytes": 10156,
-      "sha256": "6d7227605580ae3cd8ae502f278e2f055ec810cbed69221e15ebb32acc3df9e1"
+      "sha256": "ff3496501a019c975699d86a34a51c213e37b5ba86cd2e45398cef328683118b"
     },
     {
       "path": "tests/test_settings_help.py",
@@ -5190,8 +5315,8 @@
     },
     {
       "path": "tests/test_settings_manager.py",
-      "bytes": 5582,
-      "sha256": "c9fccb0c8bfeb18dad2ccbd267944edbce72dbbe2e204ba33a44b49c4bbfa9a1"
+      "bytes": 5747,
+      "sha256": "77aeb8a5eb688153471556dc44a3a35fea5f9461ab96163b8ef2c25c7cb90de2"
     },
     {
       "path": "tests/test_settings_multiband.py",
@@ -5200,8 +5325,8 @@
     },
     {
       "path": "tests/test_settings_search.py",
-      "bytes": 10802,
-      "sha256": "c01a73d2b6a2b19d56f632979ad4302b4b1dacb835c84a7ec1c5cfe40628cd38"
+      "bytes": 11947,
+      "sha256": "1788284dd753f1d2fc9d07dfcafdac7e42b47c4f472e3b80e5f1b9fcedbe790c"
     },
     {
       "path": "tests/test_settings_transitions.py",
@@ -5212,6 +5337,11 @@
       "path": "tests/test_sftp_provider.py",
       "bytes": 17443,
       "sha256": "0bf81232d4a0215103e77733df85ac36ab49562161d8dd726f4095f1789c44d9"
+    },
+    {
+      "path": "tests/test_share_export_regressions.py",
+      "bytes": 10848,
+      "sha256": "160c033153116d508965da2f5804fd9c9bf6c426cfffeb429db6600c982e2e95"
     },
     {
       "path": "tests/test_shared_control_interactions.py",
@@ -5245,8 +5375,8 @@
     },
     {
       "path": "tests/test_source_authority_and_save_reporting.py",
-      "bytes": 33397,
-      "sha256": "c5b728e129ac7fbaed346a8ee1519d7fee608e44ef2c68fea6af32aa35af8d42"
+      "bytes": 33734,
+      "sha256": "079fd5bc1c4d668768691fe19618f2fa23642fe51287ec340099c7bc9fbccdea"
     },
     {
       "path": "tests/test_source_handoff_privacy.py",
@@ -5260,8 +5390,8 @@
     },
     {
       "path": "tests/test_stage4_player_lifecycle.py",
-      "bytes": 10484,
-      "sha256": "034e9d2c1af2c4dc20d0b21a1e2eb53444e3ebea08b7c49b425823a665f9bccc"
+      "bytes": 11166,
+      "sha256": "ab63be44b4db6f6fb1daaef1f305d69e42ba9bf3952b976bf8415e5b6af36b51"
     },
     {
       "path": "tests/test_stage7_library_scalability.py",
@@ -5285,8 +5415,8 @@
     },
     {
       "path": "tests/test_third_party_keyboard.py",
-      "bytes": 6061,
-      "sha256": "95fb00e7424b7372c48113f864f1396bc9cac409ee819c759b8bea20226733bc"
+      "bytes": 6180,
+      "sha256": "4528a4c13ab2b08f29861565d7713bdd9dee3bfcf5552afc3ac1ca616178ff2a"
     },
     {
       "path": "tests/test_timeline_thumbnail_cache.py",
@@ -5330,8 +5460,8 @@
     },
     {
       "path": "tests/test_ui_performance_presets.py",
-      "bytes": 9491,
-      "sha256": "dc6e7702e2105084d6ae060986309c7d29c7101af0e06b88b1386ab89d31dbf0"
+      "bytes": 9782,
+      "sha256": "f78d86e51787a255061da034333576d22e8e29248d69074b7783fa53e9a80495"
     },
     {
       "path": "tests/test_ui_redesign.py",
@@ -5370,8 +5500,8 @@
     },
     {
       "path": "tests/test_upload_settings_consent.py",
-      "bytes": 13229,
-      "sha256": "d3672d40a785c59976a1d3efa9a47e3ddc5f89225cbdc09df91c96a3cf1a6c33"
+      "bytes": 13898,
+      "sha256": "11adc6bd2be33a7c7fc6b4434498cd4613879470fd2a4745e698b7bfaa043bda"
     },
     {
       "path": "tests/test_uploader_plugin_boundary.py",
@@ -5380,8 +5510,8 @@
     },
     {
       "path": "tests/test_video_playback_performance.py",
-      "bytes": 18909,
-      "sha256": "9e5c34ae51855ac07f4100f47a3a15850ce094c7f53085060dc58e28bf50abe3"
+      "bytes": 29609,
+      "sha256": "f1bcae4377bd674669da27c0c129ac6491ee0e8d7df4f4cce5549bfb4d188130"
     },
     {
       "path": "tests/test_viewer_startup_seek.py",
@@ -5395,8 +5525,8 @@
     },
     {
       "path": "tests/test_visual_overlays.py",
-      "bytes": 9822,
-      "sha256": "7d745fdb305577ea25e174c2e3e389591310eb12249b040e4fcd8368c0ff832d"
+      "bytes": 11380,
+      "sha256": "9713b2b9118252a268ea1b2fa2a9bc8fcbb467cced99c7af93a489c62d77ba54"
     },
     {
       "path": "tests/test_wgc_capture_policy.py",
@@ -5425,8 +5555,8 @@
     },
     {
       "path": "tests/test_windows_dpi_windowing.py",
-      "bytes": 9840,
-      "sha256": "5ed7bd03d37f6b573934241609da133854a94ff0ac045638c02315df6d1ad816"
+      "bytes": 10755,
+      "sha256": "1f46ec412e2b697c497a65dda9eec7bdd29c034dbbf51b3bfc5313314891873a"
     },
     {
       "path": "tests/test_windows_hardware_qualification_args.py",
@@ -5450,8 +5580,8 @@
     },
     {
       "path": "tests/test_windows_monitor.py",
-      "bytes": 27080,
-      "sha256": "d0799cc2ea430f204a548e3ce24be2abdac2b3392571287a3147f6ca61b22dce"
+      "bytes": 28067,
+      "sha256": "ba16aca337950d46c1ff314567a24e522c226b18f7d93ab7bfcae9c3c968fde9"
     },
     {
       "path": "tests/test_windows_native_hotkeys.py",
@@ -5515,8 +5645,8 @@
     },
     {
       "path": "tools/build_minecraft_game_source.py",
-      "bytes": 5872,
-      "sha256": "4195d27664bed43a21bb2f222ad3d773ce77cc5806b0a2ab06e3382b7483fcd8"
+      "bytes": 5866,
+      "sha256": "2ea211765d3445f9fecc49f213026eff3ca7aec75b2996c6509ae45dac27891b"
     },
     {
       "path": "tools/build_optional_uploaders.py",
@@ -5565,8 +5695,8 @@
     },
     {
       "path": "tools/generate_update_manifest.py",
-      "bytes": 1633,
-      "sha256": "0d7459ccd6d79cf531b447cab4d2875b6cbd6cbe64db5c40c708cac9f2799c82"
+      "bytes": 1800,
+      "sha256": "78bc852bf6257337b91009d6adf2390617cd026036aa7da9e26d1d52dac4d4ca"
     },
     {
       "path": "tools/launch_update_test.py",
@@ -5581,7 +5711,7 @@
     {
       "path": "tools/package_source.py",
       "bytes": 6842,
-      "sha256": "7e1c37201104b438b166d6694e7c8fb4933e68838ec66a6e674232970bdbc3b5"
+      "sha256": "3d744049516c219a33a73ae0710d441642af1d2a411235d370a5c87f19b76f99"
     },
     {
       "path": "tools/preview_keyboard_browser_source.py",
@@ -5601,7 +5731,7 @@
     {
       "path": "tools/qt_runtime_manifest.json",
       "bytes": 3474,
-      "sha256": "6a502a7871f1b23da83a20fe4f24724d280b211c9a087f59ab9412ddf6f963a4"
+      "sha256": "fccc356df155a6c4912699cc3a2c02fd75edd95c5f08c7a74a53c1962ab554e2"
     },
     {
       "path": "tools/qualify_alpha_stability.py",
@@ -5679,6 +5809,11 @@
       "sha256": "b3ac9e3ab27efac93b87dfd4e68765b7e6dea8107a1c8a814e846bcdce1f5d70"
     },
     {
+      "path": "tools/run_windows_fullscreen_game_dxgi_smoke.py",
+      "bytes": 17490,
+      "sha256": "00f1c2f1aa0fd49b7e739f5f1fba66bd372b2d363c3c50c18cca4178b844633b"
+    },
+    {
       "path": "tools/run_windows_protected_monitor_resize_smoke.py",
       "bytes": 16709,
       "sha256": "795f2358cf7af7edc07cd1715eb94c535b17e475adf7236c5dec95a53387a19c"
@@ -5745,8 +5880,8 @@
     },
     {
       "path": "tools/verify_windows_installer_lifecycle.py",
-      "bytes": 21962,
-      "sha256": "25554a66520b18bb0fbe0c210dfc0668b997ca63f558b6cf6cb13215d05bfb47"
+      "bytes": 21967,
+      "sha256": "8bcf03888e8a76daea195e310176d5fa0946bde00e0de642c5f203465ae99d1d"
     },
     {
       "path": "tools/windows_capture_smoke.cpp",

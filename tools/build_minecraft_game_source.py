@@ -1,4 +1,4 @@
-"""Build the isolated Windows Minecraft Game Capture provider from OBS 32.1.2."""
+"""Build the isolated Windows OBS Game Capture provider from OBS 32.1.2."""
 import argparse
 import hashlib
 from importlib.metadata import PackageNotFoundError, distribution

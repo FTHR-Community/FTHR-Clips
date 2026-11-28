@@ -63,6 +63,7 @@
     <ClInclude Include="include\video_encoder.h" />
     <ClInclude Include="include\windows_dxgi_recovery.h" />
     <ClInclude Include="include\windows_monitor_resolver.h" />
+    <ClInclude Include="include\windows_protected_capture_processes.h" />
     <ClInclude Include="..\..\FTHRcapture_common\transactional_save.h" />
   </ItemGroup>
   <ItemGroup>

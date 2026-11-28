@@ -410,6 +410,10 @@ def test_export_reserves_before_builder_and_releases_after_preparation_failure(
         queue.submit(source, tmp_path, 'quality', build, 1, None)
     assert queue.begin_local_mutations([source, *outputs])
     queue.end_local_mutations([source, *outputs])
+    if failure == 'thread-start':
+        task, = queue.tasks()
+        assert task.done and task.status == 'Failed' and task.thread is None
+        assert 'preparation failed' in task.detail
     # A never-started thread must not make application shutdown raise join errors.
     queue.shutdown(timeout=0.1)
 
@@ -729,7 +733,13 @@ def test_export_jobs_cancel_ui(qtbot):
     window.list.setCurrentRow(len(window.rows) - 1)
     window.cancel_button.click()
     assert task.cancel.is_set()
+    assert not window.cancel_button.isEnabled()
+    row = window._row_widgets[id(task)]
+    assert 'Cancelling' in row.status.text()
+    task.status = 'Completed'
     task.done = True
+    window.refresh()
+    assert 'Completed' in row.status.text()
 
 
 def test_jobs_custom_close_and_live_progress(qtbot, monkeypatch):
@@ -783,6 +793,58 @@ def test_share_uses_selected_quality_and_preserves_frame_edits(
     media = probe_media(str(output))
     assert (media.width, media.height) == (stretch_size or (160, 120))
     assert media.duration_s == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize('with_overlay', [False, True])
+def test_share_window_reports_real_export_stages(qtbot, monkeypatch, tmp_path,
+                                                isolated_admission, with_overlay):
+    from PySide6.QtGui import QColor, QImage
+    from core.editable_overlays import overlay_asset_path, save_editable_layout
+    from core.editor_overlay_export import capture_editor_overlay_export
+    from core.export_profiles import probe_media
+    from ui.clip_viewer import ShareWindow
+
+    ffmpeg = get_ffmpeg_exe()
+    source = tmp_path / 'share.mp4'
+    subprocess.run([
+        ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'color=blue:s=128x96:r=25:d=4',
+        '-f', 'lavfi', '-i', 'sine=duration=4', '-c:v', 'mpeg4', '-c:a', 'aac', str(source),
+    ], check=True)
+    if with_overlay:
+        suffix = '.overlay-image-1.png'
+        image = QImage(32, 24, QImage.Format.Format_RGBA8888)
+        image.fill(QColor('red'))
+        assert image.save(str(overlay_asset_path(source, suffix)))
+        save_editable_layout(source, {
+            'version': 1, 'width': 128, 'height': 96,
+            'layers': [{'suffix': suffix, 'rect': dict(x=.5, y=.5, w=.25, h=.25)}],
+        })
+    monkeypatch.setattr(queue, 'choose_video_args',
+                        lambda ff, mode, bitrate, **kwargs: encoding.software_args(mode, ff, bitrate))
+    dialog = ShareWindow(str(source), 1, 3, None, {'clips_directory': str(tmp_path)},
+                         overlay_export=capture_editor_overlay_export(source))
+    qtbot.addWidget(dialog)
+    statuses = []
+    dialog._status_sig.connect(statuses.append)
+    with qtbot.waitSignal(dialog._export_sig, timeout=20000) as finished:
+        dialog.show()
+    success, output = finished.args
+    assert success, output
+    assert dialog._status_badge.text() == 'Ready'
+    assert statuses[0] == 'Queued'
+    assert 'Rendering overlays…' not in statuses
+    assert any(status.startswith('Exporting · ') for status in statuses)
+    assert statuses[-1] == 'Finalizing…'
+    assert sorted(p.name for p in (tmp_path / 'Shared').iterdir()) == [Path(output).name]
+    media = probe_media(output)
+    assert media.has_audio
+    if with_overlay:
+        assert media.duration_s == pytest.approx(2, abs=.06)
+        pixels = subprocess.run([
+            ffmpeg, '-v', 'error', '-i', output, '-frames:v', '1', '-pix_fmt', 'rgb24',
+            '-f', 'rawvideo', '-'], check=True, capture_output=True).stdout
+        index = (60 * 128 + 80) * 3
+        assert pixels[index] > 200 and pixels[index + 2] < 30
 
 
 

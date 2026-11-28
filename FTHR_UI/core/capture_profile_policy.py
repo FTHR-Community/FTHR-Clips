@@ -64,8 +64,10 @@ def build_capture_config(*, values: Mapping, global_values: Mapping,
                           resolution_to_dims, monitor: str, codec: str,
                           encoder: str, preset: int, scaling: str,
                           crop: Mapping | None = None,
-                          custom_clip_lengths=()) -> CaptureConfig:
-    """Build the unchanged native CaptureConfig from explicit inputs.
+                          custom_clip_lengths=(),
+                          fullscreen_game_capture: str = 'off',
+                          obs_game_capture: bool = False) -> CaptureConfig:
+    """Build the native CaptureConfig from explicit inputs.
 
     ``values`` contains only the effective profile leaves.  Global-only
     native fields are supplied separately and are never inferred by copying a
@@ -114,9 +116,7 @@ def build_capture_config(*, values: Mapping, global_values: Mapping,
         multiband_enabled=False,
         separate_audio_enabled=separate_audio,
         microphone_endpoint_id=str(values.get('mic_device_id') or ''),
-        playback_endpoint_id=(
-            str(values.get('playback_device_id') or '')
-            if global_values.get('platform') == 'win32' else ''),
+        playback_endpoint_id=str(values.get('playback_device_id') or ''),
         microphone_mono=(
             bool(values.get('mic_downmix_mono', False))
             if global_values.get('platform') == 'win32' else False),
@@ -141,4 +141,6 @@ def build_capture_config(*, values: Mapping, global_values: Mapping,
         allow_replay_gaps=global_values.get('allow_replay_gaps', True) is True,
         allow_low_fps_clips=global_values.get('allow_low_fps_clips', True) is True,
         capture_cursor=global_values.get('capture_cursor', True) is not False,
+        fullscreen_game_capture=fullscreen_game_capture,
+        obs_game_capture=obs_game_capture,
     )

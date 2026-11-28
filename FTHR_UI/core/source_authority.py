@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import ntpath
 import os
 from typing import Any, Mapping
+
+
+def _identity_exe_path(value: str) -> str:
+    if ntpath.isabs(value) and ntpath.splitdrive(value)[0]:
+        return ntpath.normcase(ntpath.normpath(value))
+    return os.path.normcase(os.path.abspath(value))
 
 
 def window_identity(window: Any) -> dict[str, Any] | None:
@@ -27,7 +34,7 @@ def window_identity(window: Any) -> dict[str, Any] | None:
     return {
         'hwnd': hwnd,
         'pid': pid,
-        'exe_path': os.path.normcase(os.path.abspath(exe_path)),
+        'exe_path': _identity_exe_path(exe_path),
         'class_name': class_name.casefold(),
         'process_created': field('process_created', None),
     }
@@ -42,8 +49,7 @@ def identity_matches(saved: Any, candidate: Any) -> bool:
         prior = {
             'hwnd': int(saved.get('hwnd', 0) or 0),
             'pid': int(saved.get('pid', 0) or 0),
-            'exe_path': os.path.normcase(os.path.abspath(
-                str(saved.get('exe_path', '') or ''))),
+            'exe_path': _identity_exe_path(str(saved.get('exe_path', '') or '')),
             'class_name': str(saved.get('class_name', '') or '').casefold(),
             'process_created': saved.get('process_created'),
         }

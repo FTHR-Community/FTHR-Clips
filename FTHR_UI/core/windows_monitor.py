@@ -723,6 +723,24 @@ def enumerate_windows_monitors() -> list[MonitorChoice]:
     return build_monitor_choices(enumerate_windows_monitor_records())
 
 
+def resolve_game_window_monitor(hwnd: int, choices: Iterable[MonitorChoice]) -> MonitorSelectionResult:
+    monitor_from_window = ctypes.windll.user32.MonitorFromWindow
+    monitor_from_window.argtypes = [wintypes.HWND, wintypes.DWORD]
+    monitor_from_window.restype = wintypes.HANDLE
+    handle = monitor_from_window(hwnd, 0) if hwnd else None
+    matches = [choice for choice in choices if handle and choice.hmonitor == handle]
+    if len(matches) != 1:
+        return MonitorSelectionResult(
+            MonitorSelectionState.AMBIGUOUS, 'GAME_MONITOR_UNAVAILABLE',
+            'The game window could not be matched to one active monitor',
+            MonitorSelectionState.NOT_CONFIGURED, '')
+    choice = matches[0]
+    return MonitorSelectionResult(
+        MonitorSelectionState.RESOLVED, 'GAME_MONITOR_RESOLVED',
+        'Game window matched its current monitor', MonitorSelectionState.NOT_CONFIGURED,
+        '', path=choice.device_path, choice=choice)
+
+
 def default_windows_monitor_path(
         choices: Iterable[MonitorChoice] | None = None) -> str:
     """Return a unique primary path, or a sole unambiguous monitor path."""

@@ -16,7 +16,7 @@ BINDING_DEFINITIONS = (
     ('category_next', 'Next settings category', 'Shift+Right', 'settings', 'Settings'),
     ('category_previous', 'Previous settings category', 'Shift+Left', 'settings', 'Settings'),
     ('editor_split', 'Split segment here', 'Ctrl+C', 'editor', 'Clip editor'),
-    ('editor_delete', 'Delete segment', 'Ctrl+D', 'editor', 'Clip editor'),
+    ('editor_delete', 'Delete selected overlay or segment', 'Backspace', 'editor', 'Clip editor'),
     ('editor_restore', 'Reinstate segment', 'Ctrl+W', 'editor', 'Clip editor'),
     ('editor_crop', 'Quick crop', 'Ctrl+Q', 'editor', 'Clip editor'),
     ('editor_export', 'Export now', 'Ctrl+E', 'editor', 'Clip editor'),

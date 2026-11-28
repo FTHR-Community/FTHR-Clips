@@ -423,7 +423,22 @@ def test_split_default_migration_preserves_custom_binding(monkeypatch, tmp_path)
         config.write_text(json.dumps({'navigation_bindings_version': 4,
                                      'navigation_bindings': {'editor_split': previous}}))
         assert NavigationBindings(SettingsManager()).get('editor_split') == expected
-        assert json.loads(config.read_text())['navigation_bindings_version'] == 5
+        assert json.loads(config.read_text())['navigation_bindings_version'] == 6
+
+
+@pytest.mark.parametrize(('saved', 'expected'), [
+    ({'editor_delete': 'Ctrl+D'}, 'Backspace'),
+    ({'editor_delete': 'Alt+D'}, 'Alt+D'),
+    ({'editor_crop': 'Backspace'}, 'Ctrl+D'),
+    ({'editor_delete': 'Ctrl+D', 'editor_crop': 'Backspace'}, 'Ctrl+D'),
+])
+def test_backspace_migration_respects_custom_bindings(monkeypatch, tmp_path, saved, expected):
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    config = tmp_path / '.fthr/settings.json'
+    config.parent.mkdir()
+    config.write_text(json.dumps({'navigation_bindings_version': 5, 'navigation_bindings': saved}))
+    bindings = NavigationBindings(SettingsManager())
+    assert bindings.get('editor_delete') == expected
 
 
 def test_three_editors_can_be_parked_and_fourth_needs_a_free_slot(editor_shell, monkeypatch):
@@ -552,7 +567,7 @@ def test_old_shortcuts_migrate_and_removed_timeline_bindings_are_pruned(monkeypa
     assert bindings.get('editor_split') == 'Alt+S'
     assert bindings.get('sidebar_next') == 'Shift+Down'
     saved = json.loads(config.read_text())
-    assert saved['navigation_bindings_version'] == 5
+    assert saved['navigation_bindings_version'] == 6
     assert not any(key.startswith('timeline_') for key in saved['navigation_bindings'])
     assert SettingsManager().get('navigation_bindings') == bindings.values
 
@@ -610,7 +625,7 @@ def test_old_default_escape_pair_is_swapped_and_item_bindings_removed(monkeypatc
     assert values['editor_minimize'] == 'Shift+Escape'
     assert values['editor_export'] == 'Alt+E'
     assert not any(action.startswith('item_') for action in values)
-    assert json.loads(config.read_text())['navigation_bindings_version'] == 5
+    assert json.loads(config.read_text())['navigation_bindings_version'] == 6
 
 
 def test_custom_escape_bindings_survive_migration(monkeypatch, tmp_path):
