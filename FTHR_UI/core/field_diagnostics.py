@@ -28,9 +28,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, TextIO
 
 from core.diagnostics import LOG_FILE, redact_secret
+from core import diagnostic_schema as schema
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_ROOT = Path.home() / '.fthr' / 'diagnostics'
 MAX_EVENT_BYTES = 4 * 1024 * 1024
 MAX_ENGINE_LOG_BYTES = 2 * 1024 * 1024
@@ -39,6 +40,13 @@ MAX_EVENT_QUEUE = 2048
 MAX_RETAINED_SESSIONS = 5
 _MARKER_NAME = 'active-session.json'
 _ENGINE_EVENT_PREFIX = 'FTHR_DIAGNOSTIC_EVENT '
+_OUTCOME_FILE = 'recent-outcomes.jsonl'
+_OUTCOME_BYTES = 128 * 1024
+_OUTCOME_EVENTS = frozenset({
+    'application_audio_initialized', 'application_audio_snapshot', 'settings_load_failed',
+    'thumbnail_unavailable', 'editor_metadata_completed', 'playback_validation',
+    'terminal', 'drag_handoff', 'save_failed', 'finalization_failed',
+})
 
 
 class DiagnosticError(str, Enum):
@@ -198,9 +206,9 @@ def _read_bounded_tail(path: Path, max_bytes: int) -> str:
             else:
                 handle.seek(0)
             data = handle.read(max_bytes)
-        return bounded_tail(data.decode('utf-8', errors='replace'), max_bytes)
-    except OSError as error:
-        return f'[diagnostic log unavailable: {type(error).__name__}]\n'
+        return data.decode('utf-8', errors='replace')
+    except OSError:
+        return ''
 
 
 @dataclass(frozen=True)
@@ -553,14 +561,13 @@ def qt_display_snapshot(app: Any, window: Any = None) -> list[dict[str, Any]]:
 
 
 class EngineLogCapture:
-    """Drain a child process pipe into a bounded rotating session log."""
+    """Drain engine output and forward structured diagnostics to the session."""
 
     def __init__(self, path: Path, session: 'DiagnosticSession | None' = None,
                  *, max_bytes: int = MAX_ENGINE_LOG_BYTES,
                  startup_bytes: int = 256 * 1024):
         self.path = Path(path)
         self._session = session
-        self._max_bytes = max_bytes
         self._startup_bytes = startup_bytes
         self._startup = deque()
         self._startup_size = 0
@@ -571,7 +578,6 @@ class EngineLogCapture:
     def attach(self, stream: TextIO | None) -> None:
         if stream is None:
             return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._stream = stream
         self._thread = threading.Thread(
             target=self._reader, name='fthr-engine-diagnostics', daemon=True)
@@ -586,64 +592,15 @@ class EngineLogCapture:
                 removed = self._startup.popleft()
                 self._startup_size -= len(removed.encode('utf-8', errors='replace'))
 
-    def _rotate_if_needed(self, incoming: int) -> None:
-        try:
-            current = self.path.stat().st_size if self.path.exists() else 0
-            if current + incoming <= self._max_bytes:
-                return
-            previous = self.path.with_suffix('.log.old')
-            if previous.exists():
-                previous.unlink()
-            self.path.replace(previous)
-        except OSError:
-            # Rotation is best effort: inability to rotate must not block or
-            # terminate the engine-output drain thread.
-            pass
-
     def _reader(self) -> None:
         stream = self._stream
         if stream is None:
             return
-        handle = None
-        handle_identity = None
-
-        def close_writer():
-            nonlocal handle
-            if handle is not None:
-                try:
-                    handle.close()
-                except OSError:
-                    pass
-                handle = None
-
         try:
             for line in iter(stream.readline, ''):
+                # The launch controller parses startup text in memory. Only
+                # structured events can enter the persistent diagnostic store.
                 self._append_startup(line)
-                log_line = bounded_tail(redact_path(line), self._max_bytes)
-                encoded_size = len(log_line.encode('utf-8', errors='replace'))
-                try:
-                    try:
-                        current = self.path.stat()
-                    except FileNotFoundError:
-                        current = None
-                    identity = (current.st_dev, current.st_ino) if current else None
-                    rotate = current is not None and current.st_size + encoded_size > self._max_bytes
-                    if handle is not None and (rotate or identity != handle_identity):
-                        close_writer()
-                    if rotate:
-                        # Windows requires our writer to be closed before rename.
-                        self._rotate_if_needed(encoded_size)
-                    if handle is None:
-                        handle = self.path.open(
-                            'a', encoding='utf-8', errors='replace', newline='')
-                        opened = os.fstat(handle.fileno())
-                        handle_identity = (opened.st_dev, opened.st_ino)
-                    handle.write(log_line)
-                    handle.flush()
-                except OSError:
-                    # The engine pipe must keep draining even if diagnostic
-                    # storage becomes unavailable mid-session.
-                    close_writer()
                 stripped = line.strip()
                 if stripped.startswith(_ENGINE_EVENT_PREFIX) and self._session is not None:
                     try:
@@ -659,8 +616,6 @@ class EngineLogCapture:
             # A closing/invalid pipe ends this best-effort drain; engine process
             # lifecycle diagnostics are emitted by the UI separately.
             pass
-        finally:
-            close_writer()
 
     def startup_text(self) -> str:
         with self._lock:
@@ -692,7 +647,7 @@ class DiagnosticSession:
                  retained_sessions: int = MAX_RETAINED_SESSIONS):
         self.session_id = str(uuid.UUID(session_id)) if session_id else str(uuid.uuid4())
         self.short_id = self.session_id.split('-')[0]
-        self.app_version = str(app_version)
+        self.app_version = str(app_version) if schema.VERSION.fullmatch(str(app_version)) else 'unknown'
         self.root = Path(root)
         self._wall_clock = wall_clock
         self._monotonic = monotonic
@@ -719,7 +674,7 @@ class DiagnosticSession:
             'status': 'running',
             'requested_configuration': {},
             'actual_configuration': {},
-            'adapter_topology': build_adapter_chain(None),
+            'adapter_topology': {},
             'hardware': {},
             'displays': [],
             'health': {},
@@ -727,6 +682,8 @@ class DiagnosticSession:
             'privacy': {
                 'paths_redacted': True,
                 'credentials_redacted': True,
+                'allowlisted_fields_only': True,
+                'raw_logs_included': False,
                 'media_included': False,
                 'automatic_upload': False,
             },
@@ -748,10 +705,7 @@ class DiagnosticSession:
                 'application', 'previous_session_unclean',
                 previous_session_id=previous.get('session_id', 'unavailable'),
                 previous_started_utc=previous.get('started_utc', 'unavailable'))
-            self.update_summary('previous_session', {
-                'status': 'did_not_shut_down_cleanly',
-                'session_id': previous.get('session_id', 'unavailable'),
-            })
+            self._summary['previous_session'] = {'status': 'did_not_shut_down_cleanly'}
         return self
 
     @staticmethod
@@ -810,13 +764,12 @@ class DiagnosticSession:
             if identity is None:
                 return {}
             result = {}
-            for name in ('events.jsonl', 'engine.log'):
-                path = directory / name
-                if (path.is_file() and not path.is_symlink()
-                        and path.stat().st_nlink == 1
-                        and path.resolve().parent == directory.resolve()):
-                    result['previous-session/' + name] = _read_bounded_tail(
-                        path, MAX_EXPORTED_LOG_BYTES)
+            path = directory / 'events.jsonl'
+            if (path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                    and path.resolve().parent == directory.resolve()):
+                result['previous-session/events.jsonl'] = self._export_events(
+                    path, identity, MAX_EXPORTED_LOG_BYTES)
+                result['previous-session/events.jsonl'] += self._recent_outcomes(directory, identity)
             if result:
                 result['previous-session/identity.json'] = json.dumps({
                     'session_id': identity,
@@ -868,27 +821,70 @@ class DiagnosticSession:
              error: DiagnosticError | str | None = None, **fields: Any) -> bool:
         if self._closed:
             return False
-        record: dict[str, Any] = {
-            'schema_version': SCHEMA_VERSION,
-            'timestamp_utc': self._wall_clock(),
+        record = self._safe_record({
+            'subsystem': subsystem, 'event': event, 'state': state,
+            'error_code': error.value if isinstance(error, DiagnosticError) else error,
+            'fields': fields,
             'monotonic_ms': round((self._monotonic() - self._start_monotonic) * 1000),
-            'session_id': self.session_id,
-            'subsystem': str(subsystem),
-            'event': str(event),
-        }
-        if state is not None:
-            record['state'] = str(state)
-        if error is not None:
-            record['error_code'] = error.value if isinstance(error, Enum) else str(error)
-        if fields:
-            record['fields'] = fields
-        record = _sanitize(record)
+        }, self.session_id)
+        if record is None:
+            return False
         try:
             self._events.put_nowait(record)
             return True
         except queue.Full:
             self._dropped_events += 1
             return False
+
+    @staticmethod
+    def _safe_record(data, identity):
+        if not isinstance(data, Mapping):
+            return None
+        subsystem, event = data.get('subsystem'), data.get('event')
+        if (not isinstance(subsystem, str) or subsystem not in schema.SUBSYSTEMS
+                or not isinstance(event, str) or event not in schema.EVENTS):
+            return None
+        record = {'schema_version': SCHEMA_VERSION, 'session_id': identity,
+                  'subsystem': subsystem, 'event': event}
+        elapsed = data.get('monotonic_ms')
+        if type(elapsed) is int and 0 <= elapsed < 2**63:
+            record['monotonic_ms'] = elapsed
+        state = data.get('state')
+        if isinstance(state, str) and state in schema.STATES:
+            record['state'] = state
+        error = data.get('error_code')
+        if isinstance(error, str) and error in DiagnosticError._value2member_map_:
+            record['error_code'] = error
+        fields = schema.safe_fields(data.get('fields'))
+        if fields:
+            record['fields'] = fields
+        return record
+
+    @classmethod
+    def _export_events(cls, path, identity, byte_limit):
+        # Re-project older versions and damaged or manually modified JSONL.
+        lines = []
+        for line in _read_bounded_tail(path, byte_limit).splitlines():
+            try:
+                raw = json.loads(line)
+                if not isinstance(raw, dict) or raw.get('session_id') != identity:
+                    continue
+                record = cls._safe_record(raw, identity)
+            except (ValueError, RecursionError):
+                continue
+            if record:
+                lines.append(json.dumps(record, separators=(',', ':')) + '\n')
+        return ''.join(lines)
+
+    @classmethod
+    def _recent_outcomes(cls, directory, identity):
+        contents = []
+        for name in (_OUTCOME_FILE + '.old', _OUTCOME_FILE):
+            path = directory / name
+            if (path.is_file() and not path.is_symlink() and path.stat().st_nlink == 1
+                    and path.resolve().parent == directory.resolve()):
+                contents.append(cls._export_events(path, identity, _OUTCOME_BYTES))
+        return ''.join(contents)
 
     def emit_native(self, payload: Mapping[str, Any]) -> bool:
         fields = dict(payload)
@@ -942,6 +938,14 @@ class DiagnosticSession:
                             handle.write(line)
                             handle.flush()
                             self._event_bytes += size
+                        elif record['event'] in _OUTCOME_EVENTS and size <= _OUTCOME_BYTES:
+                            # Long captures can fill the main budget before the user hits Save.
+                            # Keep a bounded tail of subsequent outcomes on the writer thread.
+                            path = self.session_dir / _OUTCOME_FILE
+                            if path.exists() and path.stat().st_size + size > _OUTCOME_BYTES:
+                                path.replace(self.session_dir / (_OUTCOME_FILE + '.old'))
+                            with path.open('a', encoding='utf-8', newline='') as tail:
+                                tail.write(line)
                         else:
                             self._dropped_events += 1
                     finally:
@@ -966,16 +970,18 @@ class DiagnosticSession:
         return self._events.unfinished_tasks == 0
 
     def update_summary(self, section: str, value: Any) -> None:
-        with self._summary_lock:
-            self._summary[str(section)] = _sanitize(value)
+        if section not in schema.SECTIONS:
+            return
+        clean = schema.safe_fields({section: value}).get(section)
+        if clean is not None:
+            with self._summary_lock:
+                self._summary[section] = clean
 
     def merge_summary(self, section: str, **values: Any) -> None:
+        if section not in schema.SECTIONS:
+            return
         with self._summary_lock:
-            current = self._summary.setdefault(str(section), {})
-            if not isinstance(current, dict):
-                current = {}
-                self._summary[str(section)] = current
-            current.update(_sanitize(values))
+            self._summary.setdefault(section, {}).update(schema.safe_fields(values, parent=section))
 
     def summary(self) -> dict[str, Any]:
         with self._summary_lock:
@@ -983,7 +989,7 @@ class DiagnosticSession:
         result['event_bytes'] = self._event_bytes
         result['dropped_events'] = self._dropped_events
         result['generated_utc'] = self._wall_clock()
-        return _sanitize(result)
+        return result
 
     def collect_hardware_async(self, collector: Callable[[], dict[str, Any]] =
                                collect_hardware_snapshot) -> None:
@@ -1013,24 +1019,18 @@ class DiagnosticSession:
         summary['export'] = {
             'created_utc': self._wall_clock(),
             'files': [
-                'diagnostic-summary.json', 'events.jsonl', 'ui.log',
-                'engine.log', 'README.txt',
+                'diagnostic-summary.json', 'events.jsonl', 'README.txt',
             ],
         }
         summary['export']['files'].extend(previous_files)
-        events = _read_bounded_tail(self.events_path, self._max_event_bytes)
-        ui_log = _read_bounded_tail(Path(ui_log_path), MAX_EXPORTED_LOG_BYTES)
-        engine_log = _read_bounded_tail(
-            self.engine_log_path, MAX_EXPORTED_LOG_BYTES)
+        events = self._export_events(self.events_path, self.session_id, self._max_event_bytes)
+        events += self._recent_outcomes(self.session_dir, self.session_id)
         readme = (
-            'FTHRClips Diagnostic Report\n'
-            '============================\n\n'
-            'This ZIP was explicitly exported by the user for alpha support.\n'
-            'It contains bounded diagnostic events and logs only. It does not\n'
-            'contain clips, screenshots, audio, credentials, browser data, or\n'
-            'an arbitrary filesystem listing. Paths and known secrets are\n'
-            'redacted. The report is never uploaded automatically.\n'
-            'When available, previous-session/ contains bounded logs from the preceding local session.\n')
+            'FTHRClips support diagnostics\n\n'
+            'Includes technical measurements, allowed system specifications and driver versions, '
+            'fixed status codes, and random session IDs. Events use elapsed session time. '
+            'Any previous-session events use the same schema. No raw console logs, filenames, '
+            'account names, media, or device identifiers are included.\n')
         temporary = destination.with_suffix(destination.suffix + '.tmp')
         try:
             with zipfile.ZipFile(temporary, 'w', zipfile.ZIP_DEFLATED) as archive:
@@ -1039,8 +1039,6 @@ class DiagnosticSession:
                     json.dumps(summary, indent=2, ensure_ascii=False,
                                sort_keys=True) + '\n')
                 archive.writestr('events.jsonl', events)
-                archive.writestr('ui.log', ui_log)
-                archive.writestr('engine.log', engine_log)
                 archive.writestr('README.txt', readme)
                 for name, contents in previous_files.items():
                     archive.writestr(name, contents)

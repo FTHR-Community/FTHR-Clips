@@ -97,6 +97,40 @@ void SteamGameAndHelperStayDisjoint() {
         "browser helper activity still belongs to its browser capture tree");
 }
 
+void SnapshotFallbackRequiresAProcessFromBeforeTheSessionScan() {
+    constexpr auto fortnite = L"FortniteClient-Win64-Shipping.exe";
+    CheckWindowsAudio(fthr::CanUseWindowsSnapshotAudioIdentity(10, 30, fortnite),
+        "an image path lookup failure can use a fresh, verified Toolhelp basename");
+    CheckWindowsAudio(!fthr::CanUseWindowsSnapshotAudioIdentity(0, 30, fortnite)
+            && !fthr::CanUseWindowsSnapshotAudioIdentity(30, 30, fortnite)
+            && !fthr::CanUseWindowsSnapshotAudioIdentity(40, 30, fortnite),
+        "unknown or recycled process identities wait for a later session scan");
+    CheckWindowsAudio(fthr::CanUseWindowsSnapshotAudioIdentity(40, 50, fortnite),
+        "a late process is eligible as soon as the next session scan sees it");
+    CheckWindowsAudio(!fthr::CanUseWindowsSnapshotAudioIdentity(10, 30, L"")
+            && !fthr::CanUseWindowsSnapshotAudioIdentity(10, 30, LR"(C:\Games\app.exe)"),
+        "fallback requires a basename from the current snapshot");
+    CheckWindowsAudio(fthr::ResolveWindowsAudioSourceName(fortnite) == "Fortnite",
+        "the fallback resolves Fortnite's local executable name without version metadata");
+
+    fthr::WindowsAudioSessionDescriptor fallback;
+    fallback.process_id = 30;
+    fallback.runtime_group_key = fthr::BuildWindowsRuntimeGroupKey(30, fortnite, 10);
+    fallback.identity.persistent_identity = fthr::NormalizeWindowsExecutableIdentity(fortnite);
+    fallback.currently_active = true;
+    std::map<std::string, fthr::WindowsAudioSessionDescriptor> groups;
+    groups.emplace(fallback.runtime_group_key, fallback);
+    groups["launcher"].process_id = 20;
+    groups["sibling"].process_id = 40;
+    fthr::ExcludeWindowsAudioSessionTrees(groups, {fallback.identity.persistent_identity},
+        [](uint32_t pid) { return pid == 30 || pid == 40 ? 20u : 0u; });
+    CheckWindowsAudio(groups.size() == 1 && groups.count("sibling"),
+        "the fallback identity respects the blacklist for the game and its broad ancestor");
+    CheckWindowsAudio(fallback.runtime_group_key
+            != fthr::BuildWindowsRuntimeGroupKey(30, fortnite, 40),
+        "the same executable and PID have distinct runtime keys after process replacement");
+}
+
 void OptionalLiveSessionDiagnostics() {
     wchar_t enabled[2] = {};
     if (GetEnvironmentVariableW(
@@ -104,7 +138,7 @@ void OptionalLiveSessionDiagnostics() {
     const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     fthr::WindowsAudioSessionRegistry registry;
     if (!registry.Start()) {
-        std::cout << "LIVE AUDIO SESSIONS: unavailable: " << registry.last_error()
+        std::cout << "LIVE AUDIO SESSIONS: unavailable: " << registry.last_status()
                   << std::endl;
     } else {
         fthr::WindowsAudioSessionUpdate update;
@@ -112,12 +146,10 @@ void OptionalLiveSessionDiagnostics() {
         registry.RefreshIfNeeded(&update);
         std::cout << "LIVE AUDIO SESSIONS: " << update.current.size()
                   << " application group(s)" << std::endl;
-        for (const auto& source : update.current) {
-            std::cout << "  " << (source.currently_active ? "ACTIVE " : "idle   ")
-                      << source.identity.display_name << " ["
-                      << source.identity.persistent_identity << "] pid="
-                      << source.process_id << std::endl;
-        }
+        std::cout << "  " << update.diagnostics.active_groups << " active, "
+                  << update.diagnostics.inactive_groups << " idle, "
+                  << update.diagnostics.unresolved_active_processes << " unresolved"
+                  << std::endl;
         registry.Stop();
     }
     if (SUCCEEDED(apartment)) CoUninitialize();
@@ -233,6 +265,7 @@ int RunWindowsAudioSessionRegistryTests() {
     BuildCapabilityIsNotMarketingName();
     NamesAndRuntimeGroupingAreLocalAndDeterministic();
     SteamGameAndHelperStayDisjoint();
+    SnapshotFallbackRequiresAProcessFromBeforeTheSessionScan();
     OwnAudioTreesRequireVerifiedUiAncestry();
     ExclusionsSurviveRestartsAndDoNotHideInsideParentMixes();
     OptionalLiveSessionDiagnostics();

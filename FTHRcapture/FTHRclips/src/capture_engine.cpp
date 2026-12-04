@@ -1137,6 +1137,8 @@ namespace fthr {
         audio_requested_ = config.audio_enabled;
         application_audio_tracks_enabled_ =
             config.ResolvedApplicationAudioTracksEnabled();
+        const auto application_audio_capability = application_audio_tracks_enabled_
+            ? DetectWindowsProcessLoopbackCapability() : WindowsProcessLoopbackCapability{};
         omit_default_mix_track_ = !config.RetainDefaultMixAudio();
         device_audio_tracks_.clear();
         monitor_device_path_ = monitor::NormalizeMonitorDevicePath(
@@ -1523,7 +1525,7 @@ namespace fthr {
         if (replay_config.mode != ReplayStorageMode::Legacy) {
             const uint32_t audio_tracks = !config.audio_enabled ? 0 : 2
                 + static_cast<uint32_t>(std::min<size_t>(kMaxDeviceAudioTracks, config.audio_device_tracks.size()))
-                + (application_audio_tracks_enabled_ && DetectWindowsProcessLoopbackCapability().api_build_supported
+                + (application_audio_capability.api_build_supported
                     ? kMaxRetainedAudioSources : 0);
             std::string error;
             const uint64_t memory_ceiling_bytes = replay_config.automatic_budget
@@ -2096,45 +2098,40 @@ namespace fthr {
                 device_audio_tracks_.push_back(std::move(device_track));
             }
             if (application_audio_tracks_enabled_) {
-                application_audio_source_manager_ =
-                    std::make_unique<WindowsApplicationAudioSourceManager>(
-                        capture_generation_.load(std::memory_order_relaxed) + 1,
-                        buffer_seconds_, replay_pause_clock_,
-                        [this](const auto& source, const uint8_t* data, uint32_t size,
-                               int64_t timestamp, int64_t duration) {
-                            ForwardAudioToRecording(source, data, size, timestamp, duration);
-                        }, replay_storage_, config.application_audio_exclusions);
-                if (!application_audio_source_manager_->Start()) {
-                    const auto capability = application_audio_source_manager_->capability();
-                    const std::string detail = application_audio_source_manager_->last_error();
-                    std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"audio\","
-                              << "\"event\":\"application_audio_initialized\","
-                              << "\"state\":\"UNAVAILABLE\","
-                              << "\"error_code\":"
-                              << (capability.api_build_supported
-                                  ? "\"PROCESS_AUDIO_INIT_FAILED\""
-                                  : "\"AUDIO_PROCESS_LOOPBACK_UNSUPPORTED\"")
-                              << ",\"os_build\":" << capability.os_build
-                              << ",\"detail\":\""
-                              << diagnostics::JsonEscape(detail.empty()
-                                  ? "Windows 11 process loopback is unavailable"
-                                  : detail)
-                              << "\"}" << std::endl;
-                    application_audio_source_manager_.reset();
-                } else {
-                    std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"audio\","
-                              << "\"event\":\"application_audio_initialized\","
-                              << "\"state\":\"STARTING\","
-                              << "\"error_code\":null}"
-                              << std::endl;
+                WindowsApplicationAudioFailure failure;
+                if (application_audio_capability.api_build_supported) {
+                    application_audio_source_manager_ =
+                        std::make_unique<WindowsApplicationAudioSourceManager>(
+                            capture_generation_.load(std::memory_order_relaxed) + 1,
+                            buffer_seconds_, replay_pause_clock_,
+                            [this](const auto& source, const uint8_t* data, uint32_t size,
+                                   int64_t timestamp, int64_t duration) {
+                                ForwardAudioToRecording(source, data, size, timestamp, duration);
+                            }, replay_storage_, config.application_audio_exclusions);
+                    if (!application_audio_source_manager_->Start()) {
+                        failure = application_audio_source_manager_->last_failure();
+                        application_audio_source_manager_.reset();
+                    }
                 }
+                const bool starting = application_audio_source_manager_ != nullptr;
+                std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"audio\","
+                          << "\"event\":\"application_audio_initialized\","
+                          << "\"state\":\"" << (starting ? "STARTING" : "UNAVAILABLE")
+                          << "\",\"error_code\":"
+                          << (starting ? "null" : application_audio_capability.api_build_supported
+                              ? "\"PROCESS_AUDIO_INIT_FAILED\""
+                              : "\"AUDIO_PROCESS_LOOPBACK_UNSUPPORTED\"")
+                          << ",\"os_build\":" << application_audio_capability.os_build
+                          << ",\"device_fallback\":" << (!starting && audio_active_ ? "true" : "false")
+                          << ",\"failure_stage\":\""
+                          << WindowsApplicationAudioFailureStageName(failure.stage)
+                          << "\",\"status\":" << failure.status << '}' << std::endl;
             }
-            std::cout << "[CaptureEngine] Audio routing: system mix + microphone"
-                      << (application_audio_source_manager_
-                          ? " + application stems."
-                          : (application_audio_tracks_enabled_
-                              ? " (application stems unavailable)."
-                              : "."))
+            std::cout << "[CaptureEngine] Audio routing: system mix="
+                      << (audio_active_ ? "enabled" : "unavailable")
+                      << ", microphone=" << (microphone_audio_source_ ? "enabled" : "unavailable")
+                      << ", application tracks="
+                      << (application_audio_source_manager_ ? "starting" : "unavailable")
                       << std::endl;
 
         }
@@ -4132,9 +4129,10 @@ namespace fthr {
                 }
 
                 if (application_audio_tracks_enabled_ && application_audio_source_manager_) {
+                    WindowsApplicationAudioSnapshotDiagnostics application_snapshot;
                     const auto application_tracks =
                         application_audio_source_manager_->TakeTracksForInterval(
-                            start_qpc_s, end_qpc_s);
+                            start_qpc_s, end_qpc_s, &application_snapshot);
                     for (const auto& application_track : application_tracks)
                         task.encoded_audio_tracks.push_back(application_track);
                     // New clips mix independent application streams directly.
@@ -4153,14 +4151,36 @@ namespace fthr {
                         application_audio_source_manager_->runtime_info();
                     if (application_info.source_limit_rejections)
                         task.audio_warnings.push_back("source_limit_reached");
-                    if (application_info.failed_sources || application_info.rejected_packets)
+                    if (!application_info.running || application_info.failed_sources
+                            || application_info.rejected_packets)
                         task.audio_warnings.push_back("application_audio_failed");
-                    std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"audio\","
+                    const auto& discovery = application_snapshot.discovery;
+                    std::ostringstream application_event;
+                    application_event << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"audio\","
                               << "\"event\":\"application_audio_snapshot\","
                               << "\"state\":\"SNAPSHOTTED\","
-                              << "\"track_count\":" << application_tracks.size()
+                              << "\"save_request_id\":" << task.task_id
+                              << ",\"capture_generation\":"
+                              << task.encoded_snapshot.capture_generation
+                              << ",\"track_count\":" << application_tracks.size()
                               << ",\"candidate_count\":"
                               << application_info.candidate_count
+                              << ",\"active_session_processes\":"
+                              << discovery.active_session_processes
+                              << ",\"unattributed_active_sessions\":"
+                              << discovery.unattributed_active_sessions
+                              << ",\"active_groups\":" << discovery.active_groups
+                              << ",\"inactive_groups\":" << discovery.inactive_groups
+                              << ",\"excluded_groups\":" << discovery.excluded_groups
+                              << ",\"snapshot_identity_fallbacks\":"
+                              << discovery.snapshot_identity_fallbacks
+                              << ",\"unresolved_active_processes\":"
+                              << discovery.unresolved_active_processes
+                              << ",\"monitor_running\":"
+                              << (application_info.running ? "true" : "false")
+                              << ",\"monitor_failure_stage\":\""
+                              << WindowsApplicationAudioFailureStageName(application_snapshot.monitor_failure.stage)
+                              << "\",\"monitor_status\":" << application_snapshot.monitor_failure.status
                               << ",\"packet_count\":" << application_info.packet_count
                               << ",\"admitted_source_count\":"
                               << application_info.admitted_source_count
@@ -4172,6 +4192,8 @@ namespace fthr {
                               << application_info.finalize_failures
                               << ",\"dropped_blocks\":"
                               << application_info.dropped_blocks
+                              << ",\"pre_admission_evicted_blocks\":"
+                              << application_info.pre_admission_evicted_blocks
                               << ",\"no_packet_intervals\":"
                               << application_info.no_packet_intervals
                               << ",\"largest_no_packet_gap_100ns\":"
@@ -4181,8 +4203,43 @@ namespace fthr {
                               << ",\"source_limit_rejections\":"
                               << application_info.source_limit_rejections
                               << ",\"largest_gap_100ns\":"
-                              << application_info.largest_gap_100ns << "}"
-                              << std::endl;
+                              << application_info.largest_gap_100ns
+                              << ",\"discovery_issues\":[";
+                    bool first_issue = true;
+                    for (const auto& issue : discovery.issues) {
+                        if (!first_issue) application_event << ',';
+                        first_issue = false;
+                        application_event << "{\"reason\":\"" << issue.reason
+                            << "\",\"windows_error\":" << issue.windows_error << '}';
+                    }
+                    application_event << "],\"sources\":[";
+                    bool first_source = true;
+                    for (const auto& source : application_snapshot.sources) {
+                        if (!first_source) application_event << ',';
+                        first_source = false;
+                        application_event << "{\"source_ordinal\":" << source.source_ordinal
+                            << ",\"outcome\":\"" << source.outcome
+                            << "\",\"provider_state\":\"" << source.provider_state
+                            << "\",\"failure_stage\":\""
+                            << WindowsApplicationAudioFailureStageName(source.failure.stage)
+                            << "\",\"status\":" << source.failure.status
+                            << ",\"packet_count\":" << source.packet_count
+                            << ",\"encoded_packets\":" << source.encoded_packets << '}';
+                    }
+                    application_event << "],\"transitions\":[";
+                    bool first_transition = true;
+                    for (const auto& event : application_snapshot.transitions) {
+                        if (!first_transition) application_event << ',';
+                        first_transition = false;
+                        application_event << "{\"replay_qpc_100ns\":" << event.replay_qpc_100ns
+                            << ",\"source_ordinal\":" << event.source_ordinal
+                            << ",\"outcome\":\"" << event.outcome
+                            << "\",\"failure_stage\":\""
+                            << WindowsApplicationAudioFailureStageName(event.failure.stage)
+                            << "\",\"status\":" << event.failure.status << '}';
+                    }
+                    application_event << "]}";
+                    std::cout << application_event.str() << std::endl;
                 }
             }
 
@@ -4192,8 +4249,23 @@ namespace fthr {
                 task.audio_warnings.push_back("system_audio_failed");
             if (audio_requested_ && !microphone_audio_source_)
                 task.audio_warnings.push_back("microphone_unavailable");
-            if (audio_requested_ && application_audio_tracks_enabled_ && !application_audio_source_manager_)
+            if (audio_requested_ && application_audio_tracks_enabled_
+                    && !application_audio_source_manager_) {
                 task.audio_warnings.push_back("application_audio_failed");
+                const auto capability = DetectWindowsProcessLoopbackCapability();
+                std::cout << "FTHR_DIAGNOSTIC_EVENT {\"subsystem\":\"audio\","
+                          << "\"event\":\"application_audio_snapshot\","
+                          << "\"state\":\"UNAVAILABLE\",\"save_request_id\":"
+                          << task.task_id
+                          << ",\"capture_generation\":" << task.encoded_snapshot.capture_generation
+                          << ",\"track_count\":0,\"reason\":\""
+                          << (capability.api_build_supported
+                              ? "application_audio_manager_unavailable"
+                              : "process_loopback_unsupported")
+                          << "\",\"os_build\":" << capability.os_build
+                          << ",\"device_fallback\":" << (audio_active_ ? "true" : "false")
+                          << '}' << std::endl;
+            }
 
             // Correlate only the bounded hard continuity-edit history with the
             // exact encoded video presentation window. This is save-time

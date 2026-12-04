@@ -797,7 +797,7 @@ class ClipThumbnail(QFrame):
         self._title_stack.addWidget(self.title_label)
         self._title_stack.addWidget(self.title_edit)
         info.addWidget(self._title_stack)
-        self.metadata_label = QLabel('Reading clip details…' if self.is_video else 'Screenshot')
+        self.metadata_label = QLabel('Video clip' if self.is_video else 'Screenshot')
         self.metadata_label.setObjectName('cardMetadata')
         self.metadata_label.setMinimumWidth(0)
         self.metadata_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
@@ -913,7 +913,8 @@ class ClipThumbnail(QFrame):
         self._title_stack.setCurrentIndex(0)
         self.title_label.set_full_text(_clip_title_from_filename(file_path))
         self.title_edit.clear()
-        self.metadata_label.setText('Reading clip details…' if self.is_video else 'Screenshot')
+        self.metadata_label.setText('Video clip' if self.is_video else 'Screenshot')
+        self.metadata_label.setToolTip('')
         self.metadata_label.setToolTip('')
         self._imported_badge.setVisible(imported)
         self._upload_badge.setVisible(uploaded)
@@ -1638,17 +1639,18 @@ class ClipThumbnail(QFrame):
 
     def set_video_thumbnail(self, cache_path, duration, *, cached_image=None, metadata=None,
                             provisional=False):
-        pixmap = QPixmap(cache_path) if cached_image is None else QPixmap.fromImage(cached_image)
+        pixmap = QPixmap.fromImage(cached_image) if cached_image is not None else QPixmap(cache_path)
         if not pixmap.isNull():
             self._thumb_pixmap = pixmap
             self._thumbnail_ready = True
-        if cached_image is None:
+        if cache_path and metadata is None:
             metadata = read_cached_metadata(_get_cached_duration_path(cache_path))
         if provisional:
             self._thumbnail_metadata_pending = self._thumbnail_ready and metadata is None
         elif metadata is not None:
             self._thumbnail_metadata_pending = False
-        self.set_source_duration(metadata[0] if metadata else duration)
+        if metadata or duration:
+            self.set_source_duration(metadata[0] if metadata else duration)
         if metadata:
             _, width, height, fps, bitrate, _total = metadata
             details = [f'{height}p']
@@ -1658,7 +1660,9 @@ class ClipThumbnail(QFrame):
                 details.append(f'{bitrate / 1_000_000:g} Mbps')
             self.metadata_label.setText(' · '.join(details))
             self.metadata_label.setToolTip(f'{width} × {height}  /  ' + ' / '.join(details[1:]))
-        else:
+        elif provisional and self._thumbnail_metadata_pending:
+            self.metadata_label.setText('Reading clip details…')
+        elif not self.metadata_label.toolTip():
             self.metadata_label.setText('Video clip')
         self.resize_card(self._card_width, force=True)
 
@@ -5802,7 +5806,16 @@ class ClipGrid(QWidget):
             self._thumbnail_queue_peak, len(self._thumbnail_jobs_inflight))
         self._thumbnail_job_fingerprints[file_path] = fingerprint
         self._thumbnail_jobs_submitted += 1
-        self._thread_pool.start(worker)
+        try:
+            self._thread_pool.start(worker)
+        except RuntimeError:
+            if card.is_video:
+                card.set_video_thumbnail('', 0)
+            self._finish_thumbnail_job(file_path, generation, fingerprint)
+            self._thumbnail_jobs_completed += 1
+            self._thumbnail_diagnostics_completed += 1
+            emit_event('library', 'thumbnail_unavailable', state='FAILED',
+                       reason='worker_start_failed', metadata_available=False)
 
     def set_interface_card_designer(self, designer):
         self._interface_card_designer = designer
@@ -7036,6 +7049,13 @@ class ClipGrid(QWidget):
                     obsolete_owner = (generation != self._thumbnail_generation
                                       or (current is not None and current.fingerprint != fingerprint))
                     cache_miss = getattr(worker, '_thumbnail_cache_only', False) and not cache_hit
+                    if (isinstance(card, ClipThumbnail) and card._thumbnail_metadata_pending
+                            and not (locally_cancelled or obsolete_owner
+                                     or getattr(worker, '_thumbnail_cache_only', False)
+                                     or getattr(worker, '_thumbnail_motion_preview', False))):
+                        # Keep the poster and allow a later retry after a transient
+                        # probe failure. The completed attempt no longer reads details.
+                        card.set_video_thumbnail('', 0)
                     if (cache_miss and (self._scrolling or self._thumbnail_catchup)
                             and not (locally_cancelled or obsolete_owner)):
                         # Repeated materialization ticks should not keep checking

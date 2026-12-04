@@ -502,8 +502,7 @@ def test_editor_worker_reports_validation_error_after_successful_encode(
     terminal = next(fields for args, fields in events if args == ('export', 'terminal'))
     assert terminal['state'] == 'FAILED'
     assert terminal['exit_code'] == 0
-    assert terminal['detail'] == 'Exported audio could not be decoded'
-    assert terminal['stderr_tail'] == 'Encoded one frame'
+    assert 'detail' not in terminal and 'stderr_tail' not in terminal
 
 
 def test_export_job_supports_sequential_jobs(tmp_path):

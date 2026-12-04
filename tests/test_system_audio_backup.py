@@ -92,6 +92,49 @@ def test_routine_guidance_moves_to_tooltips_but_save_failure_remains_visible(bac
     assert not page.system_audio_backup_save_error.isHidden()
 
 
+@pytest.mark.parametrize(('keep_backup', 'exclusions', 'expect_device'), [
+    (True, [], True),
+    (False, [], False),
+    (True, ['discord'], False),
+])
+def test_unsupported_windows_programs_preserve_user_audio_policy(
+        qtbot, monkeypatch, tmp_path, keep_backup, exclusions, expect_device):
+    import main
+    monkeypatch.setattr(main, '_windows_process_loopback_supported', lambda: False)
+    monkeypatch.setattr('pathlib.Path.home', lambda: tmp_path)
+    for name in ('_populate_mic_devices', '_populate_playback_devices',
+                 '_refresh_keyboard_windows', '_start_encoder_probe'):
+        monkeypatch.setattr(_SettingsPage, name, lambda *args, **kwargs: None)
+    settings = SettingsManager()
+    settings.set('audio_source_mode', 'programs')
+    settings.set('audio_capture_mode', 'separated')
+    settings.set('keep_system_audio_backup', keep_backup)
+    settings.set('application_audio_exclusions', exclusions)
+    page = _SettingsPage(settings)
+    qtbot.addWidget(page)
+    page.stack.setCurrentIndex(2)
+
+    combo = page.audio_source_combo
+    programs = combo.findData('programs')
+    assert combo.currentIndex() == programs
+    assert not combo.model().item(programs).isEnabled()
+    assert not page.audio_source_hint.isHidden()
+    assert 'Windows build 20348 or later' in page.audio_source_hint.text()
+    assert page.playback_combo.isHidden() is not expect_device
+    if expect_device:
+        assert 'separate tracks' in page.audio_source_hint.text()
+    else:
+        assert 'keep System Audio off' in page.audio_source_hint.text()
+    assert settings.get('keep_system_audio_backup') is keep_backup
+    assert settings.get('application_audio_exclusions') == exclusions
+
+    combo.setCurrentIndex(combo.findData('device'))
+    assert settings.get('audio_source_mode') == 'device'
+    combo.setCurrentIndex(programs)
+    assert combo.currentData() == 'device'
+    assert settings.get('audio_source_mode') == 'device'
+
+
 @pytest.mark.parametrize('purpose', ['clips', 'recording'])
 @pytest.mark.parametrize('keep_backup', [True, False])
 def test_profile_and_manual_recording_config_take_global_backup_preference(purpose, keep_backup):

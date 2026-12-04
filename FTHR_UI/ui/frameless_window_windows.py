@@ -24,9 +24,21 @@ HT_MAXBUTTON = 9
 _WM_NCCALCSIZE = 0x0083
 _WM_NCHITTEST = 0x0084
 _WM_NCMOUSEMOVE = 0x00A0
+_WM_NCLBUTTONDOWN = 0x00A1
+_WM_NCLBUTTONUP = 0x00A2
+_WM_NCLBUTTONDBLCLK = 0x00A3
 _WM_NCMOUSELEAVE = 0x02A2
 _WM_MOUSEMOVE = 0x0200
+_WM_LBUTTONDOWN = 0x0201
+_WM_LBUTTONUP = 0x0202
+_WM_LBUTTONDBLCLK = 0x0203
 _WM_CANCELMODE = 0x001F
+_MK_LBUTTON = 0x0001
+_MAXIMIZE_CLIENT_MESSAGES = {
+    _WM_NCLBUTTONDOWN: _WM_LBUTTONDOWN,
+    _WM_NCLBUTTONUP: _WM_LBUTTONUP,
+    _WM_NCLBUTTONDBLCLK: _WM_LBUTTONDBLCLK,
+}
 
 
 def snap_window_flags(fallback: Qt.WindowType) -> Qt.WindowType:
@@ -45,8 +57,7 @@ def windows_native_message(event_type, message) -> wintypes.MSG | None:
 
 
 def _expand_client_titlebar(msg: wintypes.MSG) -> None:
-    # Remove the caption while keeping the same resizable frame on all sides.
-    # Windows places that invisible frame past the work area when maximized.
+    # Windows needs WS_CAPTION to maximize to the work area.
     rect = wintypes.RECT.from_address(msg.lParam)
     top, bottom = rect.top, rect.bottom
     user32 = ctypes.windll.user32
@@ -59,6 +70,19 @@ def _expand_client_titlebar(msg: wintypes.MSG) -> None:
     rect.top = top + bottom - rect.bottom
 
 
+def _forward_maximize_button_mouse(window: QWidget, msg: wintypes.MSG) -> bool:
+    point = screen_to_client_physical(window, *decode_nchittest_point(msg.lParam))
+    if point is None:
+        return False
+    send = ctypes.windll.user32.SendMessageW
+    send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    send.restype = ctypes.c_ssize_t
+    lparam = (point.x() & 0xFFFF) | ((point.y() & 0xFFFF) << 16)
+    buttons = 0 if msg.message == _WM_NCLBUTTONUP else _MK_LBUTTON
+    send(msg.hWnd, _MAXIMIZE_CLIENT_MESSAGES[msg.message], buttons, lparam)
+    return True
+
+
 def snap_window_event(
         window: QWidget, msg: wintypes.MSG | None, *, titlebar_height: int,
         maximize_button: QAbstractButton | None = None,
@@ -67,7 +91,6 @@ def snap_window_event(
         return False, 0
 
     if msg.message == _WM_NCCALCSIZE and msg.wParam and msg.lParam:
-        # Qt uses a borderless Win32 style for its own fullscreen transition.
         if not window.isFullScreen():
             _expand_client_titlebar(msg)
             return True, 0
@@ -77,11 +100,12 @@ def snap_window_event(
                               maximize_button=maximize_button)
         if hit is not None:
             return True, hit
+    elif (msg.message in _MAXIMIZE_CLIENT_MESSAGES and msg.wParam == HT_MAXBUTTON
+          and maximize_button is not None and not window.isFullScreen()):
+        return _forward_maximize_button_mouse(window, msg), 0
     elif (maximize_button is not None and not window.isFullScreen()
           and msg.message in (
               _WM_NCMOUSEMOVE, _WM_NCMOUSELEAVE, _WM_MOUSEMOVE, _WM_CANCELMODE)):
-        # The shell sees non-client mouse input over this button. Update the
-        # custom Qt highlight without consuming the message or native click.
         hover = msg.message == _WM_NCMOUSEMOVE and msg.wParam == HT_MAXBUTTON
         if hover != maximize_button.underMouse():
             maximize_button.setAttribute(Qt.WidgetAttribute.WA_UnderMouse, hover)

@@ -68,6 +68,7 @@ std::string AsciiLower(std::string text) {
 struct ExecutableMetadata {
     std::wstring basename;
     std::wstring description;
+    DWORD image_error = ERROR_SUCCESS;
 };
 
 std::wstring ExecutableDescription(const std::wstring& path) {
@@ -113,20 +114,25 @@ std::wstring ExecutableDescription(const std::wstring& path) {
     return {};
 }
 
-std::wstring ProcessImagePath(HANDLE process) {
+std::wstring ProcessImagePath(HANDLE process, DWORD* error = nullptr) {
     if (!process) return {};
     std::wstring path(32768, L'\0');
     DWORD length = static_cast<DWORD>(path.size());
     const bool ok = QueryFullProcessImageNameW(process, 0, path.data(), &length) != FALSE;
-    if (!ok || length == 0) return {};
+    if (!ok || length == 0) {
+        if (error) *error = ok ? ERROR_NOT_FOUND : GetLastError();
+        return {};
+    }
     path.resize(length);
     return path;
 }
 
 ExecutableMetadata ExecutableMetadataForProcess(HANDLE process) {
-    const auto path = ProcessImagePath(process);
-    return {std::filesystem::path(path).filename().wstring(),
-            ExecutableDescription(path)};
+    ExecutableMetadata result;
+    const auto path = ProcessImagePath(process, &result.image_error);
+    result.basename = std::filesystem::path(path).filename().wstring();
+    result.description = ExecutableDescription(path);
+    return result;
 }
 
 std::wstring SessionInstanceKey(IAudioSessionControl2* control) {
@@ -142,10 +148,18 @@ uint64_t FileTimeValue(FILETIME time) noexcept {
     return (static_cast<uint64_t>(time.dwHighDateTime) << 32) | time.dwLowDateTime;
 }
 
+uint64_t CurrentFileTime() noexcept {
+    FILETIME time{};
+    GetSystemTimePreciseAsFileTime(&time);
+    return FileTimeValue(time);
+}
+
 struct ProcessTreeSnapshot {
     struct ProcessStamp {
         HANDLE handle = nullptr;
         uint64_t created = 0;
+        DWORD error = ERROR_SUCCESS;
+        bool exited = false;
 
         ~ProcessStamp() { if (handle) CloseHandle(handle); }
         ProcessStamp() = default;
@@ -159,9 +173,7 @@ struct ProcessTreeSnapshot {
     uint64_t started_at = 0;
 
     ProcessTreeSnapshot() {
-        FILETIME time{};
-        GetSystemTimePreciseAsFileTime(&time);
-        started_at = FileTimeValue(time);
+        started_at = CurrentFileTime();
         const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (snapshot == INVALID_HANDLE_VALUE) return;
         PROCESSENTRY32W entry{};
@@ -179,11 +191,26 @@ struct ProcessTreeSnapshot {
         auto& stamp = entry->second;
         if (!inserted) return stamp;
         stamp.handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-        if (!stamp.handle) return stamp;
+        if (!stamp.handle) {
+            stamp.error = GetLastError();
+            return stamp;
+        }
         FILETIME created{}, exited{}, kernel{}, user{};
-        if (GetProcessTimes(stamp.handle, &created, &exited, &kernel, &user))
+        DWORD exit_code = 0;
+        if (GetProcessTimes(stamp.handle, &created, &exited, &kernel, &user)
+                && GetExitCodeProcess(stamp.handle, &exit_code)) {
             stamp.created = FileTimeValue(created);
+            stamp.exited = exit_code != STILL_ACTIVE;
+        } else {
+            stamp.error = GetLastError();
+        }
         return stamp;
+    }
+
+    uint32_t SnapshotParent(uint32_t pid) const {
+        const auto entry = entries.find(pid);
+        if (entry == entries.end()) return 0;
+        return entry->second.th32ParentProcessID;
     }
 
     uint32_t Parent(uint32_t child) {
@@ -191,8 +218,10 @@ struct ProcessTreeSnapshot {
         if (entry == entries.end()) return 0;
         const uint32_t parent = entry->second.th32ParentProcessID;
         if (!parent || parent == child || !entries.count(parent)) return 0;
-        return IsVerifiedWindowsAudioParent(
-            Inspect(child).created, Inspect(parent).created, started_at) ? parent : 0;
+        const auto& child_stamp = Inspect(child);
+        const auto& parent_stamp = Inspect(parent);
+        return !child_stamp.exited && !parent_stamp.exited && IsVerifiedWindowsAudioParent(
+            child_stamp.created, parent_stamp.created, started_at) ? parent : 0;
     }
 };
 
@@ -282,6 +311,17 @@ bool IsVerifiedWindowsAudioParent(uint64_t child_created, uint64_t parent_create
         && child_created < snapshot_started;
 }
 
+bool CanUseWindowsSnapshotAudioIdentity(
+    uint64_t process_created, uint64_t session_scan_started,
+    const std::wstring& snapshot_basename) noexcept {
+    // A replacement process created after enumeration began must not claim
+    // an older WASAPI session. Unverified or non-basename identities are skipped.
+    return process_created > 0 && process_created < session_scan_started
+        && !snapshot_basename.empty() && snapshot_basename != L"."
+        && snapshot_basename != L".." && snapshot_basename.find_first_of(L"\\/:")
+            == std::wstring::npos;
+}
+
 bool IsFthrAudioUiParent(uint32_t verified_parent, uint32_t announced_ui,
                          const std::wstring& parent_image,
                          const std::wstring& engine_image) {
@@ -316,6 +356,7 @@ std::string ResolveWindowsAudioSourceName(
     const std::string identity = NormalizeWindowsExecutableIdentity(executable_basename);
     if (identity == "valorant-win64-shipping") return "VALORANT";
     if (identity == "overwatch") return "Overwatch";
+    if (identity == "fortniteclient-win64-shipping") return "Fortnite";
     if (identity == "fpsaimtrainer" || identity == "fpsaimtrainer-win64-shipping")
         return "KovaaK's";
     if (identity == "discord") return "Discord";
@@ -352,10 +393,13 @@ std::string ResolveWindowsAudioSourceName(
 }
 
 std::string BuildWindowsRuntimeGroupKey(uint32_t root_process_id,
-                                        const std::wstring& executable_basename) {
+                                        const std::wstring& executable_basename,
+                                        uint64_t root_process_created) {
     const std::string identity = NormalizeWindowsExecutableIdentity(executable_basename);
     if (identity.empty() || root_process_id == 0) return {};
-    return identity + "#" + std::to_string(root_process_id);
+    std::string result = identity + "#" + std::to_string(root_process_id);
+    if (root_process_created) result += "#" + std::to_string(root_process_created);
+    return result;
 }
 
 void GroupWindowsAudioSessionTrees(
@@ -542,7 +586,7 @@ WindowsAudioSessionRegistry::~WindowsAudioSessionRegistry() {
 
 bool WindowsAudioSessionRegistry::Start() {
     if (started_) return true;
-    last_error_.clear();
+    last_status_ = 0;
     notification_ = new SessionNotification(this);
     if (!RefreshEndpoints()) {
         notification_->Release();
@@ -567,6 +611,7 @@ void WindowsAudioSessionRegistry::Stop() {
     notification_ = nullptr;
     session_events_.clear();
     current_.clear();
+    discovery_diagnostics_ = {};
     started_ = false;
     dirty_.store(false, std::memory_order_release);
 }
@@ -576,6 +621,7 @@ bool WindowsAudioSessionRegistry::RefreshIfNeeded(WindowsAudioSessionUpdate* upd
     if (!started_) return false;
     if (!dirty_.exchange(false, std::memory_order_acq_rel)) {
         update->current = current_;
+        update->diagnostics = discovery_diagnostics_;
         return true;
     }
     if (!Refresh(update)) {
@@ -594,13 +640,14 @@ bool WindowsAudioSessionRegistry::RefreshEndpoints() {
     if (SUCCEEDED(hr)) hr = enumerator->EnumAudioEndpoints(
         eRender, DEVICE_STATE_ACTIVE, &devices);
     if (FAILED(hr) || !devices) {
-        last_error_ = "could not enumerate active Windows render endpoints";
+        last_status_ = static_cast<uint32_t>(FAILED(hr) ? hr : E_NOINTERFACE);
         return !endpoint_registrations_.empty();
     }
 
     UINT count = 0;
-    if (FAILED(devices->GetCount(&count))) {
-        last_error_ = "could not count active Windows render endpoints";
+    hr = devices->GetCount(&count);
+    if (FAILED(hr)) {
+        last_status_ = static_cast<uint32_t>(hr);
         return !endpoint_registrations_.empty();
     }
     std::set<std::wstring> live_ids;
@@ -645,17 +692,20 @@ bool WindowsAudioSessionRegistry::RefreshEndpoints() {
         it = endpoint_registrations_.erase(it);
     }
     if (endpoint_registrations_.empty()) {
-        last_error_ = "could not open an active Windows render-session manager";
+        last_status_ = static_cast<uint32_t>(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
         return false;
     }
     return true;
 }
 
 bool WindowsAudioSessionRegistry::Refresh(WindowsAudioSessionUpdate* update) {
+    last_status_ = 0;
     if (!update || !RefreshEndpoints()) return false;
 
+    const uint64_t session_scan_started = CurrentFileTime();
     std::map<uint32_t, bool> session_activity;
     std::map<std::wstring, bool> live_session_instances;
+    WindowsAudioDiscoveryDiagnostics discovery;
     uint32_t enumerated_endpoints = 0;
     for (const auto& endpoint : endpoint_registrations_) {
         if (!endpoint || !endpoint->manager) continue;
@@ -690,16 +740,21 @@ bool WindowsAudioSessionRegistry::Refresh(WindowsAudioSessionUpdate* update) {
                     }
                 }
             }
-            DWORD pid = 0;
-            if (FAILED(control2->GetProcessId(&pid)) || pid == 0) continue;
             AudioSessionState state = AudioSessionStateInactive;
+            const bool rendering = SUCCEEDED(control->GetState(&state))
+                && state == AudioSessionStateActive;
+            DWORD pid = 0;
+            if (FAILED(control2->GetProcessId(&pid)) || pid == 0) {
+                if (rendering && control2->IsSystemSoundsSession() != S_OK)
+                    ++discovery.unattributed_active_sessions;
+                continue;
+            }
             auto& active = session_activity[pid];
-            active = active || (SUCCEEDED(control->GetState(&state))
-                && state == AudioSessionStateActive);
+            active = active || rendering;
         }
     }
     if (enumerated_endpoints == 0) {
-        last_error_ = "could not enumerate Windows audio sessions on any active endpoint";
+        last_status_ = static_cast<uint32_t>(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
         return false;
     }
     for (auto it = session_events_.begin(); it != session_events_.end();) {
@@ -716,14 +771,47 @@ bool WindowsAudioSessionRegistry::Refresh(WindowsAudioSessionUpdate* update) {
         parent ? ProcessImagePath(processes.Inspect(parent).handle) : std::wstring{},
         ProcessImagePath(GetCurrentProcess())) ? parent : 0;
     std::map<std::string, WindowsAudioSessionDescriptor> groups;
+    std::set<std::string> fallback_group_keys;
+    constexpr size_t kMaxIssues = 8;
     for (const auto& [pid, active] : session_activity) {
         if (pid == engine_pid || IsInFthrAudioTree(pid, ui_pid, processes)) continue;
-        const ExecutableMetadata executable =
-            ExecutableMetadataForProcess(processes.Inspect(pid).handle);
-        if (executable.basename.empty()) continue;
+        if (active) ++discovery.active_session_processes;
+        const auto entry = processes.entries.find(pid);
+        const std::wstring snapshot_basename =
+            entry == processes.entries.end() ? L"" : entry->second.szExeFile;
+        const auto report_issue = [&](const char* reason, DWORD error) {
+            if (!active) return;
+            ++discovery.unresolved_active_processes;
+            if (discovery.issues.size() < kMaxIssues)
+                discovery.issues.push_back({reason, error, pid});
+        };
+        const auto& stamp = processes.Inspect(pid);
+        if (stamp.exited) {
+            report_issue("process_exited", ERROR_SUCCESS);
+            continue;
+        }
+        if (!stamp.created || stamp.created >= session_scan_started) {
+            report_issue(stamp.created ? "process_changed_during_scan"
+                                       : "process_identity_unverified", stamp.error);
+            continue;
+        }
+        ExecutableMetadata executable = ExecutableMetadataForProcess(stamp.handle);
+        const bool uses_snapshot = executable.basename.empty();
+        if (uses_snapshot) {
+            if (!CanUseWindowsSnapshotAudioIdentity(
+                    stamp.created, session_scan_started, snapshot_basename)) {
+                report_issue("image_lookup_failed", executable.image_error);
+                continue;
+            }
+            executable.basename = snapshot_basename;
+            if (active) ++discovery.snapshot_identity_fallbacks;
+        }
         const uint32_t root_pid = ProcessGroupRoot(pid, executable.basename, ui_pid, processes);
-        const std::string group_key = BuildWindowsRuntimeGroupKey(root_pid, executable.basename);
+        const uint64_t root_created = processes.Inspect(root_pid).created;
+        const std::string group_key =
+            BuildWindowsRuntimeGroupKey(root_pid, executable.basename, root_created);
         if (group_key.empty()) continue;
+        if (uses_snapshot) fallback_group_keys.insert(group_key);
 
         auto [it, inserted] = groups.try_emplace(group_key);
         auto& descriptor = it->second;
@@ -735,12 +823,29 @@ bool WindowsAudioSessionRegistry::Refresh(WindowsAudioSessionUpdate* update) {
             descriptor.runtime_group_key = group_key;
             descriptor.identity = IdentityForProcess(
                 pid, executable.basename, executable.description);
+            descriptor.root_process_created = root_created;
         }
         descriptor.currently_active = descriptor.currently_active || active;
     }
 
     const auto parent_process = [&](uint32_t pid) { return processes.Parent(pid); };
-    if (ui_pid) ExcludeWindowsAudioSessionTrees(groups, {}, parent_process, {ui_pid});
+    const auto snapshot_parent = [&](uint32_t pid) { return processes.SnapshotParent(pid); };
+    const auto unfiltered_group_count = groups.size();
+    if (ui_pid) {
+        ExcludeWindowsAudioSessionTrees(groups, {}, parent_process, {ui_pid});
+        // A protected intermediary may prevent us from verifying the whole
+        // ancestry. When using a snapshot name, also honor its raw ancestry
+        // conservatively so the fallback cannot pick up FTHR's own audio.
+        std::map<std::string, WindowsAudioSessionDescriptor> fallback_groups;
+        for (const auto& key : fallback_group_keys) {
+            const auto group = groups.find(key);
+            if (group != groups.end()) fallback_groups.insert(*group);
+        }
+        ExcludeWindowsAudioSessionTrees(fallback_groups, {}, snapshot_parent, {ui_pid});
+        for (const auto& key : fallback_group_keys) {
+            if (!fallback_groups.count(key)) groups.erase(key);
+        }
+    }
 
     if (!excluded_identities_.empty()) {
         // Inspect executable names even when the excluded parent has no audio
@@ -760,19 +865,18 @@ bool WindowsAudioSessionRegistry::Refresh(WindowsAudioSessionUpdate* update) {
             // The user blacklist retains its conservative raw-snapshot
             // policy even if an excluded process denies process-time access.
             ExcludeWindowsAudioSessionTrees(groups, excluded_identities_,
-                [&](uint32_t pid) {
-                    const auto entry = processes.entries.find(pid);
-                    return entry == processes.entries.end()
-                        ? 0u : entry->second.th32ParentProcessID;
-                }, excluded_processes);
+                                            snapshot_parent, excluded_processes);
         }
     }
+    discovery.excluded_groups = static_cast<uint32_t>(unfiltered_group_count - groups.size());
     GroupWindowsAudioSessionTrees(groups, parent_process);
 
     std::map<std::string, bool> previous;
     for (const auto& session : current_) previous.emplace(session.runtime_group_key, true);
     std::map<std::string, bool> next;
     for (const auto& [key, session] : groups) {
+        if (session.currently_active) ++discovery.active_groups;
+        else ++discovery.inactive_groups;
         next.emplace(key, true);
         if (!previous.count(key)) update->appeared_runtime_groups.push_back(key);
     }
@@ -783,6 +887,8 @@ bool WindowsAudioSessionRegistry::Refresh(WindowsAudioSessionUpdate* update) {
     update->current.reserve(groups.size());
     for (auto& [_, session] : groups) update->current.push_back(std::move(session));
     current_ = update->current;
+    discovery_diagnostics_ = std::move(discovery);
+    update->diagnostics = discovery_diagnostics_;
     return true;
 }
 

@@ -62,6 +62,10 @@ _ALLOWED: dict[ExportState, frozenset[ExportState]] = {
 }
 
 
+class ExportValidationError(RuntimeError):
+    """An actionable media-validation error with a safe display message."""
+
+
 @dataclass(frozen=True)
 class ExportResult:
     state: ExportState
@@ -492,7 +496,8 @@ class ExportJob:
                 return ExportResult(
                     ExportState.CANCELLED, 'Export cancelled', None,
                     self._stderr_tail(), max(0.0, self._clock() - started))
-            target = self.final_path if self.state is ExportState.FINALIZING else None
+            target = (self.final_path if self.state is ExportState.FINALIZING
+                      and not isinstance(error, ExportValidationError) else None)
             if self.state not in _TERMINAL:
                 self._transition(ExportState.FAILED)
             self._discard_staged()

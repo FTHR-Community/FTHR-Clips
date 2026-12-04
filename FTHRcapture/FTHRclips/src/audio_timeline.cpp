@@ -387,6 +387,114 @@ AudioTimelinePacketAdjustment ReconcileAudioTimelinePacket(
     return result;
 }
 
+MicrophonePacketTiming MicrophonePacketTimeline::Observe(
+    std::optional<uint64_t> device_position, uint64_t qpc_100ns,
+    uint32_t input_frames, uint32_t input_sample_rate, bool data_discontinuity,
+    uint64_t fallback_qpc_100ns) {
+    MicrophonePacketTiming result;
+    if (input_frames == 0 || input_sample_rate == 0) return result;
+    if (origin_qpc_100ns_ == 0) {
+        origin_qpc_100ns_ = qpc_100ns != 0 ? qpc_100ns : fallback_qpc_100ns;
+        if (origin_qpc_100ns_ == 0) return result;
+    }
+
+    constexpr uint64_t kTicksPerSecond = 10'000'000;
+    const auto duration = [input_sample_rate](uint64_t frames) {
+        return (frames / input_sample_rate) * kTicksPerSecond
+            + (frames % input_sample_rate) * kTicksPerSecond / input_sample_rate;
+    };
+    const auto filtered_qpc = [this](uint64_t nominal_qpc) {
+        return static_cast<uint64_t>(std::max(
+            1.0, std::round(static_cast<double>(nominal_qpc) + filtered_qpc_offset_100ns_)));
+    };
+    const uint64_t nominal_boundary = origin_qpc_100ns_ + duration(elapsed_input_frames_);
+    result.expected_qpc_100ns = filtered_qpc(nominal_boundary);
+    result.packet_qpc_100ns = qpc_100ns != 0 ? qpc_100ns : result.expected_qpc_100ns;
+    auto& continuity = result.continuity;
+    continuity.next_timeline_100ns = nominal_boundary;
+
+    uint64_t missing_frames = 0;
+    if (device_position && next_device_position_) {
+        // A position reset starts a fresh device counter within this QPC
+        // timeline. A packet that overlaps the previous packet without a
+        // reset can still be trimmed by its exact device-frame overlap.
+        const bool position_reset = *device_position < last_device_position_
+            || (data_discontinuity && *device_position == last_device_position_
+                && *device_position < *next_device_position_);
+        if (!position_reset) {
+            if (*device_position > *next_device_position_) {
+                missing_frames = *device_position - *next_device_position_;
+            } else {
+                continuity.skip_input_frames = static_cast<uint32_t>(std::min<uint64_t>(
+                    *next_device_position_ - *device_position, input_frames));
+            }
+        } else if (qpc_100ns > result.expected_qpc_100ns
+                && qpc_100ns - result.expected_qpc_100ns
+                    > kMaxSyntheticAudioGapSeconds * kTicksPerSecond) {
+            // A reset cannot quantify missing device frames. Stop if QPC
+            // establishes that the reset spans an unrepresentable interval.
+            continuity.gap_100ns = qpc_100ns - result.expected_qpc_100ns;
+            continuity.classification = AudioTimelineAdjustmentClass::LargeGap;
+            continuity.hard_discontinuity = true;
+            continuity.large_gap = true;
+            return result;
+        }
+        if (position_reset) next_device_position_.reset();
+    }
+    if (missing_frames > kMaxSyntheticAudioGapSeconds
+            * static_cast<uint64_t>(input_sample_rate)) {
+        continuity.classification = AudioTimelineAdjustmentClass::LargeGap;
+        continuity.hard_discontinuity = true;
+        continuity.large_gap = true;
+        return result;
+    }
+    if (missing_frames > 0) {
+        continuity.gap_100ns = duration(missing_frames);
+        continuity.silence_frames = static_cast<uint32_t>(
+            (missing_frames * kCanonicalAudioSampleRate + input_sample_rate / 2)
+            / input_sample_rate);
+        continuity.classification = AudioTimelineAdjustmentClass::HardGap;
+        continuity.hard_discontinuity = true;
+    } else if (continuity.skip_input_frames > 0) {
+        continuity.classification = AudioTimelineAdjustmentClass::HardOverlap;
+        continuity.hard_discontinuity = true;
+    }
+
+    if (device_position) {
+        last_device_position_ = *device_position;
+        const uint64_t end = *device_position + input_frames;
+        next_device_position_ = std::max(next_device_position_.value_or(0), end);
+    } else if (next_device_position_) {
+        // A timestamp-error packet still carries audio. Count its samples,
+        // but ignore both of its reported clock positions.
+        *next_device_position_ += input_frames;
+    }
+
+    const uint32_t accepted_frames = input_frames - continuity.skip_input_frames;
+    const uint64_t nominal_submit = origin_qpc_100ns_
+        + duration(elapsed_input_frames_ + missing_frames);
+    if (qpc_100ns != 0 && accepted_frames != 0) {
+        const double observed_offset = static_cast<double>(qpc_100ns)
+            + duration(continuity.skip_input_frames) - nominal_submit;
+        const double error = observed_offset - filtered_qpc_offset_100ns_;
+        continuity.timing_error_100ns = static_cast<int64_t>(std::llround(error));
+        if (!continuity.hard_discontinuity && continuity.timing_error_100ns != 0) {
+            continuity.classification = AudioTimelineAdjustmentClass::NormalJitterAbsorbed;
+            continuity.normal_jitter_absorbed = true;
+        }
+        // Filter QPC phase at a 500 ms time scale. Short timestamp oscillation
+        // should not drive resampling, while sustained offset still reaches SWR.
+        constexpr double kFilterTime100ns = 5'000'000.0;
+        const double packet_time = static_cast<double>(duration(accepted_frames));
+        filtered_qpc_offset_100ns_ += error * packet_time / (kFilterTime100ns + packet_time);
+        result.drift_qpc_100ns = std::max(last_drift_qpc_100ns_, filtered_qpc(nominal_submit));
+        last_drift_qpc_100ns_ = result.drift_qpc_100ns;
+    }
+    elapsed_input_frames_ += missing_frames + accepted_frames;
+    continuity.next_timeline_100ns = origin_qpc_100ns_ + duration(elapsed_input_frames_);
+    return result;
+}
+
 AudioSourcePresentationRange MapAudioSourcePresentationRange(
     double presentation_start_qpc_s, double presentation_end_qpc_s,
     uint64_t source_timeline_origin_100ns, uint32_t sample_rate) {
@@ -471,7 +579,7 @@ AudioDriftCorrection AudioDriftController::Observe(uint64_t qpc_100ns,
         static_cast<double>(qpc_100ns - origin_qpc_100ns_) * sample_rate_ / 10'000'000.0));
     result.observed_drift_samples = expected_frames - submitted_frames;
     max_observed_drift_samples_ = std::max(max_observed_drift_samples_,
-        std::llabs(result.observed_drift_samples));
+        std::abs(result.observed_drift_samples));
 
     constexpr uint64_t kMinimumAdjustmentInterval100ns = 5'000'000;  // 500 ms
     if (qpc_100ns - last_adjustment_qpc_100ns_ < kMinimumAdjustmentInterval100ns

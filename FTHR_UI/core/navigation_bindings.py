@@ -25,6 +25,7 @@ BINDING_DEFINITIONS = (
     ('editor_next', 'Open next clip', 'Tab+Right', 'editor', 'Clip editor'),
     ('editor_previous', 'Open previous clip', 'Tab+Left', 'editor', 'Clip editor'),
     ('editor_play', 'Play / pause', 'Space', 'editor', 'Clip editor'),
+    ('editor_fullscreen', 'Toggle fullscreen video', 'F11', 'editor', 'Clip editor'),
     ('editor_undo', 'Undo', 'Ctrl+Z', 'editor', 'Clip editor'),
     ('editor_redo', 'Redo', 'Ctrl+Y', 'editor', 'Clip editor'),
     ('editor_redo_alt', 'Redo (alternate)', 'Ctrl+Shift+Z', 'editor', 'Clip editor'),

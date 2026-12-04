@@ -43,7 +43,7 @@ from core.settings_manager import TRASH_SOURCE_AFTER_EDITOR_EXPORT, clips_direct
 from core.ffmpeg_playback import (
     FFmpegPlaybackController, PlaybackError, discover_playback_sources, probe_audio_streams,
 )
-from core.export_lifecycle import ExportJob, ExportState
+from core.export_lifecycle import ExportJob, ExportState, ExportValidationError
 from core.media_metadata import (
     format_bitrate,
     format_fps,
@@ -87,8 +87,8 @@ _NO_WINDOW = {'creationflags': subprocess.CREATE_NO_WINDOW} if sys.platform == '
 
 
 def _run_bounded_validation(process, cancel_event: threading.Event | None,
-                            timeout: float = 15.0) -> tuple[str, str]:
-    """Communicate with an ffprobe/one-frame child without blocking teardown."""
+                            timeout: float = 15.0) -> str:
+    """Read validation data without blocking teardown."""
 
     deadline = time.monotonic() + max(0.1, timeout)
     while True:
@@ -113,7 +113,7 @@ def _run_bounded_validation(process, cancel_event: threading.Event | None,
                 except (subprocess.TimeoutExpired, TimeoutError, OSError):
                     # No further wait is allowed during dialog shutdown.
                     pass
-            raise RuntimeError('Export validation cancelled')
+            raise ExportValidationError('Export validation cancelled')
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             try:
@@ -135,72 +135,122 @@ def _run_bounded_validation(process, cancel_event: threading.Event | None,
                 except (subprocess.TimeoutExpired, TimeoutError, OSError):
                     # Do not let a broken validator hold the UI shutdown.
                     pass
-            raise RuntimeError('Export validation timed out')
+            raise ExportValidationError('Export validation timed out')
         try:
-            stdout, stderr = process.communicate(timeout=min(0.2, remaining))
+            stdout, _ = process.communicate(timeout=min(0.2, remaining))
             if isinstance(stdout, bytes):
                 stdout = stdout.decode('utf-8', errors='replace')
-            if isinstance(stderr, bytes):
-                stderr = stderr.decode('utf-8', errors='replace')
-            return str(stdout or ''), str(stderr or '')
+            return str(stdout or '')
         except subprocess.TimeoutExpired:
             # Re-enter the loop to observe cancellation and the deadline.
             continue
 
 
+def _export_file_size(path: str | Path) -> int:
+    try:
+        candidate = Path(path)
+        return candidate.stat().st_size if candidate.is_file() else 0
+    except OSError:
+        return 0
+
+
 def _validate_export_output(path: Path, ffmpeg: str,
                             cancel_event: threading.Event | None = None, *,
                             expected_duration: float | None = None,
-                            source_fps: float = 0.0) -> None:
-    """Probe media and decode one frame, both with bounded child ownership."""
+                            source_fps: float = 0.0,
+                            discord_compatible: bool = False) -> None:
+    """Verify staged media before publishing it or offering a file drag."""
 
-    probe = get_ffprobe_exe()
-    probe_process = subprocess.Popen(
-        [probe, '-v', 'error', '-show_streams', '-of', 'json', str(path)],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        encoding='utf-8', errors='replace', **_NO_WINDOW)
-    probe_stdout, probe_stderr = _run_bounded_validation(
-        probe_process, cancel_event)
-    if probe_process.returncode != 0:
-        raise RuntimeError(probe_stderr.strip() or 'FFprobe rejected the export')
+    started = time.monotonic()
+    reason = 'probe_failed'
+    exit_code = None
+    decoded_frames = decoded_ms = 0
+    has_audio = False
+
+    def run(command, timeout=15.0):
+        nonlocal exit_code
+        exit_code = None
+        process_flags = (
+            {'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS}
+            if sys.platform == 'win32' else {})
+        process = subprocess.Popen(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, encoding='utf-8',
+            errors='replace', **process_flags)
+        stdout = _run_bounded_validation(process, cancel_event, timeout)
+        exit_code = process.returncode
+        return stdout
+
     try:
-        streams = json.loads(probe_stdout).get('streams', [])
-    except (AttributeError, json.JSONDecodeError) as error:
-        raise RuntimeError('FFprobe returned invalid metadata') from error
-    if not any(stream.get('codec_type') == 'video'
-               for stream in streams if isinstance(stream, dict)):
-        raise RuntimeError('Export has no video stream')
+        probe_stdout = run([
+            get_ffprobe_exe(), '-v', 'error', '-show_entries',
+            'stream=codec_type,codec_name,pix_fmt:stream_disposition=attached_pic',
+            '-of', 'json', str(path)])
+        if exit_code != 0:
+            raise ExportValidationError('FFprobe rejected the export')
+        try:
+            streams = [stream for stream in json.loads(probe_stdout).get('streams', [])
+                       if isinstance(stream, dict)]
+        except (AttributeError, TypeError, json.JSONDecodeError) as error:
+            raise ExportValidationError('FFprobe returned invalid metadata') from error
+        video = next((stream for stream in streams if stream.get('codec_type') == 'video'
+                      and not stream.get('disposition', {}).get('attached_pic')), None)
+        audio = [stream for stream in streams if stream.get('codec_type') == 'audio']
+        has_audio = bool(audio)
+        if video is None:
+            reason = 'no_video'
+            raise ExportValidationError('Export has no video stream')
+        if discord_compatible and (
+                path.suffix.casefold() != '.mp4' or video.get('codec_name') != 'h264'
+                or video.get('pix_fmt') != 'yuv420p'
+                or any(stream.get('codec_name') != 'aac' for stream in audio)):
+            reason = 'incompatible'
+            raise ExportValidationError('Discord sharing requires an H.264 MP4 with AAC audio')
 
-    command = [ffmpeg, '-v', 'error', '-i', str(path), '-map', '0:v:0']
-    validation_timeout = 15.0
-    if expected_duration is None:
-        command += ['-frames:v', '1']
-    else:
-        # A truncated MP4 can still expose its original duration in container
-        # metadata and decode its first frame. Verify the actual video extent.
-        command[1:1] = ['-xerror', '-progress', 'pipe:1', '-nostats']
-        validation_timeout = min(3600., max(30., expected_duration * 4))
-    checked_process = subprocess.Popen(
-        [*command, '-f', 'null', '-'],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        encoding='utf-8', errors='replace', **_NO_WINDOW)
-    checked_stdout, checked_stderr = _run_bounded_validation(
-        checked_process, cancel_event, validation_timeout)
-    if checked_process.returncode != 0:
-        raise RuntimeError(checked_stderr.strip() or 'first-frame decode failed')
-    if expected_duration is not None:
+        # Container headers can outlive a corrupt tail. For an edit with a
+        # known length, decode the video through the end before publishing.
+        reason = 'decode_failed'
+        command = [ffmpeg, '-nostdin', '-v', 'error', '-xerror',
+                   '-progress', 'pipe:1', '-nostats', '-threads', '4',
+                   '-i', str(path), '-map', '0:V:0']
+        timeout = 15.0
+        if expected_duration is None:
+            command += ['-frames:v', '1']
+        else:
+            timeout = min(3600., max(30., expected_duration * 4))
+        checked_stdout = run([*command, '-f', 'null', '-'], timeout)
+        if exit_code != 0:
+            raise ExportValidationError('Export video could not be decoded')
         fields = dict(line.split('=', 1) for line in checked_stdout.splitlines() if '=' in line)
         try:
             decoded_frames = int(fields.get('frame', '0'))
-            decoded_seconds = int(fields['out_time_us']) / 1_000_000
-        except (ValueError, KeyError) as error:
-            raise RuntimeError('Export verification could not measure the decoded video') from error
-        tolerance = min(.4, max(.15, 3 / source_fps)) if source_fps > 0 else .25
-        if (decoded_frames < 1 or decoded_seconds <= 0
-                or abs(decoded_seconds - expected_duration) > tolerance):
-            raise RuntimeError(
-                f'The export decoded {decoded_seconds:.2f} seconds, '
-                f'but the edit requires {expected_duration:.2f} seconds')
+            if expected_duration is not None:
+                decoded_ms = round(int(fields['out_time_us']) / 1000)
+        except (ValueError, KeyError, OverflowError) as error:
+            raise ExportValidationError('Export verification could not measure the decoded video') from error
+        if fields.get('progress') != 'end' or decoded_frames < 1:
+            raise ExportValidationError('Export video has no decodable frames')
+        if expected_duration is not None:
+            decoded_seconds = decoded_ms / 1000
+            tolerance = min(.4, max(.15, 3 / source_fps)) if source_fps > 0 else .25
+            if decoded_seconds <= 0 or abs(decoded_seconds - expected_duration) > tolerance:
+                reason = 'duration_mismatch'
+                raise ExportValidationError(
+                    f'The export decoded {decoded_seconds:.2f} seconds, '
+                    f'but the edit requires {expected_duration:.2f} seconds')
+        reason = 'passed'
+    except (OSError, FFmpegUnavailable) as error:
+        raise ExportValidationError('Could not start the export playback check') from error
+    finally:
+        if cancel_event is not None and cancel_event.is_set():
+            reason = 'cancelled'
+        emit_event(
+            'export', 'playback_validation',
+            state={'passed': 'COMPLETED', 'cancelled': 'CANCELLED'}.get(reason, 'FAILED'),
+            reason=reason, elapsed_ms=round((time.monotonic() - started) * 1000),
+            expected_duration_ms=round(expected_duration * 1000) if expected_duration is not None else None,
+            decoded_duration_ms=decoded_ms, decoded_frame_count=decoded_frames,
+            has_audio=has_audio, exit_code=exit_code)
 
 
 os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
@@ -225,7 +275,7 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from ui.quick_video_preview import QuickVideoPreview, quick_preview_supported
 from PySide6.QtGui import (
     QPainter, QBrush, QPen, QColor, QFont, QPixmap, QImage, QDrag, QIcon,
-    QRegion, QFontMetrics, QIntValidator, QKeySequence, QShortcut, QRadialGradient,
+    QRegion, QFontMetrics, QIntValidator, QRadialGradient,
 )
 
 from ui.style import (
@@ -674,8 +724,12 @@ class _ClipMetadataWorker(_ClipWorker):
             return
         metadata = None
         try:
+            snapshot = os.stat(self.clip_path)
             probed = probe_video_metadata(self.clip_path, cancelled=self.cancelled)
-            if probed is not None and not self.cancelled.is_set():
+            from ui.library_thumbnails import _same_thumbnail_source
+            if (probed is not None and probed.width and probed.height
+                    and not self.cancelled.is_set()
+                    and _same_thumbnail_source(self.clip_path, snapshot)):
                 metadata = (
                     float(probed.duration_seconds or 0.0),
                     int(probed.width or 0),
@@ -684,8 +738,7 @@ class _ClipMetadataWorker(_ClipWorker):
                     int(probed.video_bitrate_bps or 0),
                     int(probed.total_bitrate_bps or 0),
                 )
-        except (OSError, RuntimeError, TypeError, ValueError) as error:
-            print(f'[ClipMetadata] probe unavailable: {error}')
+        except (OSError, RuntimeError, TypeError, ValueError):
             metadata = None
 
         # Make the next editor open a cache hit even when the user opened the
@@ -696,7 +749,7 @@ class _ClipMetadataWorker(_ClipWorker):
                     _get_cached_duration_path, _get_cached_thumb_path,
                     _write_cached_duration,
                 )
-                thumb_path = _get_cached_thumb_path(self.clip_path)
+                thumb_path = _get_cached_thumb_path(self.clip_path, source_stat=snapshot)
                 duration_path = _get_cached_duration_path(thumb_path)
                 os.makedirs(os.path.dirname(duration_path), exist_ok=True)
                 _write_cached_duration(
@@ -704,16 +757,16 @@ class _ClipMetadataWorker(_ClipWorker):
                     float(metadata[0]), int(metadata[1]), int(metadata[2]),
                     float(metadata[3]), int(metadata[4]), int(metadata[5]),
                 )
-            except (ImportError, OSError, TypeError, ValueError) as error:
-                print(f'[ClipMetadata] cache write skipped: {error}')
+            except (ImportError, OSError, TypeError, ValueError):
+                # The editor can still use the in-memory probe.
+                pass
 
         if self.cancelled.is_set():
             return
         try:
             self.signals.ready.emit(metadata)
-        except RuntimeError as error:
+        except RuntimeError:
             # The dialog may have been closed while the probe was running.
-            print(f'[ClipMetadata] result dropped after close: {error}')
             return
 
 
@@ -2442,28 +2495,46 @@ class StretchDialog(QDialog):
 class _DragZone(QWidget):
     """Transparent overlay that initiates a QDrag on mouse-move (>10px threshold)."""
 
+    unavailable = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._file_path  = None
         self._drag_start = None
+        self._drag_kind = 'share'
+        self._drag_active = False
 
-    def set_file(self, path: str):
-        self._file_path = path
+    def set_file(self, path: str, *, discord=False):
+        self._file_path = os.path.abspath(path)
+        self._drag_kind = 'discord' if discord else 'share'
         self.setCursor(Qt.CursorShape.OpenHandCursor)
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._file_path:
+        if (event.button() == Qt.MouseButton.LeftButton and self._file_path
+                and not self._drag_active):
             self._drag_start = event.position().toPoint()
+            event.accept()
 
     def mouseMoveEvent(self, event):
-        if not self._file_path or self._drag_start is None:
+        if self._drag_start is None or not event.buttons() & Qt.MouseButton.LeftButton:
             return
-        if (event.position().toPoint() - self._drag_start).manhattanLength() < 10:
+        if (event.position().toPoint() - self._drag_start).manhattanLength() < QApplication.startDragDistance():
             return
         self._drag_start = None
+        event.accept()
+        path = Path(self._file_path)
+        size = _export_file_size(path)
+        if not size:
+            self._file_path = None
+            self.unsetCursor()
+            emit_event('export', 'drag_handoff', state='FAILED',
+                       kind=self._drag_kind, reason='missing_file', output_size_bytes=0)
+            self.unavailable.emit()
+            return
+
         drag = QDrag(self)
         mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(self._file_path)])
+        mime.setUrls([QUrl.fromLocalFile(str(path))])
         drag.setMimeData(mime)
         px = QPixmap(100, 56)
         px.fill(QColor(Colors.SURFACE_2))
@@ -2474,7 +2545,21 @@ class _DragZone(QWidget):
         p.end()
         drag.setPixmap(px)
         drag.setHotSpot(QPoint(50, 28))
-        drag.exec(Qt.DropAction.CopyAction)
+        self._drag_active = True
+        started = time.monotonic()
+        reason = 'failed'
+        try:
+            reason = ('accepted' if drag.exec(Qt.DropAction.CopyAction) == Qt.DropAction.CopyAction
+                      else 'ignored')
+        except RuntimeError:
+            # The platform drag can fail if its source window closes mid-handoff.
+            pass
+        finally:
+            self._drag_active = False
+            emit_event('export', 'drag_handoff',
+                       state={'accepted': 'COMPLETED', 'ignored': 'CANCELLED'}.get(reason, 'FAILED'),
+                       kind=self._drag_kind, reason=reason, output_size_bytes=size,
+                       elapsed_ms=round((time.monotonic() - started) * 1000))
 
     def mouseReleaseEvent(self, event):
         self._drag_start = None
@@ -3129,6 +3214,7 @@ class ShareWindow(QDialog):
             f'font-size: 8px; font-weight: 600; font-family: {Fonts.DISPLAY}; '
             'letter-spacing: 0px;'))
         self._drag_hint.hide()
+        self._drag_zone.unavailable.connect(self._on_share_unavailable)
 
         root.addWidget(self._drag_zone)
 
@@ -3200,7 +3286,7 @@ class ShareWindow(QDialog):
             except (OSError, RuntimeError) as error:
                 self._export_thread = None
                 emit_event('export', 'init_failed', state='FAILED', kind='share',
-                           error=DiagnosticError.EXPORT_INIT_FAILED, detail=str(error))
+                           error=DiagnosticError.EXPORT_INIT_FAILED)
                 self._on_export_done(False, f'Could not start the export worker: {error}')
 
     def _export_worker(self):
@@ -3215,8 +3301,7 @@ class ShareWindow(QDialog):
         except Exception as error:
             detail = f'{type(error).__name__}: {error}'
             emit_event('export', 'process_failed', state='FAILED', kind='share',
-                       error=DiagnosticError.EXPORT_PROCESS_FAILED,
-                       detail=detail)
+                       error=DiagnosticError.EXPORT_PROCESS_FAILED)
             if not self._export_cancel.is_set():
                 self._export_sig.emit(False, detail)
 
@@ -3236,7 +3321,7 @@ class ShareWindow(QDialog):
             emit_event(
                 'export', 'init_failed', state='FAILED',
                 error=DiagnosticError.EXPORT_INIT_FAILED,
-                kind='share', detail=str(e))
+                kind='share')
             self._export_sig.emit(False, str(e))
             self.export_error.emit(
                 'FFMPEG NOT FOUND',
@@ -3253,7 +3338,7 @@ class ShareWindow(QDialog):
             if not self._export_cancel.is_set():
                 detail = f'Media inspection failed: {exc}'
                 emit_event('export', 'init_failed', state='FAILED', kind='share',
-                           error=DiagnosticError.EXPORT_INIT_FAILED, detail=detail)
+                           error=DiagnosticError.EXPORT_INIT_FAILED)
                 self._export_sig.emit(False, detail)
             return
         if self._export_cancel.is_set():
@@ -3268,8 +3353,8 @@ class ShareWindow(QDialog):
         # Encode both streams so shared files do not carry those edits' source data.
         trimmed = self._start_s > 0 or self._end_s + .001 < source_info.duration_s
         needs_mp4_conversion = quality != 'lossless' and Path(self._clip_path).suffix.lower() != '.mp4'
-        force_video = trimmed or needs_mp4_conversion
-        force_audio = trimmed or needs_mp4_conversion
+        force_video = trimmed or needs_mp4_conversion or self._discord_mode
+        force_audio = trimmed or needs_mp4_conversion or self._discord_mode
         overlay = self._overlay_export
         video_input = OVERLAY_VIDEO_INPUT if overlay is not None else None
 
@@ -3332,7 +3417,10 @@ class ShareWindow(QDialog):
 
         def _validate(path: Path, cancel_event: threading.Event) -> None:
             nonlocal oversized_bytes
-            _validate_export_output(path, ffmpeg, cancel_event)
+            _validate_export_output(
+                path, ffmpeg, cancel_event, expected_duration=duration_s,
+                source_fps=source_info.fps * self._speed_rate,
+                discord_compatible=self._discord_mode)
             self._audio_inputs.check_sources()
             if overlay is not None:
                 overlay.check_sources()
@@ -3347,7 +3435,7 @@ class ShareWindow(QDialog):
 
         def _state_changed(state: ExportState) -> None:
             if state is ExportState.FINALIZING:
-                self._status_sig.emit('Finalizing…')
+                self._status_sig.emit('Verifying playback…')
             events = {
                 ExportState.EXPORTING: ('process_started', 'PROCESS_STARTED'),
                 ExportState.FINALIZING: ('finalizing', 'FINALIZING'),
@@ -3420,15 +3508,12 @@ class ShareWindow(QDialog):
             except OSError:
                 # The export job already handles process shutdown and cleanup.
                 pass
-        output_exists = os.path.isfile(out)
+        output_size = _export_file_size(out)
         emit_event(
             'export', 'terminal', state=result.state.value, kind='share',
             elapsed_ms=round((time.monotonic() - started) * 1000),
             exit_code=result.returncode,
-            stderr_tail=result.stderr_tail,
-            detail=result.detail or None,
-            output_exists=output_exists,
-            output_size_bytes=(os.path.getsize(out) if output_exists else 0))
+            output_exists=bool(output_size), output_size_bytes=output_size)
         if self._export_cancel.is_set():
             return
         if result.state is ExportState.COMPLETED:
@@ -3465,7 +3550,7 @@ class ShareWindow(QDialog):
             self._status_badge.setText('Ready')
             set_theme_style(self._status_badge, lambda: (f'color: {Colors.ACCENT}; font-size: 7px; font-weight: 600; '
                 f'font-family: {Fonts.DISPLAY}; letter-spacing: 0px; background: transparent;'))
-            self._drag_zone.set_file(self._export_path)
+            self._drag_zone.set_file(self._export_path, discord=self._discord_mode)
             self._drag_hint.show()
             self._drag_hint.raise_()
             self._show_ready_toast()
@@ -3483,6 +3568,11 @@ class ShareWindow(QDialog):
                 msg,
                 'warning',
             )
+
+    def _on_share_unavailable(self):
+        self._export_path = None
+        self._drag_hint.hide()
+        self._on_export_done(False, 'The exported file is no longer available. Export it again.')
 
     def _show_ready_toast(self):
         label = self._popup_lbl
@@ -4249,6 +4339,7 @@ class ClipViewer(QDialog):
             meta = None
 
         self._metadata_probe_pending = False
+        self._metadata_worker = None
         self._metadata_loaded = False
         if meta and meta[1] > 0 and meta[2] > 0:
             duration_sec, w, h, fps, video_bitrate, total_bitrate = meta
@@ -4326,12 +4417,6 @@ class ClipViewer(QDialog):
             self._later(0, self._start_metadata_probe)
 
         self._setup_keyboard_navigation()
-        if not reusing:
-            self._f11_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F11), self)
-            self._f11_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
-            self._f11_shortcut.activated.connect(self._handle_f11_shortcut)
-            self._navigation_bindings.changed.connect(self._sync_fullscreen_shortcut_enabled)
-        self._sync_fullscreen_shortcut_enabled()
         self._update_history_controls()
 
 
@@ -5646,6 +5731,10 @@ class ClipViewer(QDialog):
                    error=error, detail=detail)
 
     def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.WindowStateChange and obj is self.window()
+                and getattr(self, '_fullscreen_hidden_controls', None)
+                and not obj.isFullScreen()):
+            self._restore_fullscreen_controls()
         if (obj is getattr(self, 'trim_slider', None)
                 and event.type() == QEvent.Type.MouseButtonPress):
             overlay = getattr(self.video_widget, 'editable_overlays', None)
@@ -6119,6 +6208,7 @@ class ClipViewer(QDialog):
 
     def _update_studio_layout(self):
         if (not hasattr(self, '_studio_panels')
+                or getattr(self, '_fullscreen_hidden_controls', None)
                 or getattr(self, '_studio_layout_updating', False)):
             return
         self._studio_layout_updating = True
@@ -6816,15 +6906,29 @@ class ClipViewer(QDialog):
     def _start_metadata_probe(self):
         if self._closing or not self._metadata_probe_pending:
             return
+        self._metadata_probe_started = time.monotonic()
         worker = _ClipMetadataWorker(self.clip_path, self._prepare_cancel)
         self._metadata_worker = worker
         self._connect_clip_result(worker.signals.ready, self._on_metadata_ready)
-        QThreadPool.globalInstance().start(worker)
+        try:
+            QThreadPool.globalInstance().start(worker)
+        except RuntimeError:
+            worker.signals.deleteLater()
+            self._on_metadata_ready(None, reason='worker_start_failed')
+            return
+        self._later(6500, lambda: self._on_metadata_ready(None, reason='timeout'))
 
-    def _on_metadata_ready(self, metadata):
+    def _on_metadata_ready(self, metadata, *, reason=None):
         if self._closing or not self._metadata_probe_pending:
             return
         self._metadata_probe_pending = False
+        self._metadata_worker = None
+        emit_event(
+            'library', 'editor_metadata_completed', state='READY' if metadata else 'FAILED',
+            elapsed_ms=round((time.monotonic() - getattr(
+                self, '_metadata_probe_started', time.monotonic())) * 1000),
+            metadata_available=bool(metadata),
+            reason=reason or ('success' if metadata else 'probe_failed'))
         self._schedule_timeline_thumbnails()
         if not metadata:
             self._refresh_file_metadata_labels()
@@ -7730,18 +7834,12 @@ class ClipViewer(QDialog):
             return
         super().keyPressEvent(event)
 
-    def _sync_fullscreen_shortcut_enabled(self):
-        self._f11_shortcut.setEnabled(self._navigation_bindings.category_enabled('Clip editor'))
-
     def _handle_escape_shortcut(self):
         window = self.window() if hasattr(self, 'window') else self
         if getattr(window, 'isFullScreen', lambda: False)():
             self._exit_fullscreen()
         else:
             self._close()
-
-    def _handle_f11_shortcut(self):
-        self._toggle_fullscreen()
 
     def _toggle_maximize(self):
         window = self.window()
@@ -7758,6 +7856,16 @@ class ClipViewer(QDialog):
             return
         self._fullscreen_normal_geometry = QRect(self.window().geometry())
         self._fullscreen_was_maximized = self.window().isMaximized()
+        controls = (self._editor_header, self._studio_actions, self._studio_transport,
+                    self._studio_timeline, self._studio_video_sidebar,
+                    self._studio_audio_sidebar)
+        self._fullscreen_hidden_controls = [widget for widget in controls
+                                            if not widget.isHidden()]
+        for widget in self._fullscreen_hidden_controls:
+            widget.hide()
+        self._video_clip_frame.setCursor(Qt.CursorShape.BlankCursor)
+        self.setFocus()
+        self.window().installEventFilter(self)
         self.window().showFullScreen()
         self.fullscreen_btn.setToolTip('Exit fullscreen')
 
@@ -7770,6 +7878,17 @@ class ClipViewer(QDialog):
             self.window().showNormal()
             if self._fullscreen_normal_geometry is not None:
                 self.window().setGeometry(self._fullscreen_normal_geometry)
+        self._restore_fullscreen_controls()
+
+    def _restore_fullscreen_controls(self):
+        if not getattr(self, '_fullscreen_hidden_controls', None):
+            return
+        self.window().removeEventFilter(self)
+        for widget in self._fullscreen_hidden_controls:
+            widget.show()
+        self._fullscreen_hidden_controls = []
+        self._video_clip_frame.unsetCursor()
+        self._update_studio_layout()
         self.fullscreen_btn.setToolTip('Maximize or restore')
 
     def _toggle_play(self):
@@ -9362,6 +9481,8 @@ class ClipViewer(QDialog):
         stretch_ratio = float(self._stretch_ratio)
         stretch_size = getattr(self, '_stretch_size', None)
         speed_rate = _normalise_speed(self._speed_rate)
+        export_duration = _speed_adjusted_duration(kept_duration, speed_rate)
+        export_fps = getattr(self, '_fps', 0.0) * speed_rate
         preserve_pitch = bool(self._preserve_pitch)
         playback_sources = tuple(self._playback_sources)
         audio_tracks = tuple(self._audio_tracks)
@@ -9392,10 +9513,11 @@ class ClipViewer(QDialog):
         directory = clips_directory_from(self.sm) / 'Exported'
         return EditorUploadRequest(
             source=source, directory=directory, quality=quality,
-            duration=_speed_adjusted_duration(kept_duration, speed_rate),
+            duration=export_duration,
             build_command=build_command,
             validate=lambda path, cancel_event: _validate_export_output(
-                path, ffmpeg, cancel_event),
+                path, ffmpeg, cancel_event,
+                expected_duration=export_duration, source_fps=export_fps),
             edited=True,
             audio_ready=bool(self._audio_preparation_ready
                              and not self._audio_inspection_error),
@@ -9477,6 +9599,7 @@ class ClipViewer(QDialog):
             imported = AudioExportInputs.capture(getattr(self, '_playback_sources', ()))
             options = {'read_paths': imported.read_paths}
             duration = _speed_adjusted_duration(kept_duration, self._speed_rate)
+            fps = getattr(self, '_fps', 0.0) * self._speed_rate
             prepare_trash = getattr(self, '_export_trash_prepare', None)
             on_verified = None
             if (settings.get(TRASH_SOURCE_AFTER_EDITOR_EXPORT, False) is True
@@ -9487,7 +9610,6 @@ class ClipViewer(QDialog):
                     self.export_error.emit('Source clip kept', str(error), 'warning')
             if on_verified is not None:
                 options['on_verified'] = on_verified
-                fps = self._fps * self._speed_rate
                 options['validate_published'] = lambda path, cancel_event: _validate_export_output(
                     path, ffmpeg, cancel_event, expected_duration=duration, source_fps=fps)
             overlay = capture_editor_overlay_export(self.clip_path)
@@ -9511,7 +9633,12 @@ class ClipViewer(QDialog):
                 options['prepare'] = prepare
 
             def validate(path, cancel):
-                _validate_export_output(path, ffmpeg, cancel)
+                if on_verified is None:
+                    _validate_export_output(
+                        path, ffmpeg, cancel, expected_duration=duration,
+                        source_fps=fps)
+                else:
+                    _validate_export_output(path, ffmpeg, cancel)
                 imported.check_sources()
                 if overlay is not None:
                     overlay.check_sources()
@@ -9540,7 +9667,7 @@ class ClipViewer(QDialog):
                 kept_duration_seconds=round(kept_duration, 3), **options)
         except Exception as error:
             emit_event('export', 'init_failed', state='FAILED', kind='editor',
-                       error=DiagnosticError.EXPORT_INIT_FAILED, detail=str(error))
+                       error=DiagnosticError.EXPORT_INIT_FAILED)
             self.export_error.emit('EXPORT FAILED', str(error), 'warning')
             return
         self.export_btn.setText('Export queued')
@@ -9803,7 +9930,7 @@ class ClipViewer(QDialog):
             detail = f'{type(error).__name__}: {error}'
             emit_event(
                 'export', 'process_failed', state='FAILED',
-                error=DiagnosticError.EXPORT_PROCESS_FAILED, detail=detail)
+                error=DiagnosticError.EXPORT_PROCESS_FAILED)
             if not getattr(self, '_closing', False):
                 self._export_done.emit(
                     False, 'Export cancelled' if getattr(
@@ -9819,8 +9946,7 @@ class ClipViewer(QDialog):
         except FFmpegUnavailable as e:
             emit_event(
                 'export', 'init_failed', state='FAILED',
-                error=DiagnosticError.EXPORT_INIT_FAILED,
-                detail=str(e))
+                error=DiagnosticError.EXPORT_INIT_FAILED)
             self._export_done.emit(False, str(e))
             self.export_error.emit(
                 'FFMPEG NOT FOUND',
@@ -9863,10 +9989,14 @@ class ClipViewer(QDialog):
                     error=(DiagnosticError.EXPORT_STALLED
                            if state is ExportState.TIMED_OUT else None))
 
+        duration = _speed_adjusted_duration(
+            sum(end - start for start, end in (segments or [(start_s, end_s)])),
+            getattr(self, '_speed_rate', 1.0))
         job = ExportJob(
             cmd, staged, out,
             validate_output=lambda path, cancel_event: _validate_export_output(
-                path, ffmpeg, cancel_event),
+                path, ffmpeg, cancel_event, expected_duration=duration,
+                source_fps=getattr(self, '_fps', 0.0) * getattr(self, '_speed_rate', 1.0)),
             commit_output=commit_staged_output,
             state_callback=_state_changed,
             popen_kwargs=_NO_WINDOW,
@@ -9874,19 +10004,15 @@ class ClipViewer(QDialog):
             cancel_event=getattr(self, '_export_cancel', None),
         )
         self._export_job = job
-        result = job.run(duration=(
-            sum(end - start for start, end in (segments or [(start_s, end_s)]))))
+        result = job.run(duration=duration)
         self._export_job = None
         self._export_staged_path = None
-        output_exists = os.path.isfile(out)
+        output_size = _export_file_size(out)
         emit_event(
             'export', 'terminal', state=result.state.value,
             elapsed_ms=round(result.elapsed_seconds * 1000),
             exit_code=result.returncode,
-            stderr_tail=result.stderr_tail,
-            detail=result.detail or None,
-            output_exists=output_exists,
-            output_size_bytes=(os.path.getsize(out) if output_exists else 0))
+            output_exists=bool(output_size), output_size_bytes=output_size)
         if result.state is ExportState.COMPLETED:
             self._export_done.emit(True, out)
         elif not getattr(self, '_cancelled', False):
@@ -9957,7 +10083,7 @@ class ClipViewer(QDialog):
             self._create_share_window(discord_mode, export_preset)
         except Exception as error:
             emit_event('export', 'init_failed', state='FAILED', kind='share',
-                       error=DiagnosticError.EXPORT_INIT_FAILED, detail=str(error))
+                       error=DiagnosticError.EXPORT_INIT_FAILED)
             self.export_error.emit('SHARE FAILED', str(error), 'warning')
             FthrMessageDialog.warning(self, 'Share could not start', str(error))
 
@@ -10496,6 +10622,7 @@ class ClipViewer(QDialog):
                 'editor_next': lambda: self.clip_navigation_requested.emit(1),
                 'editor_previous': lambda: self.clip_navigation_requested.emit(-1),
                 'editor_play': self._toggle_play,
+                'editor_fullscreen': self._toggle_fullscreen,
                 'editor_undo': self._undo,
                 'editor_redo': self._redo,
                 'editor_redo_alt': self._redo,

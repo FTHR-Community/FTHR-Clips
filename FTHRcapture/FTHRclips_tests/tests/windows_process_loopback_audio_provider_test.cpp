@@ -153,6 +153,67 @@ void SourceRetirementByOpaqueIdUsesTheRuntimeGroupKey() {
         "retirement removes only the active group while preserving replay history");
 }
 
+void ReusedPidAndLateActivityKeepDistinctSources() {
+    fthr::WindowsApplicationSourceCoordinator coordinator(
+        33, {22631, true, false}, Generator({
+            "33000000-0000-4000-8000-000000000001",
+            "33000000-0000-4000-8000-000000000002"}));
+    constexpr auto image = L"FortniteClient-Win64-Shipping.exe";
+    const auto first_key = fthr::BuildWindowsRuntimeGroupKey(31, image, 10);
+    const auto replacement_key = fthr::BuildWindowsRuntimeGroupKey(31, image, 50);
+    const auto first = coordinator.Discover(
+        Session(first_key.c_str(), 31, "fortniteclient-win64-shipping", "Fortnite"));
+    CheckProcessLoopback(first.has_value(), "the first Fortnite incarnation is discoverable");
+    coordinator.ObserveActivity(first->source.identity.id, 0.02f, 100);
+    coordinator.RetireRuntimeGroup(first_key, 200);
+    const auto replacement = coordinator.Discover(
+        Session(replacement_key.c_str(), 31, "fortniteclient-win64-shipping", "Fortnite"));
+    CheckProcessLoopback(replacement && !(replacement->source.identity.id == first->source.identity.id),
+        "the replacement does not inherit the original source even with the same PID and executable");
+    coordinator.ObserveActivity(replacement->source.identity.id, 0.0f, 300);
+    CheckProcessLoopback(coordinator.SourcesForInterval(200, 400).empty(),
+        "discovery and initial silence do not publish a stem for the late-starting app");
+    coordinator.ObserveActivity(replacement->source.identity.id, 0.02f, 500);
+    const auto sources = coordinator.SourcesForInterval(200, 600);
+    CheckProcessLoopback(sources.size() == 1
+            && sources.front().identity.id == replacement->source.identity.id
+            && sources.front().state.first_active_100ns == 500,
+        "late activity publishes the replacement's own source at its actual start");
+}
+
+void ApplicationSnapshotHistoryKeepsOnlyBoundedIntervalTransitions() {
+    fthr::WindowsApplicationAudioDiagnosticHistory history;
+    using Stage = fthr::WindowsApplicationAudioFailureStage;
+    history.Observe("discovery/process", {100, 0, "process_identity_unverified", {Stage::Process, 5}});
+    history.Observe("discovery/process", {200, 0, "process_identity_unverified", {Stage::Process, 5}});
+    history.Observe("discovery/process", {300, 0, "discovery_issue_cleared"});
+    history.Observe("admission/source", {250, 1, "activity_gate_not_met"});
+    history.Observe("admission/source", {400, 1, "activity_admitted"});
+    history.Observe("provider/source", {500, 1, "provider_failed", {Stage::Activation, 1460}});
+    const auto window = history.ForInterval(100, 450);
+    CheckProcessLoopback(window.size() == 4 && window[0].replay_qpc_100ns == 100
+            && window[0].failure.status == 5 && window[1].replay_qpc_100ns == 250
+            && std::string(window[2].outcome) == "discovery_issue_cleared"
+            && std::string(window[3].outcome) == "activity_admitted"
+            && window[3].source_ordinal == 1,
+        "save diagnostics retain deduplicated and chronological transient issues inside the clip");
+    const auto failure_window = history.ForInterval(450, 550);
+    CheckProcessLoopback(failure_window.size() == 1
+            && failure_window.front().failure.stage == Stage::Activation
+            && failure_window.front().failure.status == 1460,
+        "provider failures keep a safe stage and numeric status after an active source changes");
+    for (size_t i = 0; i < history.kRetainedLimit + 10; ++i) {
+        history.Observe("provider/" + std::to_string(i),
+            {1'000 + static_cast<int64_t>(i), 2, "provider_failed"});
+    }
+    CheckProcessLoopback(history.ForInterval(100, 1'000).empty(),
+        "old diagnostics roll off the bounded history even during frequent failures");
+    const auto recent = history.ForInterval(0, 10'000);
+    CheckProcessLoopback(recent.size() == history.kExportLimit
+            && recent.back().replay_qpc_100ns == 1'000 + static_cast<int64_t>(history.kRetainedLimit) + 9,
+        "a long save exports only the most recent bounded set of transitions");
+}
+
 void InactiveSourcePruningIsBoundedToTheReplayWindow() {
     fthr::WindowsProcessLoopbackCapability supported{22631, true, false};
     fthr::WindowsApplicationSourceCoordinator coordinator(
@@ -282,7 +343,7 @@ void OptionalLiveApplicationCaptureDiagnostics() {
     fthr::WindowsApplicationAudioSourceManager manager(77, 10);
     if (!manager.Start()) {
         std::cout << "LIVE APPLICATION CAPTURE: unavailable: "
-                  << manager.last_error() << std::endl;
+                  << manager.last_failure().status << std::endl;
         return;
     }
     Sleep(4000);
@@ -292,14 +353,24 @@ void OptionalLiveApplicationCaptureDiagnostics() {
     QueryPerformanceFrequency(&frequency);
     const double end = static_cast<double>(counter.QuadPart)
         / static_cast<double>(frequency.QuadPart);
-    const auto tracks = manager.TakeTracksForInterval(end - 3.5, end);
+    fthr::WindowsApplicationAudioSnapshotDiagnostics diagnostics;
+    const auto tracks = manager.TakeTracksForInterval(end - 3.5, end, &diagnostics);
     std::cout << "LIVE APPLICATION CAPTURE: " << tracks.size()
               << " audible stem(s)" << std::endl;
     for (const auto& track : tracks) {
-        std::cout << "  CAPTURED " << track.source.identity.display_name
-                  << " (" << track.snapshot.packets.size() << " AAC packets)"
+        std::cout << "  CAPTURED (" << track.snapshot.packets.size() << " audio packets)"
                   << std::endl;
     }
+    size_t reported_captures = 0;
+    for (const auto& source : diagnostics.sources) {
+        std::cout << "  " << source.outcome << ' ' << source.source_ordinal
+                  << " (" << source.packet_count << " input packets) "
+                  << fthr::WindowsApplicationAudioFailureStageName(source.failure.stage)
+                  << " (" << source.failure.status << ')' << std::endl;
+        if (std::string(source.outcome) == "captured") ++reported_captures;
+    }
+    CheckProcessLoopback(reported_captures == tracks.size(),
+        "the live application snapshot describes every captured track");
     manager.Stop();
 }
 
@@ -341,6 +412,7 @@ void OptionalLiveProcessLoopbackPreservesContinuousAudio() {
     uint32_t observed_packets = 0;
     uint32_t consecutive_zero_frames = 0;
     uint32_t longest_zero_run = 0;
+    uint32_t warmup_blocks = 0;
     config.packet_sink = [&](const fthr::AudioSourceMetadata&, const uint8_t* data,
                              uint32_t, int64_t, int64_t frames) {
         // Give the capture queue time to run out while the next 10 ms tone
@@ -369,8 +441,8 @@ void OptionalLiveProcessLoopbackPreservesContinuousAudio() {
         }
     };
     fthr::WindowsProcessLoopbackAudioProvider provider(
-        std::move(config), [](const fthr::AudioSourceId&, float rms, int64_t) {
-            return rms > 0.001f ? fthr::AudioSourceAdmission::Accepted
+        std::move(config), [&](const fthr::AudioSourceId&, float rms, int64_t) {
+            return ++warmup_blocks > 5 && rms > 0.001f ? fthr::AudioSourceAdmission::Accepted
                 : fthr::AudioSourceAdmission::RejectedInvalidIdentity;
         }, {}, {});
     const bool started = provider.Start();
@@ -383,6 +455,8 @@ void OptionalLiveProcessLoopbackPreservesContinuousAudio() {
         "the live process-loopback provider captures the test tone");
     CheckProcessLoopback(longest_zero_run < 20,
         "draining the WASAPI queue does not insert silence before the next tone packet");
+    CheckProcessLoopback(provider.runtime_info().pre_admission_evicted_blocks >= 4,
+        "eviction of the bounded pre-admission buffer has a separate counter");
 }
 
 }  // namespace
@@ -399,6 +473,8 @@ int RunWindowsProcessLoopbackAudioProviderTests() {
     DiscoveryActivityAndSilentFilteringUseTheCommonModel();
     ExitRestartFailureAndGenerationHistoryStayIsolated();
     SourceRetirementByOpaqueIdUsesTheRuntimeGroupKey();
+    ReusedPidAndLateActivityKeepDistinctSources();
+    ApplicationSnapshotHistoryKeepsOnlyBoundedIntervalTransitions();
     InactiveSourcePruningIsBoundedToTheReplayWindow();
     TimelineDiscontinuityDoesNotCreateUnboundedSilenceWork();
     SourceLimitAndTrackContractRemainBounded();

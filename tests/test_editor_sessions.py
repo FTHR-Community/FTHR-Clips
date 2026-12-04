@@ -683,6 +683,10 @@ def test_embedded_editor_fullscreen_targets_persistent_outer_window(editor_shell
     page._handle_escape_shortcut()
     assert not editor.isFullScreen()
     assert editor_shell._active_clip_viewer is editor
+    page._toggle_fullscreen()
+    editor.showNormal()
+    assert not page._studio_timeline.isHidden()
+    assert not page._editor_header.isHidden()
 
 
 def test_clip_replacement_reuses_widgets_and_releases_previous_media(editor_shell, monkeypatch):

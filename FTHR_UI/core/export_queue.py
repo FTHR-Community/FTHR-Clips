@@ -14,6 +14,7 @@ import uuid
 
 from core.export_encoding import (
     choose_video_args, encode_command, software_args, choose_hdr_video_args, hdr_safe_template,
+    normalize_quality,
 )
 from core.hdr_color import sdr_command, probe_hdr
 from core.export_lifecycle import ExportJob, ExportResult, ExportState
@@ -310,7 +311,8 @@ def submit(source, directory, quality, build_command, duration, validate,
            on_verified=None, validate_published=None, hardware_overlay=None):
     """Build the complete edit snapshot on the GUI thread before dispatch."""
     source_path = str(source)
-    event_kind = str(kind)
+    event_kind = kind if kind in {'editor', 'editor-upload'} else 'other'
+    event_quality = normalize_quality(str(quality))
     segment_total = (None if segment_count is None else int(segment_count))
     kept_duration = (None if kept_duration_seconds is None
                      else float(kept_duration_seconds))
@@ -340,11 +342,11 @@ def submit(source, directory, quality, build_command, duration, validate,
     try:
         emit_event(
             'export', 'requested', state='REQUESTED', kind=event_kind,
-            source=source_path, output=output_path, quality=str(quality),
+            quality=event_quality,
             segment_count=segment_total)
         emit_event(
             'export', 'preparing', state='PREPARING', kind=event_kind,
-            source=source_path, output=output_path, quality=str(quality),
+            quality=event_quality,
             segment_count=segment_total,
             kept_duration_seconds=kept_duration)
         diagnosed = True
@@ -362,12 +364,13 @@ def submit(source, directory, quality, build_command, duration, validate,
     }
 
     def _state_changed(state: ExportState) -> None:
+        if state is ExportState.FINALIZING:
+            task.status = 'Verifying playback'
         event = state_events.get(state)
         if event is None:
             return
         emit_event(
             'export', event[0], state=event[1], kind=event_kind,
-            source=source_path, output=output_path,
             error=(DiagnosticError.EXPORT_STALLED
                    if state is ExportState.TIMED_OUT else
                    DiagnosticError.EXPORT_PROCESS_FAILED
@@ -415,8 +418,6 @@ def submit(source, directory, quality, build_command, duration, validate,
             result_elapsed = (result.elapsed_seconds if result is not None
                               else time.monotonic() - started)
             result_returncode = result.returncode if result is not None else None
-            result_stderr = result.stderr_tail if result is not None else ''
-            result_detail = result.detail if result is not None else task.detail
             try:
                 try:
                     output_exists = output.is_file()
@@ -428,14 +429,12 @@ def submit(source, directory, quality, build_command, duration, validate,
                     output_size = 0
                 emit_event(
                     'export', 'terminal', state=result_state, kind=event_kind,
-                    source=source_path, output=output_path,
                     elapsed_ms=round(result_elapsed * 1000),
-                    exit_code=result_returncode, stderr_tail=result_stderr,
+                    exit_code=result_returncode,
                     output_exists=output_exists,
                     output_size_bytes=output_size,
                     error=(DiagnosticError.EXPORT_PROCESS_FAILED
-                           if failure is not None else None),
-                    detail=result_detail or None)
+                           if failure is not None else None))
             finally:
                 from core.transactional_output import discard_staged_output
                 try:

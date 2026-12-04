@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace fthr {
@@ -228,6 +229,32 @@ AudioTimelinePacketAdjustment ReconcileAudioTimelinePacket(
     uint32_t input_frames, uint32_t input_sample_rate,
     uint32_t canonical_sample_rate = kCanonicalAudioSampleRate,
     uint32_t max_synthetic_gap_seconds = 5);
+
+struct MicrophonePacketTiming {
+    AudioTimelinePacketAdjustment continuity;
+    uint64_t packet_qpc_100ns = 0;
+    uint64_t expected_qpc_100ns = 0;
+    // Zero when the packet's timestamp cannot be used to observe drift.
+    uint64_t drift_qpc_100ns = 0;
+};
+
+// Each capture session owns one timeline. Device frames determine waveform
+// continuity while QPC anchors the source and measures long-term clock drift.
+class MicrophonePacketTimeline {
+public:
+    MicrophonePacketTiming Observe(
+        std::optional<uint64_t> device_position, uint64_t qpc_100ns,
+        uint32_t input_frames, uint32_t input_sample_rate,
+        bool data_discontinuity, uint64_t fallback_qpc_100ns);
+
+private:
+    uint64_t origin_qpc_100ns_ = 0;
+    uint64_t elapsed_input_frames_ = 0;
+    std::optional<uint64_t> next_device_position_;
+    uint64_t last_device_position_ = 0;
+    double filtered_qpc_offset_100ns_ = 0.0;
+    uint64_t last_drift_qpc_100ns_ = 0;
+};
 
 AudioSourcePresentationRange MapAudioSourcePresentationRange(
     double presentation_start_qpc_s, double presentation_end_qpc_s,

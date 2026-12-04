@@ -25,13 +25,13 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <iostream>
 #include <map>
 #include <mutex>
 #include <limits>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -49,6 +49,8 @@ using Microsoft::WRL::ComPtr;
 namespace fthr {
 
 namespace {
+
+using FailureStage = WindowsApplicationAudioFailureStage;
 
 constexpr uint32_t kCanonicalSampleRate = kCanonicalAudioSampleRate;
 constexpr uint32_t kCanonicalChannels = kCanonicalAudioChannels;
@@ -73,12 +75,6 @@ bool IsRecoverableAudioFailure(HRESULT hr) {
     return hr == AUDCLNT_E_DEVICE_INVALIDATED
         || hr == AUDCLNT_E_SERVICE_NOT_RUNNING
         || hr == AUDCLNT_E_RESOURCES_INVALIDATED;
-}
-
-std::string HrText(HRESULT hr) {
-    char text[32] = {};
-    std::snprintf(text, sizeof(text), "0x%08lX", static_cast<unsigned long>(hr));
-    return text;
 }
 
 std::optional<AVSampleFormat> WaveSampleFormat(const WAVEFORMATEX* format) {
@@ -169,6 +165,7 @@ struct ProcessLoopbackSession {
     ComPtr<IAudioCaptureClient> capture_client;
     WAVEFORMATEX* format = nullptr;
     HANDLE sample_event = nullptr;
+    HANDLE target_process = nullptr;
     SwrContext* resampler = nullptr;
     AVSampleFormat input_format = AV_SAMPLE_FMT_NONE;
     std::vector<float> converted;
@@ -180,6 +177,8 @@ struct ProcessLoopbackSession {
         audio_client.Reset();
         if (sample_event) CloseHandle(sample_event);
         sample_event = nullptr;
+        if (target_process) CloseHandle(target_process);
+        target_process = nullptr;
         if (format) CoTaskMemFree(format);
         format = nullptr;
         swr_free(&resampler);
@@ -190,6 +189,20 @@ struct ProcessLoopbackSession {
 };
 
 }  // namespace
+
+const char* WindowsApplicationAudioFailureStageName(WindowsApplicationAudioFailureStage stage) {
+    switch (stage) {
+    case FailureStage::None: return "none";
+    case FailureStage::Process: return "process";
+    case FailureStage::Activation: return "activation";
+    case FailureStage::Capture: return "capture";
+    case FailureStage::Processing: return "processing";
+    case FailureStage::Storage: return "storage";
+    case FailureStage::Encoding: return "encoding";
+    case FailureStage::Monitor: return "monitor";
+    }
+    return "none";
+}
 
 struct WindowsProcessLoopbackAudioProvider::Impl {
     explicit Impl(WindowsProcessLoopbackProviderConfig initial,
@@ -208,7 +221,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
     std::atomic<uint64_t> timeline_origin_100ns{0};
     std::atomic<uint64_t> replay_origin_100ns{0};
     mutable std::mutex state_mutex;
-    std::string error;
+    WindowsApplicationAudioFailure failure;
     std::unique_ptr<AudioEncoder> encoder;
     std::unique_ptr<EncodedAudioPacketRing> ring;
     std::atomic<bool> admitted{false};
@@ -220,6 +233,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
     std::atomic<uint64_t> encode_failures{0};
     std::atomic<uint64_t> finalize_failures{0};
     std::atomic<uint64_t> dropped_blocks{0};
+    std::atomic<uint64_t> pre_admission_evicted_blocks{0};
     std::atomic<uint64_t> no_packet_intervals{0};
     std::atomic<uint64_t> largest_no_packet_gap_100ns{0};
     std::atomic<uint64_t> last_packet_qpc_100ns{0};
@@ -245,13 +259,13 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
     };
     std::deque<PendingBlock> pending;
 
-    void SetError(std::string value) {
+    void SetError(FailureStage stage, HRESULT status = S_OK) {
         std::lock_guard<std::mutex> lock(state_mutex);
-        error = std::move(value);
+        failure = {stage, static_cast<uint32_t>(status)};
     }
 
-    void ReportFailure(std::string value) {
-        SetError(std::move(value));
+    void ReportFailure(FailureStage stage, HRESULT status = S_OK) {
+        SetError(stage, status);
         failed.store(true, std::memory_order_release);
         if (!failure_notified.exchange(true, std::memory_order_acq_rel)
                 && on_failure) {
@@ -261,8 +275,28 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
 
     bool OpenSession(ProcessLoopbackSession* session) {
         if (!session || config.target_process_id == 0) {
-            SetError("process-loopback source has no target process");
+            SetError(FailureStage::Process, E_INVALIDARG);
             return false;
+        }
+        if (config.target_process_created) {
+            session->target_process = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION, FALSE, config.target_process_id);
+            FILETIME created{}, exited{}, kernel{}, user{};
+            DWORD exit_code = 0;
+            if (!session->target_process || !GetProcessTimes(
+                    session->target_process, &created, &exited, &kernel, &user)
+                    || !GetExitCodeProcess(session->target_process, &exit_code)) {
+                SetError(FailureStage::Process, HRESULT_FROM_WIN32(GetLastError()));
+                return false;
+            }
+            ULARGE_INTEGER stamp{};
+            stamp.LowPart = created.dwLowDateTime;
+            stamp.HighPart = created.dwHighDateTime;
+            if (stamp.QuadPart != config.target_process_created
+                    || exit_code != STILL_ACTIVE) {
+                SetError(FailureStage::Process, HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+                return false;
+            }
         }
         AUDIOCLIENT_ACTIVATION_PARAMS activation{};
         activation.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
@@ -277,16 +311,17 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         params.blob.cbSize = sizeof(activation);
         params.blob.pBlobData = static_cast<BYTE*>(CoTaskMemAlloc(sizeof(activation)));
         if (!params.blob.pBlobData) {
-            SetError("process-loopback activation parameter allocation failed");
+            SetError(FailureStage::Activation, E_OUTOFMEMORY);
             return false;
         }
         std::memcpy(params.blob.pBlobData, &activation, sizeof(activation));
 
         auto* handler = new ActivationHandler();
         if (!handler || !handler->event()) {
+            const auto error = GetLastError();
             if (handler) handler->Release();
             PropVariantClear(&params);
-            SetError("process-loopback activation event creation failed");
+            SetError(FailureStage::Activation, HRESULT_FROM_WIN32(error));
             return false;
         }
         ComPtr<IActivateAudioInterfaceAsyncOperation> operation;
@@ -296,23 +331,22 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         PropVariantClear(&params);
         if (FAILED(hr)) {
             handler->Release();
-            SetError("ActivateAudioInterfaceAsync failed " + HrText(hr));
+            SetError(FailureStage::Activation, hr);
             return false;
         }
         HANDLE wait_handles[] = {stop_event, handler->event()};
         const DWORD wait = WaitForMultipleObjects(2, wait_handles, FALSE, kActivationTimeoutMs);
         if (wait != WAIT_OBJECT_0 + 1) {
             handler->Release();
-            SetError(wait == WAIT_TIMEOUT ? "process-loopback activation timed out"
-                                           : "process-loopback activation stopped");
+            SetError(FailureStage::Activation, HRESULT_FROM_WIN32(
+                wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_OPERATION_ABORTED));
             return false;
         }
         hr = handler->result();
         ComPtr<IUnknown> activated = handler->activated();
         handler->Release();
         if (FAILED(hr) || !activated || FAILED(activated.As(&session->audio_client))) {
-            SetError("process-loopback activation did not return IAudioClient "
-                + HrText(FAILED(hr) ? hr : E_NOINTERFACE));
+            SetError(FailureStage::Activation, FAILED(hr) ? hr : E_NOINTERFACE);
             return false;
         }
         // The process-loopback virtual device is endpoint-independent and can
@@ -322,7 +356,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         session->format = static_cast<WAVEFORMATEX*>(
             CoTaskMemAlloc(sizeof(WAVEFORMATEX)));
         if (!session->format) {
-            SetError("process-loopback format allocation failed");
+            SetError(FailureStage::Capture, E_OUTOFMEMORY);
             return false;
         }
         *session->format = {};
@@ -336,7 +370,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             session->format->nSamplesPerSec * session->format->nBlockAlign;
         const auto input_format = WaveSampleFormat(session->format);
         if (!input_format) {
-            SetError("process-loopback source format is unsupported; source is not captured");
+            SetError(FailureStage::Capture, AUDCLNT_E_UNSUPPORTED_FORMAT);
             return false;
         }
         session->input_format = *input_format;
@@ -352,13 +386,13 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         av_channel_layout_uninit(&input_layout);
         av_channel_layout_uninit(&output_layout);
         if (swr_result < 0 || !session->resampler || swr_init(session->resampler) < 0) {
-            SetError("process-loopback canonical resampler initialization failed");
+            SetError(FailureStage::Processing);
             return false;
         }
 
         session->sample_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!session->sample_event) {
-            SetError("process-loopback sample event creation failed");
+            SetError(FailureStage::Capture, HRESULT_FROM_WIN32(GetLastError()));
             return false;
         }
         constexpr DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK
@@ -370,12 +404,12 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         if (SUCCEEDED(hr)) hr = session->audio_client->SetEventHandle(session->sample_event);
         if (SUCCEEDED(hr)) hr = session->audio_client->GetService(IID_PPV_ARGS(&session->capture_client));
         if (FAILED(hr)) {
-            SetError("process-loopback WASAPI initialization failed " + HrText(hr));
+            SetError(FailureStage::Capture, hr);
             return false;
         }
         hr = session->audio_client->Start();
         if (FAILED(hr)) {
-            SetError("process-loopback IAudioClient::Start failed " + HrText(hr));
+            SetError(FailureStage::Capture, hr);
             return false;
         }
         return true;
@@ -388,7 +422,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         const uint64_t origin = pending.front().qpc_100ns > 0
             ? pending.front().qpc_100ns : first_qpc_100ns;
         if (origin == 0) {
-            ReportFailure("process-loopback source received no usable capture timestamp");
+            ReportFailure(FailureStage::Processing);
             return false;
         }
         auto new_ring = std::make_unique<EncodedAudioPacketRing>(
@@ -416,7 +450,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
                             AudioSamplePositionToTimeline100ns(replay_origin, pts, kCanonicalSampleRate), duration);
                     if (!ring->Push({std::vector<uint8_t>(data, data + size), pts, duration})) {
                         rejected_packets.fetch_add(1, std::memory_order_relaxed);
-                        ReportFailure("Lossless audio spool failed or exceeded its memory/disk budget");
+                        ReportFailure(FailureStage::Storage);
                         return;
                     }
                     encoded_packets.fetch_add(1, std::memory_order_relaxed);
@@ -424,7 +458,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
                         last_submission_qpc_100ns.load(std::memory_order_relaxed),
                         std::memory_order_relaxed);
                 }, 0, true)) {
-            ReportFailure("process-loopback AAC encoder initialization failed");
+            ReportFailure(FailureStage::Encoding);
             pending.clear();
             return false;
         }
@@ -463,7 +497,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
                 std::min<uint64_t>(frames, chunk_frames));
             if (!encoder->EncodeSamples(silence.data(), chunk * kCanonicalChannels)) {
                 encode_failures.fetch_add(1, std::memory_order_relaxed);
-                ReportFailure("process-loopback AAC silence encoding failed");
+                ReportFailure(FailureStage::Encoding);
                 return false;
             }
             next_timeline_100ns = AdvanceTimeline(next_timeline_100ns, chunk);
@@ -490,7 +524,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         }
         if (timeline.large_gap) {
             discontinuity_count.fetch_add(1, std::memory_order_relaxed);
-            ReportFailure("process-loopback audio timeline discontinuity exceeds 5 seconds");
+            ReportFailure(FailureStage::Processing);
             return false;
         }
         if (!EncodeSilence(timeline.silence_frames)) return false;
@@ -514,7 +548,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         }
         if (timeline.large_gap) {
             discontinuity_count.fetch_add(1, std::memory_order_relaxed);
-            ReportFailure("process-loopback audio timeline discontinuity exceeds 5 seconds");
+            ReportFailure(FailureStage::Processing);
             return false;
         }
         if (!EncodeSilence(timeline.silence_frames)) return false;
@@ -532,7 +566,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             samples + static_cast<size_t>(skip_frames) * kCanonicalChannels,
             submit_frames * kCanonicalChannels)) {
             encode_failures.fetch_add(1, std::memory_order_relaxed);
-            ReportFailure("process-loopback AAC encoding failed");
+            ReportFailure(FailureStage::Encoding);
             return false;
         }
         next_timeline_100ns = std::max(
@@ -571,7 +605,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             pending.push_back(std::move(pending_block));
             while (pending.size() > 2) {
                 pending.pop_front();
-                dropped_blocks.fetch_add(1, std::memory_order_relaxed);
+                pre_admission_evicted_blocks.fetch_add(1, std::memory_order_relaxed);
             }
             if (admission == AudioSourceAdmission::Accepted)
                 return EnsureEncoder(qpc_100ns);
@@ -587,7 +621,8 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             swr_get_delay(session->resampler, session->format->nSamplesPerSec) + source_frames,
             kCanonicalSampleRate, session->format->nSamplesPerSec, AV_ROUND_UP);
         if (capacity_64 <= 0 || capacity_64 > static_cast<int64_t>(std::numeric_limits<int>::max())) {
-            SetError("process-loopback resampler returned an invalid output capacity");
+            dropped_blocks.fetch_add(1, std::memory_order_relaxed);
+            ReportFailure(FailureStage::Processing);
             return false;
         }
         const int capacity = static_cast<int>(capacity_64);
@@ -604,7 +639,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             input_planes, static_cast<int>(source_frames));
         if (converted < 0) {
             dropped_blocks.fetch_add(1, std::memory_order_relaxed);
-            SetError("process-loopback resampling failed");
+            ReportFailure(FailureStage::Processing);
             return false;
         }
         return SubmitNormalized(session->converted.data(), static_cast<uint32_t>(converted), qpc_100ns);
@@ -699,7 +734,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
     void Run() {
         const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE) {
-            SetError("process-loopback COM initialization failed " + HrText(apartment));
+            SetError(FailureStage::Activation, apartment);
             failed.store(true, std::memory_order_release);
             if (on_failure) on_failure(config.source.identity.id);
             running.store(false, std::memory_order_release);
@@ -723,6 +758,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             }
             if (opened_once) restart_count.fetch_add(1, std::memory_order_relaxed);
             opened_once = true;
+            SetError(FailureStage::None);
             recovery_attempts = 0;
             const HRESULT capture_result = CaptureSession(&session);
             if (capture_result == S_FALSE || WaitForStop(stop_event, 0)) break;
@@ -730,7 +766,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
             // reported their precise cause. Do not overwrite that evidence
             // with a generic E_FAIL or retry an unsafe timeline.
             if (failed.load(std::memory_order_acquire)) break;
-            SetError("process-loopback capture failed " + HrText(capture_result));
+            SetError(FailureStage::Capture, capture_result);
             if (!IsRecoverableAudioFailure(capture_result)
                     || ++recovery_attempts > kMaxRecoveryAttempts) {
                 failed.store(true, std::memory_order_release);
@@ -741,7 +777,7 @@ struct WindowsProcessLoopbackAudioProvider::Impl {
         }
         if (encoder && !encoder->Finalize()) {
             finalize_failures.fetch_add(1, std::memory_order_relaxed);
-            ReportFailure("process-loopback AAC finalization failed");
+            ReportFailure(FailureStage::Encoding);
         }
         running.store(false, std::memory_order_release);
         if (!WaitForStop(stop_event, 0) && on_ended
@@ -766,7 +802,7 @@ bool WindowsProcessLoopbackAudioProvider::Start() {
     if (!impl_ || impl_->running.exchange(true, std::memory_order_acq_rel)) return false;
     impl_->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!impl_->stop_event) {
-        impl_->SetError("process-loopback stop event creation failed");
+        impl_->SetError(FailureStage::Activation, HRESULT_FROM_WIN32(GetLastError()));
         impl_->failed.store(true, std::memory_order_release);
         impl_->running.store(false, std::memory_order_release);
         return false;
@@ -795,10 +831,10 @@ bool WindowsProcessLoopbackAudioProvider::HasCapturedAudio() const {
     return impl_ && impl_->admitted.load(std::memory_order_acquire);
 }
 
-std::string WindowsProcessLoopbackAudioProvider::last_error() const {
+WindowsApplicationAudioFailure WindowsProcessLoopbackAudioProvider::last_failure() const {
     if (!impl_) return {};
     std::lock_guard<std::mutex> lock(impl_->state_mutex);
-    return impl_->error;
+    return impl_->failure;
 }
 
 WindowsProcessLoopbackRuntimeInfo
@@ -806,10 +842,10 @@ WindowsProcessLoopbackAudioProvider::runtime_info() const {
     WindowsProcessLoopbackRuntimeInfo result;
     if (!impl_) return result;
     result.admitted = impl_->admitted.load(std::memory_order_acquire);
-    if (impl_->running.load(std::memory_order_acquire))
-        result.state = result.admitted ? "ACTIVE" : "STARTING";
-    else if (impl_->failed.load(std::memory_order_acquire))
+    if (impl_->failed.load(std::memory_order_acquire))
         result.state = "FAILED";
+    else if (impl_->running.load(std::memory_order_acquire))
+        result.state = result.admitted ? "ACTIVE" : "STARTING";
     else
         result.state = "STOPPED";
     result.input_frames = impl_->input_frames.load(std::memory_order_relaxed);
@@ -820,6 +856,8 @@ WindowsProcessLoopbackAudioProvider::runtime_info() const {
     result.encode_failures = impl_->encode_failures.load(std::memory_order_relaxed);
     result.finalize_failures = impl_->finalize_failures.load(std::memory_order_relaxed);
     result.dropped_blocks = impl_->dropped_blocks.load(std::memory_order_relaxed);
+    result.pre_admission_evicted_blocks =
+        impl_->pre_admission_evicted_blocks.load(std::memory_order_relaxed);
     result.no_packet_intervals = impl_->no_packet_intervals.load(std::memory_order_relaxed);
     result.largest_no_packet_gap_100ns = impl_->largest_no_packet_gap_100ns.load(
         std::memory_order_relaxed);
@@ -962,6 +1000,37 @@ const AudioSourceMetadata* WindowsApplicationSourceCoordinator::Find(const Audio
     return registry_.Find(id);
 }
 
+void WindowsApplicationAudioDiagnosticHistory::Observe(
+    std::string key, WindowsApplicationAudioTransition event) {
+    const auto previous = std::find_if(events_.rbegin(), events_.rend(),
+        [&](const auto& entry) { return entry.first == key; });
+    if (previous != events_.rend()
+            && previous->second.source_ordinal == event.source_ordinal
+            && std::strcmp(previous->second.outcome, event.outcome) == 0
+            && previous->second.failure.stage == event.failure.stage
+            && previous->second.failure.status == event.failure.status) {
+        return;
+    }
+    if (events_.size() == kRetainedLimit) events_.pop_front();
+    events_.emplace_back(std::move(key), std::move(event));
+}
+
+std::vector<WindowsApplicationAudioTransition>
+WindowsApplicationAudioDiagnosticHistory::ForInterval(
+    int64_t start_100ns, int64_t end_100ns) const {
+    std::vector<WindowsApplicationAudioTransition> result;
+    for (const auto& [_, event] : events_) {
+        if (event.replay_qpc_100ns >= start_100ns && event.replay_qpc_100ns <= end_100ns)
+            result.push_back(event);
+    }
+    std::stable_sort(result.begin(), result.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.replay_qpc_100ns < rhs.replay_qpc_100ns;
+    });
+    if (result.size() > kExportLimit)
+        result.erase(result.begin(), result.end() - kExportLimit);
+    return result;
+}
+
 struct WindowsApplicationAudioSourceManager::Impl {
     explicit Impl(uint64_t initial_generation, uint32_t initial_retention_seconds,
                   std::shared_ptr<ReplayPauseClock> clock, AudioPacketSink sink,
@@ -976,7 +1045,14 @@ struct WindowsApplicationAudioSourceManager::Impl {
     struct ProviderEntry {
         std::string runtime_group_key;
         std::shared_ptr<WindowsProcessLoopbackAudioProvider> provider;
+        uint32_t source_ordinal = 0;
         int64_t retired_at_100ns = 0;
+        const char* admission_outcome = nullptr;
+    };
+
+    struct UnstartedSource {
+        std::string runtime_group_key;
+        const char* outcome = "";
     };
 
     uint64_t generation;
@@ -994,7 +1070,18 @@ struct WindowsApplicationAudioSourceManager::Impl {
     HANDLE stop_event = nullptr;
     std::atomic<bool> running{false};
     std::atomic<uint64_t> source_limit_rejections{0};
-    std::string error;
+    WindowsApplicationAudioFailure monitor_failure;
+    uint32_t next_source_ordinal = 1;
+    WindowsAudioDiscoveryDiagnostics discovery;
+    std::vector<UnstartedSource> unstarted_sources;
+    WindowsApplicationAudioDiagnosticHistory history;
+
+    void RecordTransition(std::string key, int64_t now, uint32_t source_ordinal,
+                          const char* outcome, WindowsApplicationAudioFailure failure = {}) {
+        const int64_t replay_time = replay_pause_clock ? replay_pause_clock->Map(now) : now;
+        history.Observe(std::move(key),
+            {replay_time, source_ordinal, outcome, failure});
+    }
 
     void OnProviderEnded(const AudioSourceId& id, int64_t timestamp_100ns) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -1031,56 +1118,77 @@ struct WindowsApplicationAudioSourceManager::Impl {
         return AudioSourceId{value};
     }
 
-    void SetError(std::string value) {
+    void SetMonitorStatus(uint32_t status) {
         std::lock_guard<std::mutex> lock(mutex);
-        error = std::move(value);
+        if (monitor_failure.status != status) {
+            monitor_failure = {status ? FailureStage::Monitor : FailureStage::None, status};
+            RecordTransition("monitor", CurrentQpc100ns(), 0,
+                status ? "monitor_failed" : "monitor_recovered", monitor_failure);
+        }
     }
 
     AudioSourceAdmission OnActivity(const AudioSourceId& id, float rms, int64_t timestamp) {
         std::lock_guard<std::mutex> lock(mutex);
-        return coordinator ? coordinator->ObserveActivity(id, rms, timestamp)
-                           : AudioSourceAdmission::RejectedInvalidIdentity;
+        if (!coordinator) return AudioSourceAdmission::RejectedInvalidIdentity;
+        const auto result = coordinator->ObserveActivity(id, rms, timestamp);
+        const auto* source = coordinator->Find(id);
+        if (!source) return result;
+        const auto entry = providers_by_source_id.find(id.value);
+        if (entry == providers_by_source_id.end()) return result;
+        const char* outcome = "activity_gate_not_met";
+        if (source->state.admitted) outcome = "activity_admitted";
+        else if (source->state.active_in_generation) outcome = "admission_limit_reached";
+        if (!entry->second.admission_outcome
+                || std::strcmp(entry->second.admission_outcome, outcome) != 0) {
+            entry->second.admission_outcome = outcome;
+            RecordTransition("admission/" + id.value, timestamp,
+                             entry->second.source_ordinal, outcome);
+        }
+        return result;
     }
 
     void OnFailure(const AudioSourceId& id) {
         std::lock_guard<std::mutex> lock(mutex);
         if (coordinator) coordinator->MarkFailed(id);
         const auto entry = providers_by_source_id.find(id.value);
-        const auto* source = coordinator ? coordinator->Find(id) : nullptr;
-        std::cerr << "[ApplicationAudio] Source '"
-            << (source ? source->identity.display_name : "Application")
-            << "' failed";
-        if (entry != providers_by_source_id.end() && entry->second.provider) {
-            const std::string detail = entry->second.provider->last_error();
-            if (!detail.empty()) std::cerr << ": " << detail;
-        }
-        std::cerr << std::endl;
+        if (entry == providers_by_source_id.end() || !entry->second.provider) return;
+        const auto failure = entry->second.provider->last_failure();
+        const auto ordinal = entry->second.source_ordinal;
+        std::cerr << "[ApplicationAudio] Source " << ordinal << " failed at "
+                  << WindowsApplicationAudioFailureStageName(failure.stage)
+                  << " (" << failure.status << ')' << std::endl;
+        RecordTransition("provider/" + id.value, CurrentQpc100ns(), ordinal,
+                         "provider_failed", failure);
     }
 
-    void EnsureProvider(const WindowsAudioSessionDescriptor& descriptor) {
+    const char* EnsureProvider(const WindowsAudioSessionDescriptor& descriptor) {
         if (std::find(excluded_identities.begin(), excluded_identities.end(),
-                      descriptor.identity.persistent_identity) != excluded_identities.end()) return;
+                      descriptor.identity.persistent_identity) != excluded_identities.end())
+            return "excluded";
         WindowsProcessLoopbackAudioProvider* to_start = nullptr;
         AudioSourceId start_id;
         std::string start_group;
+        uint32_t source_ordinal = 0;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!coordinator) return;
+            if (!coordinator) return "coordinator_unavailable";
             const bool existing_group = coordinator->HasRuntimeGroup(
                 descriptor.runtime_group_key);
             if (!existing_group
                     && providers_by_source_id.size() >= kMaxRetainedAudioSources) {
                 source_limit_rejections.fetch_add(1, std::memory_order_relaxed);
-                return;
+                return "provider_limit_reached";
             }
             const auto binding = coordinator->Discover(descriptor);
-            if (!binding) return;
+            if (!binding) return "source_registration_failed";
             active_runtime_groups[binding->runtime_group_key] = binding->source.identity.id;
             const auto source_key = binding->source.identity.id.value;
-            if (providers_by_source_id.find(source_key) != providers_by_source_id.end()) return;
+            if (providers_by_source_id.find(source_key) != providers_by_source_id.end())
+                return nullptr;
             WindowsProcessLoopbackProviderConfig config;
             config.generation = generation;
             config.target_process_id = binding->process_id;
+            config.target_process_created = descriptor.root_process_created;
             config.include_process_tree = true;
             config.retention_seconds = retention_seconds;
             config.replay_storage = replay_storage;
@@ -1099,18 +1207,18 @@ struct WindowsApplicationAudioSourceManager::Impl {
             to_start = provider.get();
             start_id = binding->source.identity.id;
             start_group = binding->runtime_group_key;
+            source_ordinal = next_source_ordinal++;
             providers_by_source_id.emplace(source_key,
-                ProviderEntry{binding->runtime_group_key, std::move(provider)});
+                ProviderEntry{binding->runtime_group_key, std::move(provider), source_ordinal});
         }
         if (to_start) {
-            std::cout << "[ApplicationAudio] Capturing active source '"
-                << descriptor.identity.display_name << "' (PID "
-                << descriptor.process_id << ")" << std::endl;
+            std::cout << "[ApplicationAudio] Starting source " << source_ordinal << std::endl;
             if (!to_start->Start()) {
                 OnFailure(start_id);
                 RetireProvider(start_group);
             }
         }
+        return nullptr;
     }
 
     void RetireProvider(const std::string& runtime_group_key) {
@@ -1162,28 +1270,77 @@ struct WindowsApplicationAudioSourceManager::Impl {
         // notifications (plus the safety poll below) start a provider only
         // when Windows reports that application as actively rendering.
         const int64_t now_100ns = static_cast<int64_t>(CurrentQpc100ns());
+        std::vector<UnstartedSource> unstarted;
+        std::vector<UnstartedSource> inactive;
         for (const auto& descriptor : update.current) {
             const bool quiet_expired = ProviderShouldRetire(
                 descriptor.runtime_group_key, now_100ns);
             if (descriptor.currently_active || (!quiet_expired
                     && ProviderHasCapturedAudio(descriptor.runtime_group_key))) {
-                EnsureProvider(descriptor);
+                const char* outcome = EnsureProvider(descriptor);
+                if (outcome && unstarted.size() < kMaxRetainedAudioSources) {
+                    unstarted.push_back({descriptor.runtime_group_key, outcome});
+                }
             } else {
                 RetireProvider(descriptor.runtime_group_key);
+                if (inactive.size() < kMaxRetainedAudioSources) {
+                    inactive.push_back({descriptor.runtime_group_key, "session_inactive"});
+                }
             }
         }
+        for (auto& source : inactive) {
+            if (unstarted.size() >= kMaxRetainedAudioSources) break;
+            unstarted.push_back(std::move(source));
+        }
+        std::lock_guard<std::mutex> lock(mutex);
+        const auto discovery_key = [](const WindowsAudioDiscoveryIssue& issue) {
+            return "discovery/" + std::to_string(issue.runtime_process_id);
+        };
+        for (const auto& issue : update.diagnostics.issues) {
+            RecordTransition(discovery_key(issue), now_100ns, 0, issue.reason,
+                {FailureStage::Process, issue.windows_error});
+        }
+        for (const auto& issue : discovery.issues) {
+            const auto still_present = std::any_of(update.diagnostics.issues.begin(),
+                update.diagnostics.issues.end(), [&](const auto& current) {
+                    return current.runtime_process_id == issue.runtime_process_id;
+                });
+            if (!still_present) {
+                RecordTransition(discovery_key(issue), now_100ns, 0,
+                                 "discovery_issue_cleared");
+            }
+        }
+        for (const auto& source : unstarted) {
+            if (std::strcmp(source.outcome, "session_inactive") == 0) continue;
+            RecordTransition("registration/" + source.runtime_group_key, now_100ns,
+                             0, source.outcome);
+        }
+        for (const auto& source : unstarted_sources) {
+            if (std::strcmp(source.outcome, "session_inactive") == 0) continue;
+            const auto still_unstarted = std::any_of(unstarted.begin(), unstarted.end(),
+                [&](const auto& current) {
+                    return current.runtime_group_key == source.runtime_group_key
+                        && std::strcmp(current.outcome, "session_inactive") != 0;
+                });
+            if (!still_unstarted) {
+                RecordTransition("registration/" + source.runtime_group_key, now_100ns,
+                                 0, "registration_issue_cleared");
+            }
+        }
+        discovery = update.diagnostics;
+        unstarted_sources = std::move(unstarted);
     }
 
     void RunMonitor() {
         const HRESULT apartment = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(apartment) && apartment != RPC_E_CHANGED_MODE) {
-            SetError("Windows application-audio session monitor could not initialize COM");
+            SetMonitorStatus(static_cast<uint32_t>(apartment));
             running.store(false, std::memory_order_release);
             return;
         }
         WindowsAudioSessionRegistry sessions(excluded_identities);
         if (!sessions.Start()) {
-            SetError(sessions.last_error());
+            SetMonitorStatus(sessions.last_status());
             if (SUCCEEDED(apartment)) CoUninitialize();
             running.store(false, std::memory_order_release);
             return;
@@ -1206,7 +1363,7 @@ struct WindowsApplicationAudioSourceManager::Impl {
             if (!sessions.needs_refresh()) continue;
             WindowsAudioSessionUpdate update;
             if (sessions.RefreshIfNeeded(&update)) HandleUpdate(update);
-            else SetError(sessions.last_error());
+            SetMonitorStatus(sessions.last_status());
         }
         sessions.Stop();
         if (SUCCEEDED(apartment)) CoUninitialize();
@@ -1232,12 +1389,17 @@ bool WindowsApplicationAudioSourceManager::Start() {
     impl_->source_limit_rejections.store(0, std::memory_order_relaxed);
     impl_->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!impl_->stop_event) {
-        impl_->SetError("Windows application-audio stop event creation failed");
+        impl_->SetMonitorStatus(static_cast<uint32_t>(HRESULT_FROM_WIN32(GetLastError())));
         impl_->running.store(false, std::memory_order_release);
         return false;
     }
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        impl_->monitor_failure = {};
+        impl_->next_source_ordinal = 1;
+        impl_->discovery = {};
+        impl_->unstarted_sources.clear();
+        impl_->history = {};
         impl_->coordinator = std::make_unique<WindowsApplicationSourceCoordinator>(
             impl_->generation, impl_->capability,
             [this] { return impl_->GenerateSourceId(); },
@@ -1280,10 +1442,10 @@ WindowsProcessLoopbackCapability WindowsApplicationAudioSourceManager::capabilit
     return impl_ ? impl_->capability : WindowsProcessLoopbackCapability{};
 }
 
-std::string WindowsApplicationAudioSourceManager::last_error() const {
+WindowsApplicationAudioFailure WindowsApplicationAudioSourceManager::last_failure() const {
     if (!impl_) return {};
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    return impl_->error;
+    return impl_->monitor_failure;
 }
 
 WindowsApplicationAudioSourceManager::RuntimeInfo
@@ -1318,6 +1480,7 @@ WindowsApplicationAudioSourceManager::runtime_info() const {
         result.encode_failures += info.encode_failures;
         result.finalize_failures += info.finalize_failures;
         result.dropped_blocks += info.dropped_blocks;
+        result.pre_admission_evicted_blocks += info.pre_admission_evicted_blocks;
         result.no_packet_intervals += info.no_packet_intervals;
         result.largest_no_packet_gap_100ns = std::max(
             result.largest_no_packet_gap_100ns, info.largest_no_packet_gap_100ns);
@@ -1331,29 +1494,71 @@ WindowsApplicationAudioSourceManager::runtime_info() const {
 }
 
 std::vector<EncodedAudioTrack> WindowsApplicationAudioSourceManager::TakeTracksForInterval(
-    double presentation_start_qpc_s, double presentation_end_qpc_s) const {
-    std::vector<std::pair<std::shared_ptr<WindowsProcessLoopbackAudioProvider>, AudioSourceMetadata>> candidates;
-    if (!impl_ || presentation_end_qpc_s <= presentation_start_qpc_s) return {};
+    double presentation_start_qpc_s, double presentation_end_qpc_s,
+    WindowsApplicationAudioSnapshotDiagnostics* diagnostics) const {
+    struct Candidate {
+        std::shared_ptr<WindowsProcessLoopbackAudioProvider> provider;
+        AudioSourceMetadata source;
+        uint32_t source_ordinal;
+        bool eligible_for_track;
+    };
+    std::vector<Candidate> candidates;
+    if (diagnostics) *diagnostics = {};
+    if (!impl_ || !std::isfinite(presentation_start_qpc_s)
+            || !std::isfinite(presentation_end_qpc_s)
+            || presentation_end_qpc_s <= presentation_start_qpc_s) return {};
     {
         std::lock_guard<std::mutex> lock(impl_->mutex);
+        if (diagnostics) {
+            diagnostics->monitor_failure = impl_->monitor_failure;
+            diagnostics->discovery = impl_->discovery;
+            for (const auto& source : impl_->unstarted_sources)
+                diagnostics->sources.push_back({0, source.outcome});
+            diagnostics->transitions = impl_->history.ForInterval(
+                std::llround(presentation_start_qpc_s * 10'000'000.0),
+                std::llround(presentation_end_qpc_s * 10'000'000.0));
+        }
         if (!impl_->coordinator) return {};
+        std::set<std::string> track_candidates;
         // Registry activity uses wall QPC; presentation windows use compact
         // replay time after focus pauses. Let the mapped packet rings perform
         // interval selection instead of comparing the two clock domains.
         for (const auto& source : impl_->coordinator->SourcesForInterval(
                 0, CurrentQpc100ns())) {
             const auto entry = impl_->providers_by_source_id.find(source.identity.id.value);
-            if (entry != impl_->providers_by_source_id.end() && entry->second.provider)
-                candidates.emplace_back(entry->second.provider, source);
+            if (entry != impl_->providers_by_source_id.end() && entry->second.provider) {
+                candidates.push_back({
+                    entry->second.provider, source, entry->second.source_ordinal, true});
+                if (diagnostics) track_candidates.insert(source.identity.id.value);
+            }
+        }
+        if (diagnostics) {
+            for (const auto& [id, entry] : impl_->providers_by_source_id) {
+                if (!entry.provider || track_candidates.count(id)) continue;
+                const auto* source = impl_->coordinator->Find(AudioSourceId{id});
+                if (source) candidates.push_back({
+                    entry.provider, *source, entry.source_ordinal, false});
+            }
         }
     }
     std::vector<EncodedAudioTrack> tracks;
     tracks.reserve(candidates.size());
-    for (const auto& [provider, source] : candidates) {
-        if (const auto track = provider->TakeTrackForInterval(
-                presentation_start_qpc_s, presentation_end_qpc_s, source)) {
-            tracks.push_back(*track);
-        }
+    for (const auto& [provider, source, source_ordinal, eligible_for_track] : candidates) {
+        auto track = eligible_for_track ? provider->TakeTrackForInterval(
+            presentation_start_qpc_s, presentation_end_qpc_s, source) : std::nullopt;
+        if (track) tracks.push_back(std::move(*track));
+        if (!diagnostics) continue;
+
+        const auto info = provider->runtime_info();
+        const char* outcome = "no_packets_in_interval";
+        if (track) outcome = "captured";
+        else if (info.state == "FAILED") outcome = "provider_failed";
+        else if (!info.packet_count) outcome = "no_input_packets";
+        else if (!info.admitted) outcome = "activity_gate_not_met";
+        else if (!info.encoded_packets) outcome = "no_encoded_packets";
+        const auto failure = provider->last_failure();
+        diagnostics->sources.push_back({
+            source_ordinal, outcome, info.state, failure, info.packet_count, info.encoded_packets});
     }
     return tracks;
 }

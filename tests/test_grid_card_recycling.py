@@ -409,6 +409,7 @@ def test_failed_authoritative_probe_leaves_preview_without_immediate_retry(
         assert len(workers) == 1 and not grid._thumbnail_jobs_inflight
         assert not grid._thumbnail_catchup and not grid._overlap_discovery._scrolling
         assert card._thumbnail_ready and card._thumbnail_metadata_pending
+        assert card.metadata_label.text() == 'Video clip'
         assert card._thumb_pixmap.toImage().pixelColor(0, 0) == QColor('red')
         grid._requeue_visible_thumbnail_jobs()
         assert len(workers) == 2

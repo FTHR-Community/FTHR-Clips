@@ -13,18 +13,32 @@
 #include "replay_pause_clock.h"
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fthr {
 
+enum class WindowsApplicationAudioFailureStage : uint8_t {
+    None, Process, Activation, Capture, Processing, Storage, Encoding, Monitor,
+};
+
+struct WindowsApplicationAudioFailure {
+    WindowsApplicationAudioFailureStage stage = WindowsApplicationAudioFailureStage::None;
+    uint32_t status = 0;
+};
+
+const char* WindowsApplicationAudioFailureStageName(WindowsApplicationAudioFailureStage stage);
+
 struct WindowsProcessLoopbackProviderConfig {
     uint64_t generation = 0;
     uint32_t target_process_id = 0;
+    uint64_t target_process_created = 0;
     // The documented INCLUDE mode captures the target and its child process
     // tree.  The provider never uses the exclude mode because a FTHR stem is
     // defined by one deterministic session group.
@@ -48,6 +62,7 @@ struct WindowsProcessLoopbackRuntimeInfo {
     uint64_t encode_failures = 0;
     uint64_t finalize_failures = 0;
     uint64_t dropped_blocks = 0;
+    uint64_t pre_admission_evicted_blocks = 0;
     uint64_t no_packet_intervals = 0;
     uint64_t largest_no_packet_gap_100ns = 0;
     uint64_t discontinuity_count = 0;
@@ -86,7 +101,7 @@ public:
     void Stop();
     bool IsRunning() const;
     bool HasCapturedAudio() const;
-    std::string last_error() const;
+    WindowsApplicationAudioFailure last_failure() const;
     WindowsProcessLoopbackRuntimeInfo runtime_info() const;
 
     // Returns a contract track only when this provider actually encoded packets
@@ -98,6 +113,42 @@ public:
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
+};
+
+struct WindowsApplicationAudioSourceDiagnostic {
+    uint32_t source_ordinal = 0;
+    const char* outcome = "";
+    std::string provider_state = "NOT_STARTED";
+    WindowsApplicationAudioFailure failure;
+    uint64_t packet_count = 0;
+    uint64_t encoded_packets = 0;
+};
+
+struct WindowsApplicationAudioTransition {
+    int64_t replay_qpc_100ns = 0;
+    uint32_t source_ordinal = 0;
+    const char* outcome = "";
+    WindowsApplicationAudioFailure failure;
+};
+
+// The manager holds its own mutex around history reads and writes.
+class WindowsApplicationAudioDiagnosticHistory {
+public:
+    static constexpr size_t kRetainedLimit = 128;
+    static constexpr size_t kExportLimit = 24;
+    void Observe(std::string key, WindowsApplicationAudioTransition event);
+    std::vector<WindowsApplicationAudioTransition> ForInterval(
+        int64_t start_100ns, int64_t end_100ns) const;
+
+private:
+    std::deque<std::pair<std::string, WindowsApplicationAudioTransition>> events_;
+};
+
+struct WindowsApplicationAudioSnapshotDiagnostics {
+    WindowsAudioDiscoveryDiagnostics discovery;
+    WindowsApplicationAudioFailure monitor_failure;
+    std::vector<WindowsApplicationAudioSourceDiagnostic> sources;
+    std::vector<WindowsApplicationAudioTransition> transitions;
 };
 
 struct WindowsApplicationSourceBinding {
@@ -181,7 +232,7 @@ public:
     void Stop();
     bool available() const;
     WindowsProcessLoopbackCapability capability() const;
-    std::string last_error() const;
+    WindowsApplicationAudioFailure last_failure() const;
 
     struct RuntimeInfo {
         bool available = false;
@@ -198,6 +249,7 @@ public:
         uint64_t encode_failures = 0;
         uint64_t finalize_failures = 0;
         uint64_t dropped_blocks = 0;
+        uint64_t pre_admission_evicted_blocks = 0;
         uint64_t no_packet_intervals = 0;
         uint64_t largest_no_packet_gap_100ns = 0;
         uint64_t discontinuity_count = 0;
@@ -210,7 +262,8 @@ public:
     RuntimeInfo runtime_info() const;
 
     std::vector<EncodedAudioTrack> TakeTracksForInterval(
-        double presentation_start_qpc_s, double presentation_end_qpc_s) const;
+        double presentation_start_qpc_s, double presentation_end_qpc_s,
+        WindowsApplicationAudioSnapshotDiagnostics* diagnostics = nullptr) const;
 
 private:
     struct Impl;

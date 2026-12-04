@@ -627,6 +627,131 @@ void TimelineSourcesRestartIndependentlyAndRejectRegression() {
               << std::endl;
 }
 
+void MicrophoneDeviceFramesKeepJitterOutOfTheWaveform() {
+    constexpr uint32_t kFrames = 480;
+    constexpr uint32_t kRate = 48000;
+    constexpr uint64_t kOrigin = 120'000'000;
+    constexpr int64_t kPacketTicks = 100'000;
+    const auto format = Extensible(WAVE_FORMAT_IEEE_FLOAT, 32, 8, 2,
+        kRate, SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+    fthr::AudioFormatConverter converter;
+    CheckConverter(converter.Initialize(&format.Format),
+        "microphone jitter fixture uses the production converter");
+    fthr::MicrophonePacketTimeline microphone;
+    fthr::AudioDriftController drift(kRate);
+    uint64_t submitted = 0;
+    bool waveform_preserved = true;
+    bool no_drift_compensation = true;
+    for (int64_t packet = 0; packet < 200; ++packet) {
+        // Adjacent timestamps jump by about 80 frames relative to nominal.
+        const int64_t jitter = packet == 0 ? 0 : (packet % 2 == 0 ? 8333 : -8333);
+        const uint64_t qpc = kOrigin + packet * kPacketTicks + jitter;
+        const auto timing = microphone.Observe(packet * kFrames, qpc, kFrames,
+            kRate, false, 0);
+        const auto& edit = timing.continuity;
+        waveform_preserved = waveform_preserved && !edit.hard_discontinuity
+            && edit.silence_frames == 0 && edit.skip_input_frames == 0
+            && edit.next_timeline_100ns == kOrigin + (packet + 1) * kPacketTicks;
+        const auto adjustment = drift.Observe(timing.drift_qpc_100ns, submitted);
+        no_drift_compensation = no_drift_compensation && adjustment.sample_delta == 0;
+        std::array<float, kFrames * 2> input;
+        for (size_t sample = 0; sample < input.size(); ++sample) {
+            input[sample] = static_cast<float>((packet + sample) % 31) / 32.0f - 0.5f;
+        }
+        std::vector<float> output;
+        if (!converter.Convert(reinterpret_cast<const uint8_t*>(input.data()), kFrames, &output)) {
+            waveform_preserved = false;
+            break;
+        }
+        waveform_preserved = waveform_preserved && output.size() == input.size()
+            && std::equal(input.begin(), input.end(), output.begin());
+        submitted += output.size() / 2;
+    }
+    CheckConverter(waveform_preserved && submitted == 200 * kFrames,
+        "continuous device frames preserve the waveform despite 80-frame timestamp jumps");
+    CheckConverter(no_drift_compensation && drift.origin_qpc_100ns() == kOrigin,
+        "alternating jitter does not resample the signal or rebase the QPC anchor");
+}
+
+void MicrophoneDeviceFramesRepairRealLossAndRetainTheAnchor() {
+    constexpr uint32_t kRate = 48000;
+    constexpr uint32_t kFrames = 480;
+    constexpr uint64_t kOrigin = 200'000'000;
+    fthr::MicrophonePacketTimeline microphone;
+    microphone.Observe(0, kOrigin, kFrames, kRate, false, 0);
+    const auto invalid = microphone.Observe(std::nullopt, 0, kFrames, kRate, false, 0);
+    CheckConverter(invalid.packet_qpc_100ns == kOrigin + 100'000
+            && invalid.drift_qpc_100ns == 0 && !invalid.continuity.hard_discontinuity,
+        "a timestamp-error packet advances by its sample count without clock observations");
+
+    // Both genuine losses are visible in device frames while QPC looks exactly aligned.
+    const auto gap = microphone.Observe(1041, kOrigin + 200'000, kFrames, kRate, true, 0);
+    const auto following = microphone.Observe(1521, kOrigin + 320'000, kFrames, kRate, false, 0);
+    const auto one_frame = microphone.Observe(2002, kOrigin + 420'000, kFrames, kRate, true, 0);
+    const auto overlap = microphone.Observe(2477, kOrigin + 520'000, kFrames, kRate, false, 0);
+    const auto after_overlap = microphone.Observe(2957, kOrigin + 620'000, kFrames, kRate, false, 0);
+    CheckConverter(gap.continuity.silence_frames == 81 && gap.continuity.hard_discontinuity
+            && !following.continuity.hard_discontinuity && one_frame.continuity.silence_frames == 1,
+        "true device-frame gaps are repaired once, including a one-frame gap");
+    CheckConverter(overlap.continuity.skip_input_frames == 5
+            && !after_overlap.continuity.hard_discontinuity,
+        "overlapping device frames are removed once, including a short overlap");
+    const auto reset = microphone.Observe(0, kOrigin + 720'000, kFrames, kRate, true, 0);
+    const auto after_reset = microphone.Observe(480, kOrigin + 820'000, kFrames, kRate, false, 0);
+    CheckConverter(!reset.continuity.hard_discontinuity && !after_reset.continuity.hard_discontinuity
+            && reset.continuity.next_timeline_100ns > after_overlap.continuity.next_timeline_100ns,
+        "a device-counter reset retains the running QPC timeline and audio samples");
+    const auto large = microphone.Observe(960 + 5 * kRate + 1, kOrigin + 920'000,
+        kFrames, kRate, true, 0);
+    CheckConverter(large.continuity.large_gap && large.continuity.silence_frames == 0
+            && large.continuity.next_timeline_100ns == after_reset.continuity.next_timeline_100ns,
+        "device sample position detects gaps beyond the bounded repair window");
+
+    fthr::MicrophonePacketTimeline restarted;
+    constexpr uint64_t kNewOrigin = 250'000'000;
+    const auto startup = restarted.Observe(std::nullopt, 0, kFrames, kRate, true, kNewOrigin);
+    const auto reliable = restarted.Observe(7809, kNewOrigin + 100'000, kFrames, kRate, false, 0);
+    CheckConverter(startup.packet_qpc_100ns == kNewOrigin && startup.drift_qpc_100ns == 0
+            && startup.continuity.next_timeline_100ns == kNewOrigin + 100'000
+            && reliable.continuity.next_timeline_100ns == kNewOrigin + 200'000
+            && !reliable.continuity.hard_discontinuity,
+        "a new session with a timestamp-error first packet anchors once against fallback QPC");
+    const auto replay_range = fthr::MapAudioSourcePresentationRange(
+        24.5, 25.5, startup.packet_qpc_100ns, kRate);
+    CheckConverter(replay_range.start_pts_samples == -24'000
+            && replay_range.end_pts_samples == 24'000,
+        "microphone startup retains its offset against the common video interval");
+}
+
+void MicrophoneFilteredQpcStillCompensatesSustainedDrift() {
+    constexpr uint32_t kRate = 44100;
+    constexpr uint32_t kFrames = 441;
+    constexpr uint64_t kOrigin = 500'000'000;
+    for (const int64_t drift_ticks : {-8, 8}) {
+        fthr::MicrophonePacketTimeline microphone;
+        fthr::AudioDriftController drift;
+        int64_t submitted = 0;
+        int64_t compensation = 0;
+        bool bounded = true;
+        for (int64_t packet = 0; packet < 6000; ++packet) {
+            const int64_t jitter = packet == 0 ? 0 : (packet % 2 == 0 ? 8333 : -8333);
+            const uint64_t qpc = kOrigin + packet * (100'000 + drift_ticks) + jitter;
+            const auto timing = microphone.Observe(packet * kFrames, qpc, kFrames,
+                kRate, false, 0);
+            const auto adjustment = drift.Observe(timing.drift_qpc_100ns, submitted);
+            bounded = bounded && !timing.continuity.hard_discontinuity
+                && adjustment.compensation_distance_samples / 10'000
+                    >= static_cast<uint32_t>(std::abs(adjustment.sample_delta));
+            compensation += adjustment.sample_delta;
+            submitted += 480 + adjustment.sample_delta;
+        }
+        const int64_t expected = 6000 * 480 + std::llround(6000 * drift_ticks * 0.0048);
+        CheckConverter(bounded && compensation * drift_ticks > 0
+                && std::abs(submitted - expected) <= 5 && drift.origin_qpc_100ns() == kOrigin,
+            "filtered microphone QPC preserves both directions of bounded sustained drift");
+    }
+}
+
 void ConverterPreservesQuietSineAndStereoMultitone() {
     const auto format = Extensible(WAVE_FORMAT_IEEE_FLOAT, 32, 8, 2,
         48000, SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
@@ -1759,6 +1884,9 @@ int RunAudioFormatConverterTests() {
     TimelinePolicyAbsorbsJitterAndBoundsRecovery();
     LongRunTimelinePolicyRemainsBounded();
     TimelineSourcesRestartIndependentlyAndRejectRegression();
+    MicrophoneDeviceFramesKeepJitterOutOfTheWaveform();
+    MicrophoneDeviceFramesRepairRealLossAndRetainTheAnchor();
+    MicrophoneFilteredQpcStillCompensatesSustainedDrift();
     ConverterPreservesQuietSineAndStereoMultitone();
     FirstEqualRateCompensationKeepsContinuousSignalBounded();
     HighLevelFloatInputPreservesRecoverableHeadroom();

@@ -76,6 +76,23 @@ def test_normal_share_converts_incompatible_import_to_mp4(share_dialog, tmp_path
     assert (media.video_codec, media.audio_codec) == ('h264', 'aac')
 
 
+def test_discord_share_encodes_compatible_chroma_for_playback(share_dialog, tmp_path):
+    from core.ffmpeg_tools import get_ffprobe_exe
+
+    ffmpeg = get_ffmpeg_exe()
+    source = tmp_path / '444.mkv'
+    subprocess.run([
+        ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=s=96x64:r=12:d=2',
+        '-c:v', 'ffv1', '-pix_fmt', 'yuv444p', str(source),
+    ], check=True)
+    output = _export(share_dialog(source, discord_mode=True))
+    pixel_format = subprocess.run([
+        get_ffprobe_exe(), '-v', 'error', '-select_streams', 'v:0',
+        '-show_entries', 'stream=pix_fmt', '-of', 'csv=p=0', str(output),
+    ], capture_output=True, check=True, text=True).stdout.strip()
+    assert pixel_format == 'yuv420p'
+
+
 def test_size_preset_respects_geometry_after_crop_and_ratio_stretch(share_dialog, tmp_path):
     ffmpeg = get_ffmpeg_exe()
     source = tmp_path / 'original.mp4'
@@ -241,6 +258,9 @@ def test_share_reuses_open_picker(qtbot):
 
 def test_share_drag_offers_only_the_ready_local_file(share_dialog, tmp_path, monkeypatch):
     drops = []
+    events = []
+    monkeypatch.setattr(clip_viewer, 'emit_event',
+                        lambda *args, **fields: events.append((args, fields)))
 
     class LocalDrag:
         def __init__(self, _source):
@@ -257,9 +277,10 @@ def test_share_drag_offers_only_the_ready_local_file(share_dialog, tmp_path, mon
 
         def exec(self, actions):
             drops.append((actions, [Path(url.toLocalFile()) for url in self.urls]))
+            return Qt.DropAction.CopyAction
 
     monkeypatch.setattr(clip_viewer, 'QDrag', LocalDrag)
-    dialog = share_dialog(tmp_path / 'source.mp4')
+    dialog = share_dialog(tmp_path / 'source.mp4', discord_mode=True)
     dialog._export_started = True
     dialog.show()
 
@@ -276,3 +297,12 @@ def test_share_drag_offers_only_the_ready_local_file(share_dialog, tmp_path, mon
     dialog._on_export_done(True, str(output))
     drag_preview()
     assert drops == [(Qt.DropAction.CopyAction, [output])]
+    output.unlink()
+    drag_preview()
+    assert len(drops) == 1
+    assert dialog._status_badge.text() == 'Failed'
+    assert not dialog._drag_hint.isVisible()
+    handoffs = [fields for event, fields in events if event == ('export', 'drag_handoff')]
+    assert [(item['kind'], item['reason']) for item in handoffs] == [
+        ('discord', 'accepted'), ('discord', 'missing_file')]
+    assert all(str(output) not in str(item) for item in handoffs)

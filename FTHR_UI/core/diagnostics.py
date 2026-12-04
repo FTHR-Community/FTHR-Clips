@@ -1,7 +1,6 @@
-"""Structured, redacted logging with transition-based error reporting.
+"""Developer logging and transition-based error reporting.
 
-Writes to ~/.fthr/logs/fthr.log alongside main.py's stdout/stderr tee.
-StateLogger suppresses repeated polling failures and reports recovery.
+User support diagnostics are written separately by DiagnosticSession.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-#: Where testers are told to look. Same file the print-tee writes to.
+# Legacy location accepted by older call sites. Reports never read it.
 LOG_DIR = Path.home() / '.fthr' / 'logs'
 LOG_FILE = LOG_DIR / 'fthr.log'
 
@@ -139,16 +138,18 @@ class _RedactingFilter(logging.Filter):
 # Setup
 
 def configure(log_file: Path | None = None, level: int = logging.DEBUG) -> bool:
-    """Attach the rotating root log handler once and return whether it is active.
+    """Attach a developer-requested file handler at an explicit location.
 
     Report setup failures to stderr without preventing application startup.
     """
     global _configured
+    if log_file is None:
+        return False
     with _configure_lock:
         if _configured:
             return True
 
-        path = log_file or LOG_FILE
+        path = log_file
         root = logging.getLogger()
         root.setLevel(level)
 

@@ -440,3 +440,48 @@ def test_metadata_enrichment_failure_does_not_invalidate_the_saved_clip(
 
     assert saved.exists()
     assert received == [(str(saved), '', 0)]
+
+
+def test_poster_failure_still_publishes_video_details(qapp, tmp_path, monkeypatch):
+    source = tmp_path / 'video.mp4'
+    source.write_bytes(b'published video')
+    monkeypatch.setattr(library_thumbnails, 'THUMB_CACHE_DIR', str(tmp_path / 'cache'))
+    monkeypatch.setattr(library_thumbnails, '_decode_thumbnail_with_owned_process',
+                        lambda *_: None)
+    monkeypatch.setattr(library_thumbnails, '_probe_with_owned_process',
+                        lambda *_: SimpleNamespace(
+                            duration_seconds=3.0, width=1280, height=720, average_fps=60.0,
+                            video_bitrate_bps=2_000_000, total_bitrate_bps=2_300_000))
+    outcomes = []
+    worker = clip_grid._ThumbnailWorker(str(source))
+    worker._deliver_cached_image = True
+    worker.signals.cached_ready.connect(lambda *result: outcomes.append(result))
+
+    worker.run()
+
+    assert outcomes == [(str(source), None, (3.0, 1280, 720, 60.0, 2_000_000, 2_300_000))]
+
+
+def test_probe_failure_still_publishes_decoded_poster(qapp, tmp_path, monkeypatch):
+    from PySide6.QtGui import QImage
+
+    source = tmp_path / 'video.mp4'
+    source.write_bytes(b'published video')
+    poster = QImage(32, 18, QImage.Format.Format_RGB32)
+    poster.fill(0xFFFFFF)
+
+    def failed_probe(*_args):
+        raise RuntimeError('probe unavailable')
+
+    monkeypatch.setattr(library_thumbnails, 'THUMB_CACHE_DIR', str(tmp_path / 'cache'))
+    monkeypatch.setattr(library_thumbnails, '_probe_with_owned_process', failed_probe)
+    monkeypatch.setattr(library_thumbnails, '_decode_thumbnail_with_owned_process',
+                        lambda *_: poster)
+    worker = clip_grid._ThumbnailWorker(str(source))
+    worker._deliver_cached_image = True
+    outcomes = []
+    worker.signals.cached_ready.connect(lambda *result: outcomes.append(result))
+
+    worker.run()
+
+    assert outcomes == [(str(source), poster, None)]

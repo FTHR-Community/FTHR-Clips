@@ -48,6 +48,18 @@ _ADMISSION_MISSING = object()
 _ADMISSION_UNAVAILABLE = object()
 
 
+def _windows_process_loopback_supported() -> bool:
+    if sys.platform != 'win32':
+        return False
+    try:
+        version = sys.getwindowsversion()
+        build = version.platform_version[2] or version.build
+    except (AttributeError, OSError):
+        # If Python cannot read the build, defer to the native capability gate.
+        return True
+    return build >= 20348
+
+
 def _admission_call(host, name, *args, **kwargs):
     """Call an admission adapter on Main or a narrow legacy test host."""
     callback = getattr(host, name, None)
@@ -65,14 +77,7 @@ if sys.platform == 'win32':
     os.environ.setdefault('QT_MEDIA_BACKEND', 'windows')
 
 
-# File logging - all output also goes to ~/.fthr/logs/fthr.log
-# Important for packaged apps (pythonw) which have no console
-
-from core.startup_logging import (
-    _LogTee as _LogTee,
-    setup_file_logging as _setup_file_logging,
-)
-
+from core.startup_logging import setup_file_logging as _setup_file_logging
 
 _setup_file_logging()
 
@@ -9018,7 +9023,6 @@ class MainWindow(QMainWindow):
         try:
             source = self._capture_source_snapshot(values)
         except (ValueError, OSError):
-            # An unavailable source snapshot leaves the active capture unchanged.
             return
         using_obs = MainWindow._use_obs_game_capture(source, values)
         was_using_obs = MainWindow._use_obs_game_capture(source, {**values, key: previous})
@@ -20819,7 +20823,8 @@ class _SettingsPage(QWidget):
         # Troubleshooting --
         layout.addSpacing(6)
         diagnostic_hint = QLabel(
-            'Save a report to help troubleshoot a problem. Nothing is uploaded automatically.')
+            'Save a local report with system specifications, driver versions, timings, and '
+            'error codes. Account names, file paths, and media are excluded.')
         diagnostic_hint.setWordWrap(True)
         set_theme_style(diagnostic_hint, lambda: (label_body(Colors.TEXT_MUTED, Fonts.SIZE_BODY)))
         layout.addWidget(diagnostic_hint)
@@ -22032,6 +22037,12 @@ class _SettingsPage(QWidget):
                 'System Audio plus Microphone', AUDIO_SOURCE_DEVICE)
             self.audio_source_combo.addItem(
                 'Each program as its own track', AUDIO_SOURCE_PROGRAMS)
+            if not _windows_process_loopback_supported():
+                program_item = self.audio_source_combo.model().item(
+                    self.audio_source_combo.findData(AUDIO_SOURCE_PROGRAMS))
+                program_item.setText('Each program as its own track (unavailable)')
+                program_item.setToolTip('Program audio requires Windows build 20348 or later.')
+                program_item.setEnabled(False)
             self.audio_source_combo.addItem(
                 'Several devices as separate tracks', AUDIO_SOURCE_DEVICES)
             self.audio_source_combo.currentIndexChanged.connect(
@@ -22248,12 +22259,26 @@ class _SettingsPage(QWidget):
             self.sm.get('audio_device_tracks', []),
             self.sm.get('per_app_audio_tracks', None))
 
+    def _program_audio_uses_device_fallback(self) -> bool:
+        return (not _windows_process_loopback_supported()
+                and self.sm.get('keep_system_audio_backup', True) is not False
+                and not encode_application_audio_exclusions(
+                    self.sm.get('application_audio_exclusions', [])))
+
+    def _audio_mode_uses_playback_device(self, mode: str) -> bool:
+        return (mode in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE)
+                or (mode == AUDIO_SOURCE_PROGRAMS
+                    and self._program_audio_uses_device_fallback()))
+
     def _sync_audio_source_mode(self) -> None:
         """Keep Windows source controls consistent with the saved plan."""
         combo = self.__dict__.get('audio_source_combo')
         if combo is None:
             return
         mode = self._audio_source_mode()
+        unavailable_programs = (mode == AUDIO_SOURCE_PROGRAMS
+                                and not _windows_process_loopback_supported())
+        audio_enabled = bool(self.sm.get('audio_capture_enabled', True))
         combo.blockSignals(True)
         combo.setCurrentIndex(max(0, combo.findData(mode)))
         combo.blockSignals(False)
@@ -22261,6 +22286,7 @@ class _SettingsPage(QWidget):
         exclusions_group = self.__dict__.get('audio_exclusions_group')
         if exclusions_group is not None:
             exclusions_group.setVisible(mode == AUDIO_SOURCE_PROGRAMS)
+            exclusions_group.setEnabled(not unavailable_programs)
             self.audio_exclusions_widget.refresh()
         backup_check = self.__dict__.get('keep_system_audio_backup_check')
         if backup_check is not None:
@@ -22271,7 +22297,7 @@ class _SettingsPage(QWidget):
             with QSignalBlocker(backup_check):
                 backup_check.setChecked(backup_requested)
             backup_check.setVisible(program_mode)
-            backup_check.setEnabled(bool(self.sm.get('audio_capture_enabled', True)) and not excluded)
+            backup_check.setEnabled(audio_enabled and not excluded)
             self.system_audio_backup_hint.setVisible(program_mode and excluded)
             self.system_audio_backup_hint.setText(
                 'App exclusions disable the system audio backup.'
@@ -22282,7 +22308,7 @@ class _SettingsPage(QWidget):
                  'Unavailable program audio stays silent.'))
             if not program_mode:
                 self.system_audio_backup_save_error.hide()
-        visible = mode in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE)
+        visible = self._audio_mode_uses_playback_device(mode)
         for widget in (self.playback_label, self.playback_combo,
                        self.playback_refresh):
             widget.setVisible(visible)
@@ -22325,25 +22351,32 @@ class _SettingsPage(QWidget):
                          'Several devices as separate tracks to record both outputs.')
             elif mode == AUDIO_SOURCE_DEVICES and show_split_hint:
                 hint += ' Add the Windows playback and communications outputs to capture both.'
-        if not self.sm.get('audio_capture_enabled', True):
-            hint = 'Audio capture is off. Your source selection is saved.'
-        self.audio_source_hint.setText(hint)
         if (mode == AUDIO_SOURCE_PROGRAMS
                 and self.sm.get('application_audio_exclusions', [])):
-            self.audio_source_hint.setText(
+            hint = (
                 'Excluded apps are omitted from program tracks. The full device mix '
                 'is disabled to keep excluded audio out. Unavailable app capture '
                 'stays silent; microphone audio is retained when available. '
                 'Nested groups containing an excluded app may also be omitted.')
         elif (mode == AUDIO_SOURCE_PROGRAMS
                 and self.sm.get('keep_system_audio_backup', True) is False):
-            self.audio_source_hint.setText(
+            hint = (
                 'Clips and recordings keep independent program tracks plus microphone audio. '
                 'The full device mix backup is off. Unavailable app capture stays silent.')
+        if unavailable_programs:
+            hint = 'Program audio requires Windows build 20348 or later. '
+            if self._program_audio_uses_device_fallback():
+                hint += 'This PC will capture System Audio and Microphone as separate tracks.'
+            else:
+                hint += ('This PC will capture microphone audio when available. '
+                         'Your saved exclusions or backup setting keep System Audio off.')
+        if not audio_enabled:
+            hint = 'Audio capture is off. Your source selection is saved.'
+        self.audio_source_hint.setText(hint)
         self.audio_source_combo.setToolTip(self.audio_source_hint.text())
         self.audio_source_combo.setAccessibleDescription(self.audio_source_hint.text())
         self.audio_source_hint.setVisible(
-            not self.sm.get('audio_capture_enabled', True)
+            not audio_enabled or unavailable_programs
             or mode in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE)
             or (mode == AUDIO_SOURCE_DEVICES and (not tracks or show_split_hint)))
 
@@ -22372,6 +22405,9 @@ class _SettingsPage(QWidget):
         mode = self.audio_source_combo.currentData()
         if mode not in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE, AUDIO_SOURCE_PROGRAMS,
                         AUDIO_SOURCE_DEVICES):
+            return
+        if mode == AUDIO_SOURCE_PROGRAMS and not _windows_process_loopback_supported():
+            self._sync_audio_source_mode()
             return
         previous = self._audio_source_mode()
         previous_per_app = self.sm.get('per_app_audio_tracks', None)
@@ -23555,7 +23591,7 @@ class _SettingsPage(QWidget):
             'different outputs, choose Several devices as separate tracks.' if sys.platform == 'win32' else
             'Record the selected playback output. Capture stops if the selected device disconnects.')
         self.playback_hint.setVisible(
-            self._audio_source_mode() in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE)
+            self._audio_mode_uses_playback_device(self._audio_source_mode())
             and (not ready or bool(saved and self.playback_combo.findData(saved) < 0)
                  or bool(saved and saved not in {endpoint.endpoint_id for endpoint in self._playback_endpoints})))
 

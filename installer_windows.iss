@@ -5,7 +5,7 @@
 
 #define MyAppName      "FTHRClips"
 #define MyAppLegacyName "FTHR Clips"
-#define MyAppVersion   "2.1.5"
+#define MyAppVersion   "2.1.6"
 #define MyAppPublisher "FTHR Community"
 #define MyAppExeName   "FTHRClips.exe"
 #define MyAppURL       "https://github.com/fthr/clips"
@@ -46,9 +46,9 @@ VersionInfoCompany={#MyAppPublisher}
 VersionInfoDescription=FTHRClips Windows Setup
 VersionInfoProductName={#MyAppName}
 ; PE ProductVersion is numeric; keep the alpha suffix in the textual field.
-VersionInfoProductVersion=2.1.5.0
+VersionInfoProductVersion=2.1.6.0
 VersionInfoTextVersion={#MyAppVersion}
-VersionInfoVersion=2.1.5.0
+VersionInfoVersion=2.1.6.0
 
 ; Compression — maximum, solid
 Compression=lzma2/max

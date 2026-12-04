@@ -155,7 +155,7 @@ def test_hdr_overlay_uses_tonemapped_intermediate(tmp_path, qtbot):
     ok, output = finished.args
     assert ok, output
     assert 'Rendering overlays…' in statuses
-    assert statuses[-1] == 'Finalizing…'
+    assert statuses[-1] == 'Verifying playback…'
     assert dialog._status_badge.text() == 'Ready'
     assert editor_overlay_export.inspect_hdr(output) == (True, None)
 
@@ -233,8 +233,8 @@ def test_share_size_preset_retries_single_pass_overlay(tmp_path, qtbot, monkeypa
     monkeypatch.setattr(export_queue, 'choose_video_args', choose)
     preset = ExportPreset('test', 'Test', 1)
 
-    def overshoot_first(path, ffmpeg, cancel):
-        _validate_export_output(path, ffmpeg, cancel)
+    def overshoot_first(path, ffmpeg, cancel, **options):
+        _validate_export_output(path, ffmpeg, cancel, **options)
         if len(rates) == 1:
             with path.open('r+b') as stream:
                 stream.truncate(1024 * 1024 + 100000)

@@ -239,10 +239,7 @@ def test_winerror_4551_event_preserves_native_evidence_and_high_level_boundary(t
         'win32_error_decimal': 4551,
         'symbolic_error': 'ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION',
     }
-    assert all(
-        value == 'unavailable:engine_process_not_started'
-        for value in record['fields']['startup_context'].values()
-    )
+    assert 'startup_context' not in record['fields']
 
 
 def test_dxgi_access_lost_preserves_runtime_api_hresult_and_adapter(tmp_path):
@@ -273,9 +270,7 @@ def test_dxgi_access_lost_preserves_runtime_api_hresult_and_adapter(tmp_path):
     native = record['fields']['native_failure']
     assert native['api_call'] == 'IDXGIOutputDuplication::AcquireNextFrame'
     assert native['native_error_hex'] == '0x887A0026'
-    assert record['fields']['capture_device_luid'] == {
-        'high_part': 0, 'low_part': 97705,
-    }
+    assert 'capture_device_luid' not in record['fields']
 
 
 @pytest.mark.parametrize(
@@ -298,7 +293,7 @@ def test_failure_events_keep_subsystem_classification_and_detail(
 
     assert record['subsystem'] == subsystem
     assert record['error_code'] == error.value
-    assert record['fields']['detail'] == 'injected deterministic failure'
+    assert 'detail' not in record.get('fields', {})
 
 
 def test_stage6_audio_error_taxonomy_is_stable():
@@ -347,7 +342,7 @@ def test_native_event_updates_actual_configuration_and_adapter_chain(tmp_path):
     finally:
         session.close()
 
-    assert summary['adapter_topology']['capture_device_luid'] == {'high': 1, 'low': 2}
+    assert 'capture_device_luid' not in summary['adapter_topology']
     assert summary['actual_configuration']['capture_dimensions'] == {
         'width': 2560, 'height': 1440,
     }
@@ -399,7 +394,7 @@ def test_engine_log_capture_parses_native_events_and_rotates(tmp_path):
 
     assert 'legacy startup line' in capture.startup_text()
     assert summary['native_capture_health']['frames_acquired'] == 10
-    assert engine_log.stat().st_size <= 90
+    assert not engine_log.exists()
 
 
 def test_diagnostic_zip_is_bounded_parseable_redacted_and_contains_no_media(tmp_path):
@@ -415,7 +410,7 @@ def test_diagnostic_zip_is_bounded_parseable_redacted_and_contains_no_media(tmp_
         encoding='utf-8')
     try:
         for index in range(100):
-            session.emit('capture', 'bounded_snapshot', index=index, detail='x' * 80)
+            session.emit('capture', 'health_snapshot', index=index, detail='x' * 80)
         destination = session.export_zip(
             tmp_path / 'FTHR-Clips-Diagnostics-test.zip',
             ui_log_path=ui_log,
@@ -428,8 +423,7 @@ def test_diagnostic_zip_is_bounded_parseable_redacted_and_contains_no_media(tmp_
     with zipfile.ZipFile(destination) as archive:
         names = set(archive.namelist())
         assert names == {
-            'diagnostic-summary.json', 'events.jsonl', 'ui.log',
-            'engine.log', 'README.txt',
+            'diagnostic-summary.json', 'events.jsonl', 'README.txt',
         }
         summary = json.loads(archive.read('diagnostic-summary.json'))
         for line in archive.read('events.jsonl').decode('utf-8').splitlines():
@@ -442,7 +436,7 @@ def test_diagnostic_zip_is_bounded_parseable_redacted_and_contains_no_media(tmp_
     assert 'C:\\Users\\Alice' not in combined
     assert 'secret-value' not in combined
     assert 'hunter2' not in combined
-    assert '%USERPROFILE%' in combined
+    assert '%USERPROFILE%' not in combined
     assert not any(Path(name).suffix.lower() in {'.mp4', '.mkv', '.png', '.wav'}
                    for name in names)
 
@@ -459,7 +453,7 @@ def test_previous_unclean_session_is_reported_on_next_launch(tmp_path):
 
     assert any(event['event'] == 'previous_session_unclean' for event in events)
     assert summary['previous_session']['status'] == 'did_not_shut_down_cleanly'
-    assert summary['previous_session']['session_id'] == first.session_id
+    assert 'previous-session/identity.json' in second._previous_session_export()
 
 
 def test_finished_archive_scrubs_profile_in_current_and_legacy_errors(tmp_path):
@@ -486,11 +480,85 @@ def test_finished_archive_scrubs_profile_in_current_and_legacy_errors(tmp_path):
         for name in archive.namelist():
             content = archive.read(name).decode()
             assert 'Ticket' not in content and "Brien" not in content
-            if name.endswith('.jsonl'):
-                assert any('%USERPROFILE%' in str(json.loads(line))
-                           for line in content.splitlines())
+            assert '%USERPROFILE%' not in content and 'partial.mp4' not in content
         prior = archive.read('previous-session/events.jsonl').splitlines()
-        assert '%USERPROFILE%' in json.loads(prior[-1])['detail']
+        assert prior and all('detail' not in json.loads(line) for line in prior)
+
+
+def test_private_values_never_reach_new_records_or_reexported_history(tmp_path):
+    handles = ['PixelNomad733', 'player@example.invalid', '名前付きの猫', 'Discord#3194']
+    first = DiagnosticSession('2.1.5', root=tmp_path).start()
+    first.close()
+    legacy = {'subsystem': 'audio', 'event': 'application_audio_snapshot',
+              'session_id': first.session_id, 'fields': {'sources': [
+                  {'identity': handles[0], 'display_name': handles[1], 'packet_count': 17}],
+                  'stderr_tail': handles[2]}}
+    with first.events_path.open('a', encoding='utf8') as file:
+        file.write(json.dumps(legacy) + '\n')
+    session = DiagnosticSession('2.1.6', root=tmp_path).start()
+    try:
+        assert not session.emit('audio', handles[0])
+        assert not session.emit(handles[2], 'terminal')
+        session.emit('export', 'drag_handoff', state=handles[0], error=handles[1],
+                     reason='accepted', elapsed_ms=23, output=handles[3],
+                     detail=handles[0], width=handles[2])
+        session.emit_native({'subsystem': 'audio', 'event': 'application_audio_snapshot',
+                             'transitions': [{'source_ordinal': 2, 'outcome': 'provider_failed',
+                                              'failure_stage': 'activation', 'status': -1,
+                                              'display_name': handles[0]}]})
+        session.update_summary('hardware', {'cpu': {'model': handles[1]},
+                               'gpu_adapters': [{'name': 'NVIDIA GeForce RTX 4070',
+                                                 'driver_version': '32.0.15.6109'},
+                                                {'name': 'NVIDIA ' + handles[0]}]})
+        session.merge_summary('audio_health', **{handles[3]: {'packet_count': 2}})
+        destination = session.export_zip(tmp_path / 'report.zip')
+        assert all(value not in session.events_path.read_text() for value in handles)
+        with zipfile.ZipFile(destination) as archive:
+            for entry in archive.namelist():
+                contents = archive.read(entry).decode()
+                for value in handles:
+                    assert value not in contents and json.dumps(value)[1:-1] not in contents
+            current = [json.loads(line) for line in archive.read('events.jsonl').splitlines()]
+            assert current[-2]['fields'] == {'reason': 'accepted', 'elapsed_ms': 23}
+            assert current[-1]['fields']['transitions'] == [
+                {'source_ordinal': 2, 'outcome': 'provider_failed',
+                 'failure_stage': 'activation', 'status': -1}]
+            prior = archive.read('previous-session/events.jsonl').splitlines()
+            assert json.loads(prior[-1])['fields']['sources'] == [{'packet_count': 17}]
+            devices = json.loads(archive.read('diagnostic-summary.json'))['hardware']['gpu_adapters']
+            assert devices == [{'name': 'NVIDIA GeForce RTX 4070', 'driver_version': '32.0.15.6109'}, {}]
+    finally:
+        session.close()
+
+
+def test_share_outcome_survives_exhausted_health_event_budget(tmp_path):
+    session = DiagnosticSession('2.1.5', root=tmp_path, max_event_bytes=512).start()
+    try:
+        for index in range(20):
+            session.emit('audio', 'audio_health_snapshot', packet_count=index)
+        session.emit('export', 'playback_validation', reason='passed', decoded_frame_count=150)
+        path = session.export_zip(tmp_path / 'report.zip')
+        with zipfile.ZipFile(path) as archive:
+            records = [json.loads(line) for line in archive.read('events.jsonl').splitlines()]
+            assert records[-1]['fields'] == {'reason': 'passed', 'decoded_frame_count': 150}
+            assert session.events_path.stat().st_size <= 512
+            assert session.summary()['dropped_events'] > 0
+    finally:
+        session.close()
+
+
+def test_gui_startup_does_not_persist_console_or_traceback_text(tmp_path, monkeypatch):
+    import io
+    import sys
+    from core.startup_logging import setup_file_logging
+
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(sys, 'stdout', io.StringIO())
+    monkeypatch.setattr(sys, 'stderr', io.StringIO())
+    setup_file_logging()
+    print('ExamplePrivateHandle')
+    print('Error in D:/ExamplePrivateHandle/clip.mp4', file=sys.stderr)
+    assert not list(tmp_path.rglob('*.log'))
 
 
 def test_settings_troubleshooting_action_emits_export_request(
@@ -534,13 +602,12 @@ def test_export_preserves_previous_engine_failure_after_restart(tmp_path):
     try:
         output = second.export_zip(tmp_path / 'report.zip', ui_log_path=tmp_path / 'missing')
         with zipfile.ZipFile(output) as archive:
-            assert 'FileNotFoundError' in archive.read('engine.log').decode()
-            prior = archive.read('previous-session/engine.log').decode()
-            assert 'AMF failure' in prior and 'secret-value' not in prior
+            assert 'engine.log' not in archive.namelist()
+            assert 'previous-session/engine.log' not in archive.namelist()
             events = archive.read('previous-session/events.jsonl').decode()
             assert first.session_id in events and 'runtime_failed' in events
             summary = json.loads(archive.read('diagnostic-summary.json'))
-            assert 'previous-session/engine.log' in summary['export']['files']
+            assert 'previous-session/events.jsonl' in summary['export']['files']
     finally:
         second.close()
 

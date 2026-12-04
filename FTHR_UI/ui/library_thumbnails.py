@@ -255,17 +255,27 @@ class _ThumbnailWorker(QRunnable):
         self.cancel_event = cancel_event or threading.Event()
         self.signals = _ThumbnailSignals()
 
+    def _publish(self, image, metadata, cache_path, duration):
+        if getattr(self, '_deliver_cached_image', False):
+            self.signals.cached_ready.emit(self.file_path, image, metadata)
+        else:
+            self.signals.finished.emit(self.file_path, cache_path, int(duration))
+
     def run(self):
         started = time.monotonic()
         metadata_ms = 0
         cache_hit = False
         cache_path = ''
         temp_path = ''
+        metadata = image = None
+        duration = 0.0
+        reason = None
         try:
             if self.cancel_event.is_set():
                 return
             if not is_completed_video_path(self.file_path):
-                self.signals.finished.emit(self.file_path, '', 0)
+                reason = 'source_unavailable'
+                self._publish(None, None, '', 0)
                 return
             source_stat = os.stat(self.file_path)
             cache_path = _worker_thumb_path(self, source_stat)
@@ -283,10 +293,7 @@ class _ThumbnailWorker(QRunnable):
                 if self.cancel_event.is_set():
                     return
                 cache_hit = True
-                if getattr(self, '_deliver_cached_image', False):
-                    self.signals.cached_ready.emit(self.file_path, image, metadata)
-                else:
-                    self.signals.finished.emit(self.file_path, cache_path, int(duration))
+                self._publish(image, metadata, cache_path, duration)
                 return
             if exists and image is None:
                 # Never retain a corrupt generation just because its filename
@@ -299,26 +306,38 @@ class _ThumbnailWorker(QRunnable):
                 # A decoder timeout or temporarily unavailable tool says
                 # nothing permanent about the media. Retry unchanged files
                 # after a short cooldown, including markers from older builds.
-                self.signals.finished.emit(self.file_path, '', int(duration))
+                reason = 'cooldown'
+                self._publish(image, metadata, cache_path if image is not None else '', duration)
                 return
             if metadata is None and not preview_only:
                 metadata_started = time.monotonic()
-                probed = _probe_with_owned_process(self.file_path, self.cancel_event)
+                try:
+                    probed = _probe_with_owned_process(self.file_path, self.cancel_event)
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    probed = None
                 metadata_ms = round((time.monotonic() - metadata_started) * 1000)
                 if self.cancel_event.is_set() or not _same_thumbnail_source(self.file_path, source_stat):
                     return
                 if probed is not None:
                     duration = probed.duration_seconds or 0.0
-                    os.makedirs(THUMB_CACHE_DIR, exist_ok=True)
-                    _write_cached_duration(
-                        dur_path, duration, probed.width or 0, probed.height or 0,
-                        probed.average_fps or 0.0, probed.video_bitrate_bps or 0,
-                        probed.total_bitrate_bps or 0)
+                    if probed.width and probed.height:
+                        metadata = (
+                            duration, probed.width, probed.height, probed.average_fps or 0.0,
+                            probed.video_bitrate_bps or 0, probed.total_bitrate_bps or 0)
+                        try:
+                            os.makedirs(THUMB_CACHE_DIR, exist_ok=True)
+                            _write_cached_duration(dur_path, *metadata)
+                        except OSError:
+                            reason = 'cache_write_failed'
+                if metadata is None:
+                    reason = 'probe_failed'
             if self.cancel_event.is_set():
                 return
-            cached_pixels = image is not None
-            if not cached_pixels:
-                image = _decode_thumbnail_with_owned_process(self.file_path, self.cancel_event)
+            if image is None:
+                try:
+                    image = _decode_thumbnail_with_owned_process(self.file_path, self.cancel_event)
+                except (OSError, RuntimeError, TypeError, ValueError):
+                    image = None
             if image is None:
                 if self.cancel_event.is_set():
                     return
@@ -327,7 +346,8 @@ class _ThumbnailWorker(QRunnable):
                     Path(failed_path).touch()
                 except OSError:
                     pass
-                self.signals.finished.emit(self.file_path, '', int(duration))
+                reason = 'decode_failed'
+                self._publish(None, metadata, '', duration)
                 return
 
             if self.cancel_event.is_set() or not _same_thumbnail_source(self.file_path, source_stat):
@@ -342,26 +362,25 @@ class _ThumbnailWorker(QRunnable):
                         os.unlink(temp_path)
                     except OSError:
                         pass
-            if cached_pixels and getattr(self, '_deliver_cached_image', False):
-                self.signals.cached_ready.emit(self.file_path, image, read_cached_metadata(dur_path))
-            else:
-                self.signals.finished.emit(self.file_path, cache_path, int(duration))
-        except Exception as error:
+            self._publish(image, metadata, cache_path, duration)
+        except Exception:
             # Thumbnail/metadata enrichment must never invalidate a clip that
             # was already transactionally published by the engine.
             if self.cancel_event.is_set():
                 return
-            emit_event(
-                'library', 'thumbnail_generation_failed', state='FAILED',
-                detail=f'{type(error).__name__}: {error}')
+            reason = reason or ('cache_write_failed' if image is not None else 'source_unavailable')
             try:
                 if cache_path:
                     os.makedirs(THUMB_CACHE_DIR, exist_ok=True)
                     Path(_get_negative_cache_path(cache_path)).touch()
             except (OSError, UnboundLocalError):
                 pass
-            self.signals.finished.emit(self.file_path, '', 0)
+            self._publish(image, metadata, '', duration)
         finally:
+            if reason is not None and not self.cancel_event.is_set():
+                emit_event(
+                    'library', 'thumbnail_unavailable', state='DEGRADED',
+                    reason=reason, metadata_available=metadata is not None)
             try:
                 if temp_path:
                     try:
@@ -370,13 +389,12 @@ class _ThumbnailWorker(QRunnable):
                         pass
                 if cache_path and not self.cancel_event.is_set():
                     maybe_prune_thumbnail_cache(THUMB_CACHE_DIR)
-            except Exception as error:
+            except Exception:
                 # Cache maintenance is optional; it must never prevent the
                 # terminal diagnostic signal that releases the job owner.
                 emit_event(
                     'library', 'thumbnail_cache_maintenance_failed',
-                    state='FAILED',
-                    detail=f'{type(error).__name__}: {error}')
+                    state='FAILED')
             finally:
                 self.signals.diagnostic_finished.emit(
                     round((time.monotonic() - started) * 1000),
@@ -439,12 +457,12 @@ class _ImageThumbnailWorker(QRunnable):
                 raise OSError('thumbnail cache write failed')
             os.replace(temp_path, cache_path)
             self.signals.finished.emit(self.file_path, image)
-        except Exception as error:
+        except Exception:
             if self.cancel_event.is_set():
                 return
             emit_event(
-                'library', 'thumbnail_generation_failed', state='FAILED',
-                detail=f'{type(error).__name__}: {error}')
+                'library', 'thumbnail_unavailable', state='FAILED',
+                reason='decode_failed', metadata_available=False)
             try:
                 if cache_path:
                     Path(_get_negative_cache_path(cache_path)).parent.mkdir(
@@ -462,13 +480,12 @@ class _ImageThumbnailWorker(QRunnable):
                         pass
                 if cache_path and not self.cancel_event.is_set():
                     maybe_prune_thumbnail_cache(THUMB_CACHE_DIR)
-            except Exception as error:
+            except Exception:
                 # Cache maintenance is optional; it must not strand the
                 # in-flight owner by suppressing the terminal signal.
                 emit_event(
                     'library', 'thumbnail_cache_maintenance_failed',
-                    state='FAILED',
-                    detail=f'{type(error).__name__}: {error}')
+                    state='FAILED')
             finally:
                 self.signals.diagnostic_finished.emit(
                     round((time.monotonic() - started) * 1000), 0, cache_hit)

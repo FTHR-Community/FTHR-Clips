@@ -538,7 +538,7 @@ def test_startup_gate_holds_previously_admitted_export_before_process_launch(
         task.thread.join(3)
 
 
-def test_quick_finish_survives_editor_close_and_reports_output_identity(
+def test_quick_finish_survives_editor_close_and_reports_output_state(
         monkeypatch, tmp_path):
     events = []
     monkeypatch.setattr(queue, 'emit_event',
@@ -558,7 +558,7 @@ def test_quick_finish_survives_editor_close_and_reports_output_identity(
     assert task.done
     terminal = next(fields for args, fields in reversed(events)
                     if args == ('export', 'terminal'))
-    assert terminal['output'] == task.output
+    assert 'output' not in terminal and 'source' not in terminal
     assert terminal['output_exists'] is False
 
 
@@ -600,8 +600,7 @@ def test_export_queue_reports_failure_after_successful_encode(
     terminal = next(fields for args, fields in events if args == ('export', 'terminal'))
     assert terminal['state'] == 'FAILED'
     assert terminal['exit_code'] == 0
-    assert terminal['detail'] == reason
-    assert terminal['stderr_tail'] == 'Encoded one frame'
+    assert 'detail' not in terminal and 'stderr_tail' not in terminal
 
 
 def test_terminal_stat_failure_cannot_strand_queue_task(monkeypatch, tmp_path):
@@ -834,7 +833,7 @@ def test_share_window_reports_real_export_stages(qtbot, monkeypatch, tmp_path,
     assert statuses[0] == 'Queued'
     assert 'Rendering overlays…' not in statuses
     assert any(status.startswith('Exporting · ') for status in statuses)
-    assert statuses[-1] == 'Finalizing…'
+    assert statuses[-1] == 'Verifying playback…'
     assert sorted(p.name for p in (tmp_path / 'Shared').iterdir()) == [Path(output).name]
     media = probe_media(output)
     assert media.has_audio
@@ -873,8 +872,8 @@ def test_discord_share_retries_measured_oversize_once(
     monkeypatch.setattr(queue, 'choose_video_args', encoder)
     validate = clip_viewer._validate_export_output
 
-    def simulate_encoder_overshoot(path, ffmpeg, cancel):
-        validate(path, ffmpeg, cancel)
+    def simulate_encoder_overshoot(path, ffmpeg, cancel, **options):
+        validate(path, ffmpeg, cancel, **options)
         if len(rates) <= oversized_attempts:
             # Simulate a variable-rate overshoot after a real, decodable encode.
             extra = int(limit * 1.155) - path.stat().st_size

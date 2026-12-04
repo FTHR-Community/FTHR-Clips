@@ -82,6 +82,7 @@ struct MicrophoneSession {
     WAVEFORMATEX* format = nullptr;
     HANDLE sample_event = nullptr;
     AudioFormatConverter converter;
+    MicrophonePacketTimeline timeline;
     std::vector<float> converted;
     std::vector<uint8_t> silent_input;
 
@@ -463,13 +464,26 @@ struct WindowsMicrophoneAudioProvider::Impl {
     }
 
     bool ConvertAndSubmit(MicrophoneSession* session, const BYTE* data,
-                          uint32_t input_frames, uint64_t qpc_100ns, bool silent) {
+                          uint32_t input_frames, uint64_t device_position,
+                          uint64_t qpc_100ns, DWORD flags) {
         if (!session || input_frames == 0) return true;
-        if (qpc_100ns == 0) qpc_100ns = CurrentAudioTimeline100ns();
         const uint32_t input_rate = session->converter.input_sample_rate();
         if (input_rate == 0) {
             SetError("microphone converter has no input sample rate");
             return false;
+        }
+        MicrophonePacketTiming microphone_timing;
+        if (config.loopback) {
+            if (qpc_100ns == 0) qpc_100ns = CurrentAudioTimeline100ns();
+        } else {
+            const bool timestamp_valid = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) == 0;
+            microphone_timing = session->timeline.Observe(
+                timestamp_valid ? std::optional<uint64_t>(device_position) : std::nullopt,
+                timestamp_valid ? qpc_100ns : 0, input_frames, input_rate,
+                (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0,
+                next_timeline_100ns == 0 && (!timestamp_valid || qpc_100ns == 0)
+                    ? CurrentAudioTimeline100ns() : 0);
+            qpc_100ns = microphone_timing.packet_qpc_100ns;
         }
         // Record endpoint packet timing independently of converter output. A
         // persistent resampler may legally emit no canonical samples for its
@@ -495,8 +509,9 @@ struct WindowsMicrophoneAudioProvider::Impl {
             no_packet, qpc_100ns, std::memory_order_release,
             std::memory_order_relaxed);
         if (!EnsureEncoder(qpc_100ns)) return false;
-        const auto timeline = ReconcileAudioTimelinePacket(
-            next_timeline_100ns, qpc_100ns, input_frames, input_rate);
+        const auto timeline = config.loopback
+            ? ReconcileAudioTimelinePacket(next_timeline_100ns, qpc_100ns, input_frames, input_rate)
+            : microphone_timing.continuity;
         if (timeline.normal_jitter_absorbed) {
             normal_jitter_absorbed_count.fetch_add(1, std::memory_order_relaxed);
         }
@@ -522,9 +537,9 @@ struct WindowsMicrophoneAudioProvider::Impl {
         // Apply any hard overlap before observing drift.  The drift controller
         // must see the post-repair packet position; otherwise one timestamp
         // error is corrected once by prefix dropping and again by SWR.
-        const uint64_t submit_qpc_100ns = qpc_100ns
-            + (static_cast<uint64_t>(skip_frames) * 10'000'000ULL)
-                / static_cast<uint64_t>(input_rate);
+        const uint64_t submit_qpc_100ns = config.loopback
+            ? qpc_100ns + (static_cast<uint64_t>(skip_frames) * 10'000'000ULL) / input_rate
+            : microphone_timing.drift_qpc_100ns;
         const auto adjustment = drift.Observe(submit_qpc_100ns, submitted_frames);
         if (adjustment.sample_delta != 0 && adjustment.compensation_distance_samples > 0
                 && !session->converter.ApplyDriftCorrection(
@@ -539,7 +554,8 @@ struct WindowsMicrophoneAudioProvider::Impl {
             last_swr_compensation_qpc_100ns.store(submit_qpc_100ns,
                 std::memory_order_release);
         }
-        const uint64_t expected_qpc_100ns = next_timeline_100ns;
+        const uint64_t expected_qpc_100ns = config.loopback
+            ? next_timeline_100ns : microphone_timing.expected_qpc_100ns;
         const uint64_t last_swr = last_swr_compensation_qpc_100ns.load(
             std::memory_order_acquire);
         const uint64_t swr_delta = expected_qpc_100ns >= last_swr
@@ -582,7 +598,7 @@ struct WindowsMicrophoneAudioProvider::Impl {
             return true;
         }
         const uint8_t* input = data;
-        if (silent || !input) {
+        if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || !input) {
             const size_t bytes = static_cast<size_t>(input_frames)
                 * session->format->nBlockAlign;
             session->silent_input.assign(bytes, 0);
@@ -691,8 +707,8 @@ struct WindowsMicrophoneAudioProvider::Impl {
                     discontinuity_count.fetch_add(1, std::memory_order_relaxed);
                 }
                 const auto processing_started = std::chrono::steady_clock::now();
-                const bool converted = ConvertAndSubmit(session, data, frames, qpc_100ns,
-                    (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+                const bool converted = ConvertAndSubmit(
+                    session, data, frames, device_position, qpc_100ns, flags);
                 const auto processing_duration = std::chrono::duration_cast<
                     std::chrono::nanoseconds>(
                         std::chrono::steady_clock::now() - processing_started);

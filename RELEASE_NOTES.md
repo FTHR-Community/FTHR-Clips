@@ -1,4 +1,12 @@
-# FTHR Clips 2.1.5
+# FTHR Clips 2.1.6
+
+## Update 2.1.6 Windows
+
+- Reduce microphone pops caused by timestamp jitter during capture.
+- Improve per-program audio discovery and explain when the Windows build cannot capture individual programs.
+- Recover from failed thumbnail or clip detail probes, verify exports before publishing them, and improve Discord file sharing.
+- Toggle fullscreen video in the editor with F11 and prevent the native Windows caption from appearing over the custom controls.
+- Limit diagnostic reports to technical measurements, system specifications, and fixed status codes.
 
 ## Update 2.1.5 Windows
 
@@ -13,6 +21,12 @@ Fixed:
 - Fixed an issue where NVENC exporting wasn't available
 - Fixed an issue when trying to start fullscreen capture on multi monitor setups
 - Fixed an issue where the capture notification didn't display correctly
+
+## 24 November 2026 — Linux candidate
+
+- Record the desktop and save replays while a manual recording is active.
+- The x86-64 AppImage targets Ubuntu 22.04 and glibc 2.35. Qualification covered FUSE and extract-and-run startup in WSLg and overlapping recording and replay in a controlled X11 session.
+- Physical GPU, audio, compositor, and distribution qualification remains open.
 
 ## 23 November 2026 — Windows update
 

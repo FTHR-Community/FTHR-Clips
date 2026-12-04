@@ -649,6 +649,7 @@ def test_initial_decode_result_rejects_stale_playing_and_failed_results():
             published.append((generation, image)))
     viewer = SimpleNamespace(
         _closing=False, video_widget=video,
+        crop_thumbnail=SimpleNamespace(isVisible=lambda: False),
         player=SimpleNamespace(playbackState=lambda: state[0]))
 
     ClipViewer._on_initial_decoded_frame(viewer, (3, _image(), None))
@@ -680,6 +681,8 @@ def test_invalid_media_keeps_poster_and_does_not_claim_a_real_frame(qtbot):
 def test_fullscreen_button_escape_and_f11_preserve_editor_state(
         monkeypatch, qtbot, tmp_path):
     viewer = _viewer(monkeypatch, qtbot, tmp_path)
+    viewer.show()
+    qtbot.waitUntil(viewer._studio_transport.isVisible)
     viewer._effects['contrast'] = 33
     viewer.audio_output.setVolume(0.42)
     viewer.audio_output.setMuted(True)
@@ -690,16 +693,22 @@ def test_fullscreen_button_escape_and_f11_preserve_editor_state(
         dict(viewer._effects), viewer.clip_path)
     viewer._toggle_fullscreen()
     assert viewer.isFullScreen()
+    assert viewer._editor_header.isHidden() and viewer._studio_transport.isHidden()
+    assert viewer._studio_timeline.isHidden() and viewer._studio_actions.isHidden()
+    assert viewer._studio_video_sidebar.isHidden() and viewer._studio_audio_sidebar.isHidden()
     assert (
         viewer.player.playbackState(), viewer.player.position(),
         viewer.audio_output.volume(), viewer.audio_output.isMuted(),
         dict(viewer._effects), viewer.clip_path) == before
+    qtbot.waitUntil(lambda: viewer._video_clip_frame.size() == viewer.size())
 
     viewer._handle_escape_shortcut()
     assert not viewer.isFullScreen()
-    viewer._handle_f11_shortcut()
+    qtbot.waitUntil(viewer._studio_transport.isVisible)
+    assert viewer._editor_header.isVisible()
+    qtbot.keyClick(viewer, Qt.Key.Key_F11)
     assert viewer.isFullScreen()
-    viewer._handle_f11_shortcut()
+    qtbot.keyClick(viewer, Qt.Key.Key_F11)
     assert not viewer.isFullScreen()
     viewer._teardown_player()
 
@@ -804,6 +813,7 @@ def test_rapid_effect_changes_never_reload_media_or_construct_a_player(
 
     monkeypatch.setattr(clip_viewer, 'QMediaPlayer', unexpected_player)
     preview = viewer.video_widget
+    preview.set_software_preview_enabled(True)
     preview._active_preview_request = {'generation': 1, 'serial': 1}
     preview._latest_video_frame = object()
     for value in range(-100, 101, 10):

@@ -35,12 +35,31 @@ struct WindowsAudioSessionDescriptor {
     std::string runtime_group_key;       // generation-local; never persisted
     AudioSourceIdentity identity;
     bool currently_active = false;
+    uint64_t root_process_created = 0;   // FILETIME, generation-local
+};
+
+struct WindowsAudioDiscoveryIssue {
+    const char* reason = "";
+    uint32_t windows_error = 0;
+    uint32_t runtime_process_id = 0;
+};
+
+struct WindowsAudioDiscoveryDiagnostics {
+    uint32_t active_session_processes = 0;
+    uint32_t unattributed_active_sessions = 0;
+    uint32_t active_groups = 0;
+    uint32_t inactive_groups = 0;
+    uint32_t excluded_groups = 0;
+    uint32_t snapshot_identity_fallbacks = 0;
+    uint32_t unresolved_active_processes = 0;
+    std::vector<WindowsAudioDiscoveryIssue> issues;
 };
 
 struct WindowsAudioSessionUpdate {
     std::vector<WindowsAudioSessionDescriptor> current;
     std::vector<std::string> appeared_runtime_groups;
     std::vector<std::string> disappeared_runtime_groups;
+    WindowsAudioDiscoveryDiagnostics diagnostics;
 };
 
 // Local policy helpers. These require no network/service lookup and provide a
@@ -51,7 +70,11 @@ std::string ResolveWindowsAudioSourceName(const std::wstring& executable_basenam
 std::string ResolveWindowsAudioSourceName(const std::wstring& executable_basename,
                                           const std::wstring& executable_description);
 std::string BuildWindowsRuntimeGroupKey(uint32_t root_process_id,
-                                        const std::wstring& executable_basename);
+                                        const std::wstring& executable_basename,
+                                        uint64_t root_process_created = 0);
+bool CanUseWindowsSnapshotAudioIdentity(
+    uint64_t process_created, uint64_t session_scan_started,
+    const std::wstring& snapshot_basename) noexcept;
 bool IsVerifiedWindowsAudioParent(uint64_t child_created, uint64_t parent_created,
                                   uint64_t snapshot_started) noexcept;
 bool IsFthrAudioUiParent(uint32_t verified_parent, uint32_t announced_ui,
@@ -89,7 +112,7 @@ public:
     // make an application disappear from multitrack capture.
     void RequestRefresh() { MarkDirty(); }
     bool RefreshIfNeeded(WindowsAudioSessionUpdate* update);
-    const std::string& last_error() const { return last_error_; }
+    uint32_t last_status() const { return last_status_; }
 
 private:
     class SessionNotification;
@@ -112,7 +135,8 @@ private:
     bool started_ = false;
     std::atomic<bool> dirty_{false};
     std::vector<WindowsAudioSessionDescriptor> current_;
-    std::string last_error_;
+    WindowsAudioDiscoveryDiagnostics discovery_diagnostics_;
+    uint32_t last_status_ = 0;
     std::vector<std::string> excluded_identities_;
 };
 

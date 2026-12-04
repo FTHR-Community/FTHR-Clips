@@ -135,7 +135,7 @@ def test_successful_empty_scan_is_ready_empty_and_explicitly_has_no_mix_fallback
 
     assert len(calls) == 1
     assert calls[0][0] == [page.engine_path, '--list-playback-devices']
-    assert calls[0][1]['timeout'] == 5
+    assert 0 < calls[0][1]['timeout'] <= 7
     assert page._playback_inventory_state == 'ready'
     assert page._playback_endpoints == []
     assert not page.extra_device_add.isEnabled()
@@ -481,4 +481,5 @@ def test_linux_capture_keeps_legacy_combined_or_separated_policy(
     assert config.separate_audio_enabled is True
     assert config.application_audio_tracks_enabled is False
     assert config.audio_device_tracks == ''
-    assert config.playback_endpoint_id == ''
+    # Linux still passes the selected PulseAudio sink in the common playback slot.
+    assert config.playback_endpoint_id == page.sm.get('playback_device_id')

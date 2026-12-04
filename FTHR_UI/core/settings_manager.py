@@ -549,6 +549,11 @@ class SettingsManager:
             except Exception as backup_error:
                 self._persistence_blocked = True
                 preservation_error = backup_error
+            from core.field_diagnostics import emit_event
+            emit_event('application', 'settings_load_failed', state='DEGRADED',
+                       invalid_json=isinstance(e, json.JSONDecodeError),
+                       settings_preserved=self._corrupt_backup_verified,
+                       persistence_blocked=self._persistence_blocked)
             try:
                 print(f'Failed to load settings: {e}. Using defaults in memory.')
                 if preservation_error is not None:
