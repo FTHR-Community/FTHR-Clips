@@ -194,6 +194,7 @@ class ScreenshotCropSaveWorker(QThread):
         self._source_path = str(source_path)
         self._crop_rect = QRect(crop_rect)
         self._staged_path = Path(staged_path)
+        self.error: tuple[str, str] | None = None
 
     def run(self):
         try:
@@ -211,6 +212,7 @@ class ScreenshotCropSaveWorker(QThread):
             cropped = QImage()
         except ScreenshotSaveError as error:
             self._staged_path.unlink(missing_ok=True)
+            self.error = (error.code, error.detail)
             self.failed.emit(error.code, error.detail)
         else:
             self.succeeded.emit(str(self._staged_path))

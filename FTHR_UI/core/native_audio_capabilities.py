@@ -1,4 +1,4 @@
-"""Fail-closed qualification of native Programs audio policy support."""
+"""Qualification of optional policies in the existing native engine."""
 from __future__ import annotations
 
 import hashlib
@@ -8,6 +8,7 @@ import sys
 
 _CAPABILITY = b'FTHR_AUDIO_EXCLUSIONS_CAPABILITY_V1'
 _BACKUP_CAPABILITY = b'FTHR_AUDIO_BACKUP_CAPABILITY_V1'
+_X11_DISPLAY_CAPABILITY = b'FTHR_X11_DISPLAY_CAPTURE_CAPABILITY_V1'
 _verified: set[tuple[str, str, bytes]] = set()
 
 
@@ -30,16 +31,21 @@ def native_audio_policy_arguments(*, audio_enabled=True, programs_enabled=True,
 
 
 def native_audio_exclusions_supported(engine, *, runner=None, timeout=3.0) -> bool:
-    return _native_audio_capability_supported(engine, _CAPABILITY,
+    return _native_capability_supported(engine, _CAPABILITY,
         '--audio-exclusions-capability', runner=runner, timeout=timeout)
 
 
 def native_audio_backup_control_supported(engine, *, runner=None, timeout=3.0) -> bool:
-    return _native_audio_capability_supported(engine, _BACKUP_CAPABILITY,
+    return _native_capability_supported(engine, _BACKUP_CAPABILITY,
         '--audio-backup-capability', runner=runner, timeout=timeout)
 
 
-def _native_audio_capability_supported(engine, capability, command, *, runner, timeout) -> bool:
+def native_x11_display_capture_supported(engine, *, runner=None, timeout=3.0) -> bool:
+    return _native_capability_supported(engine, _X11_DISPLAY_CAPABILITY,
+        '--x11-display-capture-capability', runner=runner, timeout=timeout)
+
+
+def _native_capability_supported(engine, capability, command, *, runner, timeout) -> bool:
     """Never send an unknown probe command to an older capture executable.
 
     Qualification belongs to the exact executable bytes, not a mutable path or

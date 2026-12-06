@@ -1,7 +1,7 @@
 """Play cached notification and customization sounds.
 
-Preload WAV cues with QSoundEffect. Other formats use QMediaPlayer and
-start after their local file has loaded.
+The detached Linux card plays cues through FFmpeg's Pulse output. Qt playback
+preloads WAVs with QSoundEffect and uses QMediaPlayer for other formats.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 import logging
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QProcess, QUrl
 
 _LOG = logging.getLogger(__name__)
 _MULTIMEDIA_ERROR: str | None = None
@@ -56,13 +56,16 @@ class _Entry:
 class SoundPlayback:
     """Cache sound sources and start them only after they are ready."""
 
-    def __init__(self, parent=None, preload_paths=()):
+    def __init__(self, parent=None, preload_paths=(), *, prefer_pulse=False):
         self._parent = parent
         self._entries: dict[str, _Entry] = {}
         self._generation = 0
         self._active: _Entry | None = None
-        for path in preload_paths:
-            self.prepare(path)
+        self._prefer_pulse = prefer_pulse
+        self._pulse_process: QProcess | None = None
+        if not prefer_pulse:
+            for path in preload_paths:
+                self.prepare(path)
 
     @staticmethod
     def _signature(path: Path) -> tuple[int, int] | None:
@@ -150,7 +153,7 @@ class SoundPlayback:
             entry.pending_generation = None
 
     def _play_if_current(self, entry: _Entry) -> None:
-        if (entry.pending_generation is None
+        if (not entry.ready or entry.pending_generation is None
                 or entry.pending_generation != self._generation):
             return
         entry.pending_generation = None
@@ -172,6 +175,10 @@ class SoundPlayback:
     def stop(self) -> None:
         """Stop all cues and invalidate any delayed start callbacks."""
         self._generation += 1
+        if self._pulse_process is not None:
+            process = self._pulse_process
+            self._pulse_process = None
+            process.kill()
         for entry in self._entries.values():
             self._stop_entry(entry)
         self._active = None
@@ -191,12 +198,57 @@ class SoundPlayback:
 
     def play(self, path: Path | str, volume: int = 100) -> bool:
         """Play a cached or newly loaded cue at ``volume`` percent."""
+        path = Path(path)
         volume = max(0, min(100, int(volume)))
         self.stop()
-        if volume == 0 or not self.prepare(path):
+        if volume == 0 or not path.is_file():
+            return False
+        if self._prefer_pulse and self._play_pulse(path, volume):
+            return True
+        return self._play_qt(path, volume)
+
+    def _play_pulse(self, path: Path, volume: int) -> bool:
+        from core.ffmpeg_tools import FFmpegUnavailable, get_ffmpeg_exe
+
+        try:
+            ffmpeg = get_ffmpeg_exe()
+        except FFmpegUnavailable as error:
+            _LOG.debug('Pulse cue player unavailable: %s', error)
             return False
 
-        entry = self._entries[self._key(Path(path))]
+        process = QProcess(self._parent)
+        self._pulse_process = process
+
+        def done(failed):
+            current = self._pulse_process is process
+            if current:
+                self._pulse_process = None
+            if failed and current:
+                detail = bytes(process.readAllStandardError()).decode(errors='replace')
+                _LOG.warning('Pulse cue playback failed: %s',
+                             detail.strip()[:300] or process.errorString())
+                self._play_qt(path, volume)
+            process.deleteLater()
+
+        process.finished.connect(
+            lambda code, status: done(code != 0 or status != QProcess.ExitStatus.NormalExit))
+        process.errorOccurred.connect(
+            lambda error: done(True) if error == QProcess.ProcessError.FailedToStart else None)
+        # The pinned Linux FFmpeg can send decoded audio straight to the
+        # session's default Pulse/PipeWire sink, independent of the Qt backend.
+        process.start(ffmpeg, [
+            '-hide_banner', '-loglevel', 'error', '-nostdin', '-i', str(path.resolve()),
+            '-map', '0:a:0', '-af', f'volume={volume / 100}',
+            '-f', 'pulse', '-name', 'FTHR Clips', '-stream_name', 'Notification',
+            '-buffer_duration', '40', 'default',
+        ])
+        return True
+
+    def _play_qt(self, path: Path, volume: int) -> bool:
+        if not self.prepare(path):
+            return False
+
+        entry = self._entries[self._key(path)]
         self._generation += 1
         entry.pending_generation = self._generation
         try:

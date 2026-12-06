@@ -25,6 +25,9 @@ _CREATE_NO_WINDOW = 0x08000000
 _NO_WINDOW = {'creationflags': _CREATE_NO_WINDOW} if sys.platform == 'win32' else {}
 
 
+_CAPTURE_EVENTS = {'captured', 'clip', 'saving', 'screenshot', 'recording_saved', 'error'}
+
+
 class CaptureCardClient:
     """Sends show commands to a CaptureCard subprocess over stdin."""
 
@@ -45,6 +48,11 @@ class CaptureCardClient:
             env = dict(os.environ)
             if sys.platform.startswith('linux'):
                 env['FTHR_SUPERVISOR_PID'] = str(os.getpid())
+                # Keep the card usable on Wayland desktops without a running
+                # notification daemon. Only the detached helper needs XWayland.
+                if (env.get('WAYLAND_DISPLAY') and env.get('DISPLAY')
+                        and env.get('QT_QPA_PLATFORM', 'wayland').startswith('wayland')):
+                    env['QT_QPA_PLATFORM'] = 'xcb;wayland'
             from core.theme_manager import ThemeManager
             env['FTHR_CARD_APPEARANCE'] = json.dumps(ThemeManager().runtime_appearance_snapshot())
             # Set the child pipe encoding too, so Windows preserves Unicode clip names.
@@ -114,14 +122,14 @@ class CaptureCardClient:
                 return
             # Ultra mode stays lazy, but capture confirmations must still reach
             # the detached helper, including while the main app is hidden.
-            if event not in {'clip', 'saving', 'screenshot', 'recording_saved', 'error',
-                             'prompt', 'upload_failed', 'visuals', 'background_hide'}:
+            if event not in _CAPTURE_EVENTS and event not in {
+                    'prompt', 'upload_failed', 'visuals', 'background_hide'}:
                 return
         if self._sm is not None:
             if event not in {'visuals', 'background_hide', 'quit', 'startup'}:
                 mode = self._sm.get('capture_card_mode', None)
                 if mode is not None:
-                    capture = event in {'clip', 'saving', 'screenshot', 'recording_saved', 'error'}
+                    capture = event in _CAPTURE_EVENTS
                     detection = event in {'prompt', 'capturing'}
                     visible = (mode == 'all' or (mode == 'capture' and capture)
                                or (mode == 'detection' and detection))

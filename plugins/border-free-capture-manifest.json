@@ -1,10 +1,10 @@
 {
   "id": "fthr.border-free-capture",
-  "name": "Windows Border-Free Capture",
-  "version": "1.0.0",
+  "name": "Border-Free Capture",
+  "version": "1.1.0",
   "api_version": 1,
   "author": "FTHR",
-  "description": "Requires the updated FTHRClips 2.1 Windows host. While enabled, captures the entire selected monitor, including other visible windows, apps and notifications. Cursor is always included; game/window targeting and cropping are unavailable. DXGI failure stops capture without a yellow-border WGC fallback. Saved source preferences are preserved.",
+  "description": "Captures the entire selected monitor with no capture border drawn by FTHRClips. Windows requires the updated FTHRClips 2.1 host and uses DXGI with the cursor included. Linux requires FTHRClips 2.1.4 with X11 capture plugin support and hides the cursor. Wayland controls its own capture indicators. Selected source preferences are preserved.",
   "type": "feature",
   "contributes": {"feature": "feature.zip"}
 }

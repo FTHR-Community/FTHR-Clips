@@ -1,0 +1,6 @@
+node_modules/
+dist/
+com.fthr.clips.sdPlugin/logs/
+com.fthr.clips.sdPlugin/bin/
+com.fthr.clips.sdPlugin/imgs/
+com.fthr.clips.sdPlugin/THIRD_PARTY_NOTICES.txt

@@ -283,3 +283,39 @@ def test_immediate_capture_card_shows_requested_settings(qtbot, monkeypatch):
     assert card._headline == 'CLIP CAPTURED'
     assert card._stats == [('30s', 'Clip length'), ('120 FPS', 'Framerate'), ('1080p', 'Resolution')]
     assert calls == [('clip_captured', {'compact': False})]
+
+def test_wayland_clip_uses_desktop_notification_without_showing_game_overlay(qtbot, monkeypatch):
+    card = capture_card.CaptureCard()
+    qtbot.addWidget(card)
+    monkeypatch.setattr(capture_card.QApplication, 'platformName', lambda: 'wayland')
+    monkeypatch.setattr(capture_card, '_notification_sounds_enabled', lambda: False)
+    calls = []
+
+    def notification(method, signature, arguments):
+        calls.append((method, arguments))
+        return (42,) if method == 'Notify' else ()
+
+    monkeypatch.setattr(card, '_notification_call', notification)
+    card.show_captured(30, 60, 'Source')
+    assert not card.isVisible()
+    method, arguments = calls.pop()
+    assert method == 'Notify'
+    assert arguments[3] == 'Clip captured'
+    assert all(value in arguments[4] for value in ('30s', '60 FPS', 'Source'))
+    card.set_visuals_enabled(False)
+    assert calls.pop() == ('CloseNotification', (42,))
+    card.show_captured()
+    assert not calls
+
+
+def test_xwayland_without_notification_service_shows_capture_card(qtbot, monkeypatch):
+    monkeypatch.setattr(capture_card.QApplication, 'platformName', lambda: 'xcb')
+    monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-test')
+    monkeypatch.setattr(capture_card, '_notification_sounds_enabled', lambda: False)
+    card = capture_card.CaptureCard()
+    qtbot.addWidget(card)
+    monkeypatch.setattr(card, '_notification_call', lambda *_: ())
+    card.show_captured(30, 60, '1080p')
+    assert card.isVisible()
+    assert card.windowFlags() & capture_card.Qt.WindowType.X11BypassWindowManagerHint
+    card._stop_display()

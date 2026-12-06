@@ -5,8 +5,10 @@ CaptureCardClient forwards commands; animations control slide-in, hold,
 and slide-out while timers update shimmer and progress.
 """
 
+from html import escape
 import math
 import os
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -96,7 +98,8 @@ def _get_sound_playback() -> SoundPlayback:
         # The card process is long-lived, so loading the short cues once avoids
         # a decoder startup race every time a clip is saved or the app starts.
         preload = [_resolve_sound(key) for key in _SOUND_FILES]
-        _SOUND_PLAYBACK = SoundPlayback(preload_paths=preload)
+        _SOUND_PLAYBACK = SoundPlayback(
+            preload_paths=preload, prefer_pulse=sys.platform.startswith('linux'))
     return _SOUND_PLAYBACK
 
 
@@ -136,6 +139,10 @@ class CaptureCard(QWidget):
             Qt.WindowType.WindowTransparentForInput |
             Qt.WindowType.WindowDoesNotAcceptFocus,
         )
+        self._notification_bus = None
+        self._native_notification_id = 0
+        if QApplication.platformName() == 'xcb':
+            self.setWindowFlag(Qt.WindowType.X11BypassWindowManagerHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
@@ -335,11 +342,36 @@ class CaptureCard(QWidget):
         if not self._visuals_enabled:
             self._stop_display()
 
+    def _notification_call(self, method, signature, arguments):
+        from jeepney import DBusAddress, MessageType, new_method_call
+        from jeepney.io.blocking import open_dbus_connection
+
+        service = 'org.freedesktop.Notifications'
+        address = DBusAddress('/org/freedesktop/Notifications',
+                              bus_name=service, interface=service)
+        try:
+            if self._notification_bus is None:
+                self._notification_bus = open_dbus_connection()
+            reply = self._notification_bus.send_and_get_reply(
+                new_method_call(address, method, signature, arguments), timeout=1)
+            if reply.header.message_type == MessageType.method_return:
+                return reply.body
+            print(f'[CaptureCard] Desktop rejected {method}: {reply.body}', file=sys.stderr)
+        except (OSError, EOFError, KeyError, RuntimeError) as exc:
+            if self._notification_bus is not None:
+                self._notification_bus.close()
+                self._notification_bus = None
+            print(f'[CaptureCard] Desktop notification failed: {exc}', file=sys.stderr)
+        return ()
+
     def _stop_display(self) -> None:
         # Stop the previous sequence before starting another on the same card.
         if self._seq is not None:
             self._seq.stop()
             self._seq = None
+        if self._native_notification_id:
+            self._notification_call('CloseNotification', 'u', (self._native_notification_id,))
+            self._native_notification_id = 0
         self._prog_timer.stop()
         self._shim_timer.stop()
         self._shimmer_delay.stop()
@@ -382,6 +414,20 @@ class CaptureCard(QWidget):
         # Dispatch sound even when card visuals are disabled.
         if not self._visuals_enabled:
             return
+
+        platform = QApplication.platformName()
+        if platform.startswith('wayland') or (platform == 'xcb' and (
+                os.environ.get('WAYLAND_DISPLAY') or
+                os.environ.get('XDG_SESSION_TYPE', '').lower() == 'wayland')):
+            body = '  ·  '.join(value for value, _ in self._stats)
+            body = '\n'.join(filter(None, (self._detail, body)))
+            reply = self._notification_call('Notify', 'susssasa{sv}i', (
+                'FTHR Clips', 0, '', self._headline.capitalize(), escape(body), [],
+                {'suppress-sound': ('b', True), 'transient': ('b', True)},
+                min(self._hold_duration_ms, 2**31 - 1)))
+            self._native_notification_id = reply[0] if reply else 0
+            if self._native_notification_id or platform != 'xcb':
+                return
 
         # FTHR_CARD_SCREEN_NAME is set by CaptureCardClient based on the user's
         # notification_monitor setting. 'auto' falls back to highest refresh rate.

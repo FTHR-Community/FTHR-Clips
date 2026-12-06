@@ -275,6 +275,8 @@ def send(device_id, path, progress, cancel, *, status=None, wifi=True):
         if status is not None:
             status('Connecting to phone…')
         linux = sys.platform.startswith('linux')
+        if linux:
+            from .linux_bluetooth import DiscoveryError
         family = getattr(socket, 'AF_BLUETOOTH', 31) if linux else AF_BTH
         with socket.socket(family, socket.SOCK_STREAM, RFCOMM) as connection:
             if linux:
@@ -289,6 +291,8 @@ def send(device_id, path, progress, cancel, *, status=None, wifi=True):
             except InterruptedError:
                 raise
             except OSError as exc:
+                if linux and isinstance(exc, DiscoveryError):
+                    raise
                 if getattr(exc, 'winerror', None) == 10049:
                     raise ConnectionError(
                         'Windows could not find the clip receiver. On your phone, restart Bluetooth '

@@ -13,6 +13,13 @@
 #include <unistd.h>
 #include <sys/prctl.h>
 
+#if FTHR_X11_CAPTURE
+extern "C" {
+#include <libavdevice/avdevice.h>
+#include <libavformat/avformat.h>
+}
+#endif
+
 // Signal handling for clean shutdown
 
 static volatile sig_atomic_t g_quit = false;
@@ -47,6 +54,13 @@ int main(int argc, char* argv[]) {
             std::cout << "FTHR_AUDIO_EXCLUSIONS_CAPABILITY_V1" << std::endl;
         else if (std::strcmp(argv[2], "--audio-backup-capability") == 0)
             std::cout << "FTHR_AUDIO_BACKUP_CAPABILITY_V1" << std::endl;
+#if FTHR_X11_CAPTURE
+        else if (std::strcmp(argv[2], "--x11-display-capture-capability") == 0) {
+            avdevice_register_all();
+            if (!av_find_input_format("x11grab")) return 1;
+            std::cout << "FTHR_X11_DISPLAY_CAPTURE_CAPABILITY_V1" << std::endl;
+        }
+#endif
         else return 1;
         return 0;
     }

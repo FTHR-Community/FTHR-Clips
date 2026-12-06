@@ -1,10 +1,10 @@
 {
   "id": "fthr.osu-capture",
   "name": "osu! Capture Compatibility",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "api_version": 1,
   "author": "FTHR",
-  "description": "Works with the shipped FTHRClips 2.1.0 Windows app; no app update required. Requests WGC for your selected source while osu!.exe runs to avoid DXGI access-loss loops. Switching resets replay history and may show a Windows capture border. Disable Border-Free Capture first. Does not change osu! settings; exclusive-fullscreen compatibility is not guaranteed.",
+  "description": "Windows FTHRClips 2.1.0 or later uses WGC for your selected source while osu!.exe runs. Linux requires FTHRClips 2.1.4 with Linux capture plugin support and requests display capture while native lazer or osu! under Wine or Proton runs. Compositor indicators and portal selection may appear. Switching can reset replay history. Your saved source and osu! settings are preserved.",
   "type": "feature",
   "contributes": {"feature": "feature.zip"}
 }

@@ -34,9 +34,7 @@ def cached_model(cache_root=None):
     root = Path(cache_root)
     root.mkdir(parents=True, exist_ok=True)
     destination = root / (MODEL_SHA256 + '.rnnn')
-    if destination.exists():
-        if hashlib.sha256(destination.read_bytes()).hexdigest() != MODEL_SHA256:
-            raise RuntimeError('RNNoise cached model verification failed. Remove the damaged cache file and reopen FTHR.')
+    if destination.is_file() and hashlib.sha256(destination.read_bytes()).hexdigest() == MODEL_SHA256:
         return destination.resolve()
     # Atomic publication prevents a second instance from observing a partial model.
     temporary = None

@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
+#include <iostream>
 #include <fstream>
 #include <sstream>
 #include <unistd.h>
@@ -71,6 +73,13 @@ void ProgramAudioCapture::Start(std::shared_ptr<ReplayStorage> storage, uint32_t
     exclusions_ = std::move(exclusions);
     writer_ = std::move(writer);
     ui_pid_ = ui_pid;
+    std::cout << "[Audio] Per-program capture enabled" << std::endl;
+    if (std::getenv("FLATPAK_ID") && !exclusions_.empty()) {
+        std::cerr << "FTHR_STARTUP_WARNING: PROCESS_AUDIO_INIT_FAILED: Flatpak cannot verify "
+                     "host program ancestry with audio exclusions enabled. Program tracks are unavailable."
+                  << std::endl;
+        return;
+    }
     running_ = true;
     scanner_ = std::thread([this] {
         while (running_) {
@@ -106,7 +115,17 @@ void ProgramAudioCapture::Scan() {
     std::set<uint32_t> seen;
     for (const auto& stream : current) {
         if (!running_) break;
-        auto identity = admitted_program(stream.pid, exclusions_, ui_pid_);
+        // Host and sandbox PIDs can collide. Use the audio server's program
+        // label inside Flatpak only when no ancestry-based exclusion applies.
+        static const char* const flatpak_id = std::getenv("FLATPAK_ID");
+        std::string identity;
+        if (flatpak_id && *flatpak_id) {
+            if (stream.application_id == flatpak_id) continue;
+            identity = executable_identity(stream.program);
+            if (identity == "fthrclips" || identity == "fthr-clips") continue;
+        } else {
+            identity = admitted_program(stream.pid, exclusions_, ui_pid_);
+        }
         if (identity.empty()) continue;
         seen.insert(stream.index);
         auto existing = inputs_.find(stream.index);

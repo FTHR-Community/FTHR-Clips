@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _write(archive, name, data):
     info = zipfile.ZipInfo(name, date_time=(2026, 1, 1, 0, 0, 0))
-    info.compress_type = zipfile.ZIP_DEFLATED
+    # Keep these source-only packages byte-identical across zlib implementations.
+    info.create_system = 3
+    info.compress_type = zipfile.ZIP_STORED
     info.external_attr = 0o100644 << 16
     archive.writestr(info, data)
 

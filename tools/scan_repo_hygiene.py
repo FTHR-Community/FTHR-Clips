@@ -25,6 +25,10 @@ LARGE_FILE_ALLOWLIST = (
     'installer_assets/',            # Inno wizard bitmaps
     '.github/social_preview.png',
 )
+LARGE_RELEASE_EXAMPLES = {
+    'examples/plugins/fthr-christmas.zip',
+    'examples/plugins/fthr-gary-mode.zip',
+}
 
 SECRET_PATTERNS: list[tuple[str, str]] = [
     ('private key',      r'-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY'),
@@ -140,7 +144,8 @@ def scan(paths: list[str]) -> Findings:
             f.add('log', rel, 'log file')
 
         size = p.stat().st_size
-        if size > MAX_BINARY_BYTES and not rel.startswith(LARGE_FILE_ALLOWLIST):
+        if (size > MAX_BINARY_BYTES and not rel.startswith(LARGE_FILE_ALLOWLIST)
+                and rel not in LARGE_RELEASE_EXAMPLES):
             f.add('large file', rel,
                   f'{size / 1024 / 1024:.1f} MB exceeds the '
                   f'{MAX_BINARY_BYTES // 1024 // 1024} MB limit — should this be '

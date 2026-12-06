@@ -118,9 +118,9 @@ bool CaptureEngine::Initialize(const CaptureConfig& cfg) {
                             frames * AudioCapture::kChannels * sizeof(float), start_ns / 100, frames);
                 };
             };
-            if (!microphone_.Start(cfg.microphone_source, replay_storage_, effective_buffer_seconds_ + 5,
+            if (cfg.microphone_gain > 0 && (!microphone_.Start(cfg.microphone_source, replay_storage_, effective_buffer_seconds_ + 5,
                                    source_callback(true), true, cfg.microphone_gain, cfg.microphone_mono)
-                    || !microphone_.HasStream()) {
+                    || !microphone_.HasStream())) {
                 std::cerr << "FTHR_STARTUP_WARNING: MICROPHONE_UNAVAILABLE: "
                              "Microphone could not be opened. Other capture sources remain available."
                           << std::endl;

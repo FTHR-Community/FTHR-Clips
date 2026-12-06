@@ -1,5 +1,6 @@
 """Exercise the ZIP's fallback against isolated copies of legacy host hooks."""
 from dataclasses import replace
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -10,7 +11,8 @@ from plugins.osu_capture.compat import CaptureOverride
 
 
 @pytest.fixture
-def legacy():
+def legacy(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'win32')
     baseline = CaptureConfig(fps=120, buffer_seconds=32, width=0, height=0,
         bitrate_kbps=20000, codec='auto', preset=4, monitor='DISPLAY1',
         scaling='stretch', audio_enabled=False, capture_cursor=False,

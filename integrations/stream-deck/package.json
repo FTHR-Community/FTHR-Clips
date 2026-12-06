@@ -1,0 +1,23 @@
+{
+  "name": "fthr-stream-deck",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test",
+    "validate": "streamdeck validate com.fthr.clips.sdPlugin",
+    "pack": "npm run build && npm run validate && streamdeck pack com.fthr.clips.sdPlugin --output dist"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.4"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.4",
+    "@resvg/resvg-js": "2.6.2",
+    "esbuild": "0.27.4"
+  },
+  "engines": {
+    "node": ">=20.8.1"
+  }
+}

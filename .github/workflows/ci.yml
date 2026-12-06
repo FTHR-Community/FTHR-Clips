@@ -76,6 +76,9 @@ jobs:
           fi
           echo "imageio-ffmpeg absent."
 
+      - name: Install and verify the shared plugin ZIPs
+        run: python tools/build_shared_plugins.py --verify
+
       - name: Byte-compile all sources
         # A syntax error in a rarely imported module otherwise only shows up at
         # runtime, inside a frozen bundle, on a user's machine.

@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from plugins import osu_capture
-from plugins.osu_capture.processes import is_osu_executable, osu_running
+from plugins.osu_capture.processes import is_osu_executable, linux_osu_running, osu_running
 from tools.build_osu_capture_plugin import build
 
 
@@ -59,6 +59,7 @@ def test_game_lifetime_switches_once_and_preserves_settings(monkeypatch, qtbot):
 
 
 def test_snapshot_failure_does_not_release_policy(monkeypatch, qtbot):
+    monkeypatch.setattr(osu_capture.sys, 'platform', 'win32')
     monkeypatch.setattr(osu_capture, 'osu_running', lambda: True)
     host = context()
     plugin = osu_capture.Plugin(host)
@@ -75,6 +76,7 @@ def test_snapshot_failure_does_not_release_policy(monkeypatch, qtbot):
 
 
 def test_conflict_is_reported_and_can_recover(monkeypatch, qtbot):
+    monkeypatch.setattr(osu_capture.sys, 'platform', 'win32')
     monkeypatch.setattr(osu_capture, 'osu_running', lambda: True)
     host = context()
     blocked = [True]
@@ -126,11 +128,13 @@ def test_package_validates_and_installs(tmp_path):
     assert any(m['id'] == manifest['id'] for m in manager.list_plugins())
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows native process API')
 def test_installed_package_uses_host_policy_and_releases_on_unload(tmp_path, qtbot, monkeypatch):
     from PySide6.QtWidgets import QWidget
     from core.capture_compatibility import wgc_capture_enabled
     from core.plugin_manager import PluginManager
     from core.plugin_runtime import PluginRuntime
+    monkeypatch.setattr(osu_capture.sys, 'platform', 'win32')
     archive = tmp_path / 'osu.zip'
     build(archive)
     manager = PluginManager(tmp_path / 'installed')
@@ -152,5 +156,68 @@ def test_installed_package_uses_host_policy_and_releases_on_unload(tmp_path, qtb
         runtime.close()
         qtbot.waitUntil(lambda: changes == [True, False])
         assert not wgc_capture_enabled(window)
+    finally:
+        runtime.close()
+
+
+@pytest.mark.parametrize('argv', [
+    b'/tmp/.mount_osu123/osu!\x00',
+    b'/home/me/Games/osu.AppImage\x00',
+    b'/usr/bin/dotnet\x00exec\x00/path/to/osu.Desktop.dll\x00',
+    b'/opt/wine/bin/wine64\x00C:\\Games\\osu!.exe\x00',
+    b'Z:\\Games\\osu!.exe\x00',
+])
+def test_linux_process_discovery(tmp_path, argv):
+    other = tmp_path / '100'
+    other.mkdir()
+    (other / 'cmdline').write_bytes(b'browser\x00/home/me/osu.AppImage\x00')
+    assert not linux_osu_running(tmp_path)
+    game = tmp_path / '101'
+    game.mkdir()
+    (game / 'cmdline').write_bytes(argv)
+    assert linux_osu_running(tmp_path)
+
+
+def test_flatpak_reports_hidden_host_game_processes(monkeypatch):
+    monkeypatch.setenv('FLATPAK_ID', 'com.fthr.Clips')
+    with pytest.raises(OSError, match='Use a native FTHRClips installation'):
+        linux_osu_running()
+
+
+def test_linux_archive_detects_osu_and_restores_policy(tmp_path, qtbot, monkeypatch):
+    from PySide6.QtWidgets import QWidget
+    from core.capture_compatibility import osu_display_capture_enabled
+    from core.plugin_manager import PluginManager
+    from core.plugin_runtime import PluginRuntime
+
+    monkeypatch.setattr(osu_capture.sys, 'platform', 'linux')
+    monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-0')
+    monkeypatch.setenv('XDG_SESSION_TYPE', 'wayland')
+    archive = tmp_path / 'osu.zip'
+    build(archive)
+    manager = PluginManager(tmp_path / 'installed')
+    manager.install(archive)
+    window = QWidget()
+    qtbot.addWidget(window)
+    window.engine_path = '/path/to/engine'
+    window.settings_manager = {'capture_mode': 'window', 'capture_cursor': False}
+    changes = []
+    window._on_linux_display_capture_changed = lambda: changes.append(osu_display_capture_enabled(window))
+    running = [False]
+    runtime = PluginRuntime(window, manager)
+    try:
+        runtime.refresh()
+        plugin = runtime.active['fthr.osu-capture'][1]
+        monkeypatch.setattr(sys.modules[type(plugin).__module__], 'osu_running', lambda: running[0])
+        running[0] = True
+        plugin._poll()
+        qtbot.waitUntil(lambda: changes == [True])
+        assert 'Display capture requested' in plugin.status
+        assert 'ScreenCast dialog' in plugin.settings_widget().text()
+        running[0] = False
+        for _ in range(3):
+            plugin._poll()
+        qtbot.waitUntil(lambda: changes == [True, False])
+        assert window.settings_manager == {'capture_mode': 'window', 'capture_cursor': False}
     finally:
         runtime.close()

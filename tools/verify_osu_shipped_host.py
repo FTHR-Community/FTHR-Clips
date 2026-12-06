@@ -85,7 +85,7 @@ def main():
             original_guard = host_module.capture_policy_is_current
             manager = PluginManager(temp / 'installed')
             manifest = manager.install(args.plugin.resolve())
-            assert manifest['version'] == '1.1.0'
+            assert manifest['id'] == 'fthr.osu-capture' and manifest['api_version'] == 1
             runtime = PluginRuntime(window, manager)
             runtime.refresh()
             assert not runtime.errors, runtime.errors

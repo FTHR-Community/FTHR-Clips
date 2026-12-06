@@ -4,12 +4,13 @@ from __future__ import annotations
 import os
 import threading
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QScrollArea
+from PySide6.QtCore import QPoint, QTimer, Qt
+from PySide6.QtGui import QContextMenuEvent, QImage
+from PySide6.QtWidgets import QApplication, QScrollArea
 
 from core.clip_file_operations import ClipFileOperations
 from core.clip_metadata_manager import ClipMetadataManager
@@ -63,6 +64,75 @@ def selection_library(request, tmp_path, monkeypatch, qtbot):
 def _visible_card(state, *, image=False):
     cards = [card for card in state.grid._thumb_widgets.values() if card.is_video != image]
     return next(card for card in cards if card.isVisible())
+
+
+@pytest.mark.parametrize('open_from_menu', [False, True])
+def test_screenshot_card_opens_viewer_and_saves_a_separate_crop(
+        selection_library, open_from_menu, qtbot):
+    from main import MainWindow
+    from ui.screenshot_editor import ScreenshotEditor
+
+    grid, owner = selection_library.grid, selection_library.scroll
+    owner.clip_grid = grid
+    grid.screenshot_clicked.connect(lambda path: MainWindow._open_screenshot(owner, path))
+    video_opens = []
+    grid.clip_opened.connect(lambda *args: video_opens.append(args))
+    card = _visible_card(selection_library, image=True)
+    original = Path(card.file_path)
+    original_bytes = original.read_bytes()
+    if open_from_menu:
+        actions_seen = []
+
+        def choose_open():
+            menu = QApplication.activePopupWidget()
+            action = menu.actions()[0]
+            actions_seen.append(action.text())
+            menu.setActiveAction(action)
+            qtbot.keyClick(menu, Qt.Key.Key_Return)
+
+        QTimer.singleShot(0, choose_open)
+        pos = card.rect().center()
+        card.contextMenuEvent(QContextMenuEvent(
+            QContextMenuEvent.Reason.Mouse, pos, card.mapToGlobal(pos)))
+        assert actions_seen == ['Open screenshot']
+    else:
+        qtbot.mouseClick(card.thumb_label, Qt.MouseButton.LeftButton)
+
+    viewer = owner.findChild(ScreenshotEditor)
+    assert viewer.isVisible() and viewer.isWindow() and not viewer.isModal()
+    assert not viewer.canvas._preview_pixmap.isNull()
+    assert not viewer.save_btn.isEnabled()
+    assert not video_opens
+    shown = viewer.canvas._image_rect()
+    first = shown.topLeft()
+    last = first + QPoint(shown.width() // 2 - 1, shown.height() // 2 - 1)
+    qtbot.mousePress(viewer.canvas, Qt.MouseButton.LeftButton, pos=first)
+    qtbot.mouseMove(viewer.canvas, last)
+    qtbot.mouseRelease(viewer.canvas, Qt.MouseButton.LeftButton, pos=last)
+    assert viewer.save_btn.isEnabled()
+    with qtbot.waitSignal(viewer.accepted, timeout=3000):
+        qtbot.mouseClick(viewer.save_btn, Qt.MouseButton.LeftButton)
+
+    cropped = original.with_stem(f'{original.stem}_cropped')
+    qtbot.waitUntil(lambda: any(record.path == str(cropped) for record in grid._records.values()))
+    assert QImage(str(cropped)).size().toTuple() == (4, 4)
+    assert original.read_bytes() == original_bytes
+    assert not list(original.parent.glob('*.partial'))
+
+
+def test_screenshot_card_share_works_without_the_uploader(selection_library, qtbot):
+    from main import MainWindow
+    from ui.screenshot_editor import ScreenshotShareWindow
+
+    grid, owner = selection_library.grid, selection_library.scroll
+    grid.screenshot_share_requested.connect(lambda path: MainWindow._share_screenshot(owner, path))
+    card = _visible_card(selection_library, image=True)
+    card.upload_enabled = False
+    card._update_share_action()
+    with qtbot.assertNotEmitted(grid.clip_upload_requested):
+        qtbot.mouseClick(card.share_btn, Qt.MouseButton.LeftButton)
+    share = owner.findChild(ScreenshotShareWindow)
+    assert share.isVisible() and share.path == Path(card.file_path)
 
 
 @pytest.mark.parametrize('selection_library', [40], indirect=True)

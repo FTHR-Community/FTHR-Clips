@@ -21,7 +21,7 @@ class Plugin:
         self.registered = True
 
     def filter_factory(self):
-        if not self.context.settings.get('rnnoise_enabled', False):
+        if not self.context.settings.get('rnnoise_enabled', True):
             return ''
         return make_filter(self.model, self.context.settings.get('rnnoise_amount', 100))
 

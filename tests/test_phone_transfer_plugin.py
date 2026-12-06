@@ -326,9 +326,12 @@ def test_wifi_offer_selects_one_payload_path_and_confirms_over_bluetooth(monkeyp
 
 def test_linux_usb_keeps_existing_file_and_cleans_cancelled_copy(tmp_path, monkeypatch):
     from plugins.phone_transfer import linux_usb
-    storage = tmp_path / 'Internal storage'
-    storage.mkdir()
-    monkeypatch.setattr(linux_usb, 'devices', lambda: [(str(storage), 'Test phone')])
+    mount = tmp_path / 'gvfs'
+    storage = mount / 'Internal storage'
+    storage.mkdir(parents=True)
+    monkeypatch.setattr(linux_usb, '_mount_path', lambda: mount)
+    monkeypatch.setattr(linux_usb, '_mounted_stores', lambda _: [(str(storage), 'Test phone')])
+    monkeypatch.setattr(Path, 'is_mount', lambda path: path == mount)
     clip = tmp_path / 'clip.mp4'
     clip.write_bytes(bytes(range(256)) * 1500)
     cancel = Event()
@@ -342,6 +345,43 @@ def test_linux_usb_keeps_existing_file_and_cleans_cancelled_copy(tmp_path, monke
     assert (folder / 'clip.mp4').read_bytes() == clip.read_bytes()
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='GVfs mount names contain a colon')
+def test_linux_usb_mounts_advertised_phone_without_a_file_manager(tmp_path, monkeypatch):
+    from plugins.phone_transfer import linux_usb
+    mount = tmp_path / 'gvfs'
+    storage = mount / 'mtp:host=Android' / 'Internal storage'
+    phone = 'mtp://[usb:001,004]/'
+    commands = []
+
+    def gio(*args):
+        commands.append(args)
+        if args == ('--list', '--detail'):
+            return f'Volume(0): Android\n  activation_root={phone}\n  activation_root=smb://server/\n'
+        assert args == ('--', phone)
+        storage.mkdir(parents=True)
+
+    monkeypatch.setattr(linux_usb, '_gio_mount', gio)
+    monkeypatch.setattr(linux_usb, '_mount_path', lambda: mount)
+    monkeypatch.setattr(Path, 'is_mount', lambda path: path == mount and mount.exists())
+    assert linux_usb.devices() == [(str(storage), 'Android · Internal storage')]
+    assert commands == [('--list', '--detail'), ('--', phone)]
+
+
+def test_dialog_points_to_enabled_alternative_if_discovery_fails(qtbot, tmp_path):
+    def usb_devices():
+        raise OSError('USB storage is unavailable.')
+
+    transport = SimpleNamespace(devices=lambda: [('phone', 'Android')])
+    dialog = SendDialog(None, tmp_path / 'clip.mp4',
+                        {'USB': SimpleNamespace(devices=usb_devices), 'Bluetooth': transport})
+    qtbot.addWidget(dialog)
+    dialog.show()
+    qtbot.waitUntil(lambda: dialog.status.text() ==
+                    'USB storage is unavailable. You can switch to Bluetooth.')
+    dialog.method.setCurrentText('Bluetooth')
+    qtbot.waitUntil(dialog.send_button.isEnabled)
+
+
 def test_linux_bluetooth_uses_advertised_mobile_service():
     from plugins.phone_transfer.linux_bluetooth import receiver_channel
     xml = """<record><attribute id="0x0001"><sequence><uuid value="SERVICE"/>
@@ -351,3 +391,42 @@ def test_linux_bluetooth_uses_advertised_mobile_service():
     with pytest.raises(OSError):
         receiver_channel(other, bluetooth.SERVICE_ID)
     assert receiver_channel(other + xml.replace('SERVICE', str(bluetooth.SERVICE_ID)), bluetooth.SERVICE_ID) == 9
+
+
+@pytest.mark.skipif(sys.platform != 'linux', reason='Linux RFCOMM socket ABI')
+def test_release_python_connects_with_native_rfcomm_address(monkeypatch):
+    import ctypes
+    import errno
+    from plugins.phone_transfer import linux_bluetooth
+
+    monkeypatch.delattr(socket, 'AF_BLUETOOTH', raising=False)
+    callback = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_int, ctypes.c_void_p,
+                                ctypes.c_uint, use_errno=True)
+    calls = []
+
+    @callback
+    def connect(fd, address, size):
+        calls.append((fd, ctypes.string_at(address, size)))
+        ctypes.set_errno(errno.EINPROGRESS)
+        return -1
+
+    monkeypatch.setattr(ctypes, 'CDLL', lambda *a, **kw: SimpleNamespace(connect=connect))
+    result = linux_bluetooth._connect_rfcomm(SimpleNamespace(fileno=lambda: 42),
+                                             '12:34:56:78:9A:BC', 7)
+    assert calls == [(42, struct.pack('@H6sBx', 31, bytes.fromhex('bc9a78563412'), 7))]
+    assert result == errno.EINPROGRESS
+
+
+def test_linux_bluetooth_falls_back_to_legacy_paired_device_query(monkeypatch):
+    from plugins.phone_transfer import linux_bluetooth
+    commands = []
+
+    def run(args, **_kwargs):
+        commands.append(args)
+        if args == ('bluetoothctl', 'devices', 'Paired'):
+            return SimpleNamespace(returncode=1, stdout='', stderr='Too many arguments')
+        return SimpleNamespace(returncode=0, stdout='Device AA:BB:CC:DD:EE:FF Android', stderr='')
+
+    monkeypatch.setattr(linux_bluetooth.subprocess, 'run', run)
+    assert linux_bluetooth.paired_devices() == [('AA:BB:CC:DD:EE:FF', 'Android')]
+    assert commands == [('bluetoothctl', 'devices', 'Paired'), ('bluetoothctl', 'paired-devices')]

@@ -644,6 +644,7 @@ class _CardSelectionOutline(QWidget):
 
 class ClipThumbnail(QFrame):
     clicked = Signal(str)
+    screenshot_share_requested = Signal(str)
     preload_requested = Signal(str)
     opened = Signal(str, QPixmap, QRect)
     deleted = Signal(str)
@@ -927,7 +928,7 @@ class ClipThumbnail(QFrame):
         self.refresh_library_flags()
 
     def _update_share_action(self):
-        has_link = bool(self.upload_link)
+        has_link = self.is_video and bool(self.upload_link)
         self.share_btn.action_name = 'link' if has_link else 'upload'
         icon_key = ('link' if has_link else 'upload',
                     Colors.ACCENT if self.share_btn.property('actionHovered') else Colors.BG)
@@ -935,13 +936,20 @@ class ClipThumbnail(QFrame):
             self.share_btn.setIcon(_card_icon(*icon_key))
             self._share_icon_key = icon_key
         sftp = self.upload_link.startswith('sftp://')
-        label = 'Copy SFTP location' if sftp else 'Copy link' if has_link else 'Upload clip'
+        if not self.is_video:
+            label = 'Share screenshot'
+        elif sftp:
+            label = 'Copy SFTP location'
+        else:
+            label = 'Copy link' if has_link else 'Upload clip'
         self.share_btn.setAccessibleName(label)
         self.share_btn.setToolTip(
-            'Copy SFTP location (requires an SFTP client and login)' if sftp else
-            label if has_link or self.upload_enabled else
+            'Copy SFTP location (requires an SFTP client and login)' if sftp and has_link else
+            label if not self.is_video or has_link or self.upload_enabled else
             'Enable the uploader in Settings to upload this clip')
-        self.share_btn.setEnabled(self.ready and not self._mutation_busy and not self._batch_locked and not self._upload_status and (has_link or (self.is_video and self.upload_enabled)))
+        self.share_btn.setEnabled(
+            self.ready and not self._mutation_busy and not self._batch_locked
+            and not self._upload_status and (not self.is_video or has_link or self.upload_enabled))
 
     def eventFilter(self, obj, event):
         if obj is self.share_btn and event.type() in (QEvent.Type.Enter, QEvent.Type.Leave):
@@ -949,7 +957,7 @@ class ClipThumbnail(QFrame):
             self.share_btn.setProperty('actionHovered', hovered)
             self.share_btn.update()
             tint = Colors.ACCENT if hovered else Colors.BG
-            self._share_icon_key = ('link' if self.upload_link else 'upload', tint)
+            self._share_icon_key = (self.share_btn.action_name, tint)
             self.share_btn.setIcon(_card_icon(*self._share_icon_key))
         return super().eventFilter(obj, event)
 
@@ -1179,7 +1187,9 @@ class ClipThumbnail(QFrame):
     def _on_share_click(self):
         if not self.ready or self._mutation_busy or self._batch_locked:
             return
-        if self.upload_link:
+        if not self.is_video:
+            self.screenshot_share_requested.emit(self.file_path)
+        elif self.upload_link:
             self._copy_upload_link()
         elif self.is_video and self.upload_enabled:
             self._show_action_feedback('Upload requested')
@@ -1525,7 +1535,8 @@ class ClipThumbnail(QFrame):
                        if callable(self._tag_details_provider) else None)
         menu = QMenu(self)
         set_theme_style(menu, lambda: (context_menu_qss()))
-        open_action = menu.addAction('Open in editor')
+        open_action = menu.addAction('Open in editor' if self.is_video else 'Open screenshot')
+        share_image_action = menu.addAction('Share screenshot') if not self.is_video else None
         merge_action = (menu.addAction('Merge overlapping clips…')
                         if self._overlap_paths and self.is_video else None)
         rename_action = menu.addAction('Rename')
@@ -1567,7 +1578,12 @@ class ClipThumbnail(QFrame):
             self._toggle_favorite(expected_path=path, expected_generation=generation)
             return
         if action == open_action:
-            self._emit_opened()
+            if self.is_video:
+                self._emit_opened()
+            else:
+                self.clicked.emit(self.file_path)
+        elif share_image_action is not None and action == share_image_action:
+            self._on_share_click()
         elif merge_action is not None and action == merge_action:
             self._request_overlap_merge()
         elif action == rename_action:
@@ -1685,6 +1701,7 @@ class ClipGrid(QWidget):
     scroll_activity_changed = Signal(bool)
     clip_opened           = Signal(str, QPixmap, QRect)
     screenshot_clicked    = Signal(str)
+    screenshot_share_requested = Signal(str)
     clip_upload_requested = Signal(str)
     clip_renamed = Signal(str, str)
 
@@ -5849,6 +5866,8 @@ class ClipGrid(QWidget):
             thumb.preload_requested.connect(self.clip_preload_requested.emit)
             thumb.overlap_requested.connect(self._request_overlap_merge)
             thumb.clicked.connect(self.clip_clicked.emit if is_video else self.screenshot_clicked.emit)
+            if not is_video:
+                thumb.screenshot_share_requested.connect(self.screenshot_share_requested.emit)
             thumb._prepare_mutation = self._prepare_card_mutation
             thumb._finish_mutation = self._finish_card_mutation
             thumb._wait_for_readers = self._release_thumbnail_reader

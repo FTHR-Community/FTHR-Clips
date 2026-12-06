@@ -40,6 +40,8 @@ struct PulsePlaybackStream {
     uint32_t index;
     uint32_t pid;
     std::string sink;
+    std::string program;
+    std::string application_id;
 };
 
 // Short-lived Settings preview subprocess. Its only stdout is the RMS meter.

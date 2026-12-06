@@ -1,4 +1,4 @@
-"""Select WGC through the plugin API or through the shipped 2.1.0 host."""
+"""Select the capture policy through the plugin API or the legacy Windows host."""
 from dataclasses import fields, is_dataclass, replace
 import logging
 import sys
@@ -11,19 +11,23 @@ log = logging.getLogger(__name__)
 class CaptureOverride:
     def __init__(self, context):
         self._window = getattr(context, 'window', None)
-        register = getattr(context, 'register_wgc_capture', None)
-        unregister = getattr(context, 'unregister_wgc_capture', None)
+        linux = sys.platform.startswith('linux')
+        policy = 'osu_display' if linux else 'wgc'
+        register = getattr(context, f'register_{policy}_capture', None)
+        unregister = getattr(context, f'unregister_{policy}_capture', None)
         self._legacy = None
         if callable(register) and callable(unregister):
             self._register = register
             self._unregister = unregister
+        elif linux:
+            raise RuntimeError('Update FTHRClips to 2.1.4 with Linux capture plugin support.')
         else:
             self._legacy = _LegacyCaptureOverride(self._window)
         self._enabled = False
 
     def enable(self):
         if getattr(self._window, '_border_free_capture_owners', ()):
-            raise RuntimeError('Disable Windows Border-Free Capture to use WGC.')
+            raise RuntimeError('Disable Border-Free Capture to use osu! compatibility.')
         if not self._enabled:
             if self._legacy is not None:
                 if not self._legacy.enable():

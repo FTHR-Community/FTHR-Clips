@@ -196,6 +196,11 @@ class SendDialog(FthrDialog):
         self.status.setText(text)
         self.status.setVisible(bool(text))
 
+    def _with_other_method(self, text):
+        method = self.method.currentText()
+        other = next((name for name in self.methods if name != method), None)
+        return f'{text} You can switch to {other}.' if other else text
+
     def _refresh(self):
         if self.job is not None:
             self.job.cancel.set()
@@ -302,6 +307,8 @@ class SendDialog(FthrDialog):
                     message = 'Transfer canceled.'
                 elif not message:
                     message = 'The transfer failed. Try again.'
+                if not canceled:
+                    message = self._with_other_method(message)
                 if count > 1:
                     summary = f'{completed} of {count} clips sent.'
                     if not canceled:
@@ -323,7 +330,10 @@ class SendDialog(FthrDialog):
             else:
                 self.phones.addItem('No phones found', None)
                 if job.error is not None:
-                    self._set_status(str(job.error))
+                    self._set_status(self._with_other_method(str(job.error)))
+                elif len(self.methods) > 1:
+                    self._set_status(self._with_other_method(
+                        f'No phones found over {self.method.currentText()}.'))
         self.cancel_button.setEnabled(True)
         self._sync_controls()
         self.adjustSize()

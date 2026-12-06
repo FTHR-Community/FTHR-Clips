@@ -9,10 +9,13 @@ import logging
 import os
 from pathlib import Path
 import secrets
+import sys
+from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QCoreApplication, QLockFile, QThread, QTimer
 from PySide6.QtNetwork import QHostAddress, QTcpServer
 from core.capture_health import CaptureHealthFlag, CaptureHealthState
+from .controller_install import install_linux_controller, prepare_windows_controller
 
 log = logging.getLogger(__name__)
 COMMANDS = {
@@ -65,15 +68,18 @@ class Plugin:
             if not self.server.listen(QHostAddress('127.0.0.1'), 0):
                 raise RuntimeError('Could not listen on the local Stream Deck connection.')
             # Replace atomically while holding the process-lifetime discovery lock.
-            temporary = self.discovery_path.with_suffix('.' + self.token + '.tmp')
+            temporary = None
             try:
-                with temporary.open('x', encoding='utf-8') as output:
-                    os.chmod(temporary, 0o600)
+                with NamedTemporaryFile(mode='w', encoding='utf-8', delete=False,
+                                        dir=self.discovery_path.parent,
+                                        prefix='.stream-deck-', suffix='.tmp') as output:
+                    temporary = Path(output.name)
                     json.dump({'port': self.server.serverPort(), 'token': self.token,
                                'protocol': 1}, output)
                 os.replace(temporary, self.discovery_path)
             finally:
-                temporary.unlink(missing_ok=True)
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
         except Exception:
             self.stop()
             raise
@@ -248,20 +254,51 @@ class Plugin:
 
     def settings_widget(self):
         if self.panel is None:
-            from PySide6.QtWidgets import QLabel
-            from ui.style import label_body, set_theme_style
-            self.panel = QLabel(
-                'Stream Deck Bridge connects the FTHR Stream Deck companion locally.\n\n'
-                'Enable this feature and install the companion in Stream Deck. '
-                'It discovers the connection automatically; no port or token needs copying. '
-                'The connection accepts only authenticated local requests.\n\n'
-                'Supports save clip, mark highlight, toggle recording and screenshot. '
-                'FTHR capture and save safeguards still apply. Microphone mute is '
-                'unavailable because this host has no safe live mute control.\n\n'
-                'Disabling this feature disconnects the companion immediately.')
-            self.panel.setWordWrap(True)
-            set_theme_style(self.panel, lambda: label_body())
+            from PySide6.QtCore import Qt
+            from PySide6.QtWidgets import QLabel, QPushButton, QVBoxLayout, QWidget
+            from ui.style import button_primary_qss, label_body, set_theme_style
+            controller = ('StreamController on Linux' if sys.platform.startswith('linux')
+                          else 'Elgato Stream Deck on Windows')
+            self.panel = QWidget()
+            layout = QVBoxLayout(self.panel)
+            layout.setContentsMargins(0, 0, 0, 0)
+            details = QLabel(
+                f'Install the bundled actions for {controller}, then assign the actions to keys. '
+                'The controller finds FTHRClips automatically when both apps run as the same user.')
+            details.setWordWrap(True)
+            set_theme_style(details, label_body)
+            layout.addWidget(details)
+            install = QPushButton('Install controller actions')
+            install.setCursor(Qt.CursorShape.PointingHandCursor)
+            install.clicked.connect(self._install_controller)
+            set_theme_style(install, button_primary_qss)
+            layout.addWidget(install, alignment=Qt.AlignmentFlag.AlignLeft)
+            self.install_status = QLabel()
+            self.install_status.setTextFormat(Qt.TextFormat.PlainText)
+            self.install_status.setWordWrap(True)
+            self.install_status.hide()
+            set_theme_style(self.install_status, label_body)
+            layout.addWidget(self.install_status)
         return self.panel
+
+    def _install_controller(self):
+        try:
+            if sys.platform.startswith('linux'):
+                installed = install_linux_controller()
+                message = ('Restart StreamController and add the FTHRClips actions to keys.'
+                           if installed else 'FTHRClips actions are already installed in StreamController.')
+            else:
+                from PySide6.QtCore import QUrl
+                from PySide6.QtGui import QDesktopServices
+                package = prepare_windows_controller()
+                if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(package))):
+                    raise OSError('Install Elgato Stream Deck 7.1 or newer, then try again.')
+                message = 'Approve the FTHRClips installer in Elgato Stream Deck, then assign its actions.'
+        except (OSError, ValueError) as error:
+            log.warning('Could not prepare Stream Deck controller: %s', error)
+            message = str(error) or 'Controller installation failed.'
+        self.install_status.setText(message)
+        self.install_status.show()
 
     def stop(self):
         self._assert_ui_thread()

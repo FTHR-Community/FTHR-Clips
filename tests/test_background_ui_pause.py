@@ -168,6 +168,85 @@ def test_taskbar_minimize_and_restore_deliver_pause_state(qtbot):
     qtbot.waitUntil(lambda: window.states[-1] is False)
 
 
+@pytest.mark.parametrize('background_start', [False, True])
+def test_tray_restore_paints_before_inactive_ui_pauses_again(qtbot, monkeypatch, background_start):
+    import main as main_module
+    from main import MainWindow
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMainWindow
+
+    monkeypatch.delenv('HYPRLAND_INSTANCE_SIGNATURE', raising=False)
+    monkeypatch.setattr(main_module, 'install_resize_filter', lambda *_: None)
+
+    class Window(MainWindow):
+        def __init__(self):
+            QMainWindow.__init__(self)
+            self._background_start = background_start
+            self._desired_maximized = False
+            self._ui_ready = not background_start
+            self._background_ui_paused = False
+            self._background_ui_pause_deferred = False
+            self._first_frame_painted = False
+            self._pending_status_display = None
+            self._window_screen_signals_connected = True
+            self._native_style_applied = True
+            self.settings_manager = {'pause_ui_in_background': True}
+            self.clip_grid = _PauseTarget()
+            self.capture_card = SimpleNamespace(hide_background_capture=lambda: None,
+                                                show_background_capture=lambda _: None)
+            self._lifecycle_log = SimpleNamespace(info=lambda *_: None)
+            self.shows = []
+
+        def ensure_main_ui(self):
+            self._ui_ready = True
+
+        def showNormal(self):
+            self.shows.append((self.updatesEnabled(), self._first_frame_painted))
+            super().showNormal()
+
+        def _refresh_background_ui_pause_state(self, state=None):
+            super()._refresh_background_ui_pause_state(
+                state if state is not None else Qt.ApplicationState.ApplicationInactive)
+
+        def _current_capture_source_label(self):
+            return 'Desktop'
+
+        closeEvent = QMainWindow.closeEvent
+        resizeEvent = QMainWindow.resizeEvent
+        nativeEvent = QMainWindow.nativeEvent
+
+    window = Window()
+    qtbot.addWidget(window)
+    if not background_start:
+        window.showNormal()
+        qtbot.waitUntil(lambda: window._first_frame_painted)
+        window._hide_main_window_to_tray()
+        assert not window.updatesEnabled()
+    else:
+        window._refresh_background_ui_pause_state()
+        assert not window._ui_ready
+    assert window._background_ui_paused
+
+    window.restore_main_window()
+    assert window.shows[-1] == (True, False)
+    assert window.isVisible()
+    assert not window._background_start
+    window._refresh_background_ui_pause_state()
+    assert window.updatesEnabled()
+    assert window._background_ui_pause_deferred
+    assert not window._background_ui_paused
+    qtbot.waitUntil(lambda: window._first_frame_painted and window._background_ui_paused)
+
+    shows = list(window.shows)
+    window.restore_main_window()
+    assert window.shows == shows
+    assert window._first_frame_painted
+    assert not window.updatesEnabled()
+    window._refresh_background_ui_pause_state(Qt.ApplicationState.ApplicationActive)
+    assert window.updatesEnabled()
+    assert window.clip_grid.states[-1] is False
+
+
 def test_settings_pause_closes_loopback_and_resumes_only_on_audio_page(
         qtbot, tmp_path, monkeypatch):
     from main import _SettingsPage
@@ -300,6 +379,8 @@ def test_background_pause_waits_for_the_first_painted_frame(qtbot, monkeypatch):
         _ui_ready=True,
         _pending_status_display=None,
         setUpdatesEnabled=lambda enabled: calls.append(f'updates={enabled}'),
+        isVisible=lambda: True,
+        isMinimized=lambda: False,
         clip_grid=SimpleNamespace(
             set_background_paused=lambda paused: calls.append(f'grid={paused}')),
         _settings_page_widget=SimpleNamespace(

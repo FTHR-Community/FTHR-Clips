@@ -11,6 +11,9 @@ if __name__ == '__main__':
         raise SystemExit(run_hotkey_command(sys.argv[1:]))
     from core.windows_startup import apply_startup_policy
     _STARTUP_POLICY_RESULT = apply_startup_policy()
+    if sys.platform.startswith('linux') and '--image-overlay-process' in sys.argv:
+        from ui.image_overlay_process import run_overlay_process
+        raise SystemExit(run_overlay_process())
     if '--card-process' in sys.argv:
         from core.startup_logging import setup_file_logging
         setup_file_logging(startup_policy_result=_STARTUP_POLICY_RESULT)
@@ -344,11 +347,12 @@ from core.clip_metadata_types import MutationResult, FileOperationState
 from core.library_storage import (
     StoragePolicy, canonical_root, quota_admission,
 )
-from ui.clip_grid import ClipGrid, _show_in_file_manager
+from ui.clip_grid import ClipGrid
 from ui.library_album_sidebar import AlbumSidebar
 from core.plugin_runtime import PluginRuntime
 from core.capture_compatibility import (
     apply_capture_policy, border_free_capture_enabled, capture_policy_is_current,
+    full_display_capture_enabled,
 )
 from ui.camera_overlay_editor import (
     UnifiedOverlayPreview,
@@ -3205,7 +3209,7 @@ class MainWindow(QMainWindow):
 
         tray = QSystemTrayIcon(icon, self)
         tray.setToolTip('FTHRClips — replay capture is running')
-        menu = QMenu()
+        menu = QMenu(self)
         open_action = QAction('Open FTHR', menu)
         open_action.triggered.connect(self.restore_main_window)
         save_action = QAction('Save Clip', menu)
@@ -3236,21 +3240,63 @@ class MainWindow(QMainWindow):
         """Restore the existing UI without restarting the capture generation."""
         if getattr(self, '_shutdown_requested', False):
             return
-        self.capture_card.hide_background_capture()
+        print('[Lifecycle] WindowRestoreRequested')
+        remapping = not self.isVisible() or self.isMinimized()
+        if remapping:
+            self._prepare_first_visible_frame()
         self.ensure_main_ui()
-        self.setWindowState(
-            self.windowState() & ~Qt.WindowState.WindowMinimized)
-        if (self.isMaximized()
-                or (self._background_start
-                    and getattr(self, '_desired_maximized', True))):
-            self.showMaximized()
-        else:
-            self.showNormal()
+        if remapping:
+            maximized = self.isMaximized() or (
+                self._background_start and getattr(self, '_desired_maximized', True))
+            self._background_start = False
+            if maximized:
+                self.showMaximized()
+            else:
+                self.showNormal()
         self.raise_()
         self.activateWindow()
-        self._background_start = False
+        if sys.platform.startswith('linux'):
+            QTimer.singleShot(0, self, self._activate_mapped_window)
         QTimer.singleShot(0, self._refresh_background_ui_pause_state)
-        print('[Lifecycle] WindowRestored')
+        if sys.platform.startswith('linux'):
+            if os.environ.get('HYPRLAND_INSTANCE_SIGNATURE'):
+                QTimer.singleShot(180, self, self._focus_restored_hyprland_window)
+            if getattr(self, '_restore_result_timer', None) is None:
+                self._restore_result_timer = QTimer(self)
+                self._restore_result_timer.setSingleShot(True)
+                self._restore_result_timer.timeout.connect(self._log_window_restore_result)
+            self._restore_result_timer.start(850)
+        self.capture_card.hide_background_capture()
+        if not sys.platform.startswith('linux'):
+            print('[Lifecycle] WindowRestored')
+
+    def _log_window_restore_result(self):
+        if getattr(self, '_shutdown_requested', False):
+            return
+        target = QApplication.activeModalWidget() or self
+        handle = target.windowHandle()
+        exposed = handle is not None and handle.isExposed()
+        active = target.isActiveWindow()
+        visible = target.isVisible()
+        screen = target.screen()
+        monitor = screen.name() if screen is not None else ''
+        event = 'WindowRestored' if visible and exposed and active else 'WindowRestoreUnconfirmed'
+        print(f'[Lifecycle] {event} visible={visible} exposed={exposed} '
+              f'active={active} screen={monitor!r}')
+
+    def _activate_mapped_window(self):
+        target = QApplication.activeModalWidget() or self
+        if target.isVisible() and not target.isActiveWindow():
+            handle = target.windowHandle()
+            if handle is not None:
+                handle.requestActivate()
+
+    def _focus_restored_hyprland_window(self):
+        target = QApplication.activeModalWidget() or self
+        if not target.isVisible() or target.isActiveWindow():
+            return
+        from core.hyprland_activation import focus_window
+        focus_window(target)
 
     def _on_close_to_tray_changed(self, enabled: bool) -> None:
         """Keep the explicit quit action aligned with close behavior."""
@@ -3305,6 +3351,8 @@ class MainWindow(QMainWindow):
             return MainWindow._accepted_source_name(self, request)
         if border_free_capture_enabled(self):
             return 'Desktop (Border-free capture)'
+        if full_display_capture_enabled(self):
+            return 'Desktop (osu! capture)'
         if self.settings_manager.get('capture_mode', 'desktop') != 'window':
             return 'Desktop'
         name = str(self.settings_manager.get('target_window_name', '')).strip()
@@ -3758,7 +3806,8 @@ class MainWindow(QMainWindow):
         self.clip_grid.clip_preload_requested.connect(self._editor_preload.request)
         self.clip_grid.scroll_activity_changed.connect(self._editor_preload.scroll_activity_changed)
         self.clip_grid.overlap_merge_requested.connect(self._on_overlap_merge_requested)
-        self.clip_grid.screenshot_clicked.connect(_show_in_file_manager)
+        self.clip_grid.screenshot_clicked.connect(self._open_screenshot)
+        self.clip_grid.screenshot_share_requested.connect(self._share_screenshot)
         self.clip_grid.bulk_export_requested.connect(self._export_library_originals)
         self.clip_grid.set_bulk_export_enabled(True)
         scroll.setWidget(self.clip_grid)
@@ -4205,6 +4254,13 @@ class MainWindow(QMainWindow):
         super().paintEvent(event)
         self._note_first_frame_painted()
 
+    def _prepare_first_visible_frame(self) -> None:
+        # A hidden Wayland surface loses its buffer. Enable updates before
+        # showing it so an inactive-app event cannot prevent the new frame.
+        self._first_frame_painted = False
+        self._background_ui_pause_deferred = False
+        self._apply_background_ui_paused(False)
+
     def _note_first_frame_painted(self) -> None:
         if self._first_frame_painted:
             return
@@ -4214,6 +4270,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._refresh_background_ui_pause_state)
 
     def showEvent(self, event):
+        if not self.isMinimized():
+            self._prepare_first_visible_frame()
         super().showEvent(event)
         QTimer.singleShot(0, self._refresh_background_ui_pause_state)
         if not getattr(self, '_window_screen_signals_connected', False):
@@ -4232,6 +4290,9 @@ class MainWindow(QMainWindow):
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
+            if (event.oldState() & Qt.WindowState.WindowMinimized
+                    and self.isVisible() and not self.isMinimized()):
+                self._prepare_first_visible_frame()
             QTimer.singleShot(0, self._refresh_background_ui_pause_state)
 
     def _apply_native_style(self):
@@ -6141,7 +6202,7 @@ class MainWindow(QMainWindow):
     def _admission_decision_for_settings_once(
             self, capture_window=None, *, source_mode_override=None,
             policy=None):
-        if border_free_capture_enabled(self):
+        if full_display_capture_enabled(self):
             capture_window = None
             source_mode_override = 'desktop'
         settings = getattr(self, 'settings_manager', None)
@@ -8241,7 +8302,7 @@ class MainWindow(QMainWindow):
 
     def _game_candidate_authorized(self) -> bool:
         return (self.settings_manager.get('game_detection_enabled', True) is not False
-                and not border_free_capture_enabled(self))
+                and not full_display_capture_enabled(self))
 
     def _game_candidate_is_live(self, window) -> bool:
         hwnd = MainWindow._game_window_hwnd(self, window)
@@ -8891,15 +8952,17 @@ class MainWindow(QMainWindow):
             self._on_capture_settings_restart_requested()
 
     def _on_wgc_capture_changed(self):
-        """Apply a backend change when the existing capture owner is idle."""
+        """Apply a capture plugin policy when the existing owner is idle."""
         if (getattr(self, '_shutdown_requested', False)
                 or not getattr(self, '_file_operations_ready', True)):
             return
         if (getattr(self, 'engine_process', None) is not None
                 or getattr(self, '_restart_pending', False)
                 or getattr(self, '_pending_launch_request', None) is not None):
-            self._wgc_capture_change_pending = True
+            self._capture_compatibility_change_pending = True
             self._apply_latest_desired_request_if_idle()
+
+    _on_linux_display_capture_changed = _on_wgc_capture_changed
 
     def _queue_capture_settings_restart(self):
         if (not getattr(self, '_shutdown_requested', False)
@@ -9097,13 +9160,16 @@ class MainWindow(QMainWindow):
 
     def _capture_source_snapshot(self, values: dict[str, object] | None = None,
                                  *, source_snapshot=None) -> SourceSnapshot:
-        if border_free_capture_enabled(self):
+        if full_display_capture_enabled(self):
             values = values or self._capture_global_defaults_snapshot()
             # This happens before profile resolution and admission: a saved
             # window grant must never authorize this full-monitor request.
             return SourceSnapshot(
                 source_mode='desktop', authority='manual',
-                display_name='Desktop (Border-free capture)', clip_group='Desktop',
+                display_name=('Desktop (Border-free capture)'
+                              if border_free_capture_enabled(self)
+                              else 'Desktop (osu! capture)'),
+                clip_group='Desktop',
                 monitor_identity=str(values.get('capture_monitor', '') or ''))
         if isinstance(source_snapshot, SourceSnapshot):
             return source_snapshot
@@ -9961,12 +10027,12 @@ class MainWindow(QMainWindow):
         if self._capture_resources_busy() or getattr(
                 self, '_shutdown_requested', False):
             return False
-        if getattr(self, '_wgc_capture_change_pending', False):
+        if getattr(self, '_capture_compatibility_change_pending', False):
             if getattr(self, '_engine_handshake_generation', None) is not None:
                 return False
             # Resolve this only after a recording has finished. Even resolving
             # a new intent earlier would supersede recording preparation.
-            self._wgc_capture_change_pending = False
+            self._capture_compatibility_change_pending = False
             active_request = getattr(
                 getattr(self, '_accepted_capture_session', None), 'request', None)
             desired = getattr(self, '_desired_capture_request', None)
@@ -12066,6 +12132,11 @@ class MainWindow(QMainWindow):
             engine_environment['FTHR_AUDIO_UI_PID'] = str(os.getpid())
             if sys.platform.startswith('linux'):
                 engine_environment['FTHR_SUPERVISOR_PID'] = str(os.getpid())
+                if launch_config.capture_backend == 'x11':
+                    engine_environment['FTHR_CAPTURE_BACKEND'] = 'x11'
+                elif launch_config.capture_backend == 'linux-display':
+                    # Use only the current session's supported capture path.
+                    engine_environment.pop('FTHR_CAPTURE_BACKEND', None)
             engine_environment['FTHR_ALLOW_REPLAY_GAPS'] = (
                 '1' if launch_config.allow_replay_gaps else '0')
             engine_environment['FTHR_ALLOW_LOW_FPS_CLIPS'] = (
@@ -12672,9 +12743,25 @@ class MainWindow(QMainWindow):
         if not getattr(self, '_file_operations_ready', True):
             return
         if _prepared_request is None:
+            active = getattr(self, '_accepted_capture_session', None)
+            active_request = getattr(active, 'request', None)
+            config = getattr(active_request, 'capture_config', None)
+            stale_display_owner = None
+            if (getattr(config, 'capture_backend', None) in ('x11', 'linux-display')
+                    and not capture_policy_is_current(self, active_request)):
+                stale_display_owner = self._capture_owner_snapshot(active)
             request = self._prepare_next_capture_request(
                 getattr(self, '_engine_profile', 'clips'))
             if request is None:
+                # The previous window may have closed while the plugin used
+                # display capture. Release the expired full-display owner.
+                if (stale_display_owner is not None
+                        and self._capture_owner_snapshot_is_current(stale_display_owner)
+                        and not capture_policy_is_current(self, active_request)):
+                    if self._capture_resources_busy():
+                        self._capture_compatibility_change_pending = True
+                    else:
+                        self.stop_engine()
                 return False
         else:
             request = _prepared_request
@@ -12824,7 +12911,7 @@ class MainWindow(QMainWindow):
             or getattr(self, '_shutdown_complete', False)
             or getattr(self, '_restart_pending', False)
             or getattr(self, '_capture_settings_applying', False)
-            or getattr(self, '_wgc_capture_change_pending', False)
+            or getattr(self, '_capture_compatibility_change_pending', False)
             or not getattr(self, '_file_operations_ready', True)
             or (callable(settings_pending) and settings_pending())
             or intent_state in {'invalid', 'terminal'}
@@ -17982,7 +18069,8 @@ class MainWindow(QMainWindow):
             self, paused: bool, *, force: bool = False) -> None:
         """Pause presentation work; capture, cards, sounds and saves stay live."""
         paused = bool(paused)
-        if paused and not self._first_frame_painted:
+        if (paused and not self._first_frame_painted and self._ui_ready
+                and self.isVisible() and not self.isMinimized()):
             self._background_ui_pause_deferred = True
             return
         if paused == self._background_ui_paused and not force:
@@ -18069,6 +18157,23 @@ class MainWindow(QMainWindow):
         if self._active_clip_viewer is not None:
             self._active_clip_viewer._close()
         self._show_editor_session(self._add_editor_session(clip_path), QPixmap())
+
+    def _open_screenshot(self, path: str) -> None:
+        from ui.screenshot_editor import ScreenshotEditor
+
+        try:
+            viewer = ScreenshotEditor(path, parent=self)
+        except ScreenshotSaveError as error:
+            self.push_error('COULD NOT OPEN SCREENSHOT', error.detail)
+            return
+        viewer.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        viewer.crop_saved.connect(self.clip_grid.force_refresh)
+        viewer.show()
+
+    def _share_screenshot(self, path: str) -> None:
+        from ui.screenshot_editor import show_screenshot_share
+
+        show_screenshot_share(path, self)
 
     def _on_clip_opened(self, clip_path: str, thumb_pixmap: QPixmap, card_global_rect: QRect):
         emit_event('playback', 'editor_open_requested')
@@ -21710,6 +21815,9 @@ class _SettingsPage(QWidget):
                                    'If app capture is unavailable, the device mix is used.',
             AUDIO_SOURCE_DEVICES: devices_hint,
         }[mode]
+        if mode == AUDIO_SOURCE_PROGRAMS and sys.platform.startswith('linux'):
+            hint = ('Each program that plays audio gets its own track. '
+                    'The microphone is recorded separately.')
         playback_defaults = {
             endpoint.endpoint_id for endpoint in self._playback_endpoints
             if getattr(endpoint, 'is_default', False)
@@ -21734,6 +21842,10 @@ class _SettingsPage(QWidget):
                 'is disabled to keep excluded audio out. Unavailable app capture '
                 'stays silent; microphone audio is retained when available. '
                 'Nested groups containing an excluded app may also be omitted.')
+            if sys.platform.startswith('linux') and os.environ.get('FLATPAK_ID'):
+                self.audio_source_hint.setText(
+                    'With app exclusions enabled, Flatpak can record only the microphone. '
+                    'Flatpak cannot verify which host programs belong to an excluded app.')
         elif (mode == AUDIO_SOURCE_PROGRAMS
                 and self.sm.get('keep_system_audio_backup', True) is False):
             self.audio_source_hint.setText(
@@ -21744,6 +21856,8 @@ class _SettingsPage(QWidget):
         self.audio_source_hint.setVisible(
             not self.sm.get('audio_capture_enabled', True)
             or mode in (AUDIO_SOURCE_COMBINED, AUDIO_SOURCE_DEVICE)
+            or (mode == AUDIO_SOURCE_PROGRAMS and os.environ.get('FLATPAK_ID')
+                and self.sm.get('application_audio_exclusions', []))
             or (mode == AUDIO_SOURCE_DEVICES and (not tracks or show_split_hint)))
 
     def _on_keep_system_audio_backup_toggled(self, enabled: bool):
@@ -24608,7 +24722,14 @@ def main(exit_signals=None):
     diagnostic_session = start_diagnostic_session(APP_VERSION)
     diagnostic_session.collect_hardware_async()
     configure_qt_style()
+    if sys.platform.startswith('linux') and os.environ.get('FLATPAK_ID'):
+        os.environ['PULSE_PROP_fthr.capture.owner'] = '1'
     app = QApplication(sys.argv)
+    if sys.platform.startswith('linux'):
+        # Qt initializes the C locale from the desktop. FFmpeg filter
+        # expressions in the in-process mixer always use a decimal point.
+        import locale
+        locale.setlocale(locale.LC_NUMERIC, 'C')
     app.setApplicationName(APP_NAME)
     if sys.platform != 'win32':
         app.setDesktopFileName('fthr-clips')

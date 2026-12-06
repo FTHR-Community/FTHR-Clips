@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QColor, QImage
 
 from core.screenshot_save import (
@@ -12,7 +12,7 @@ from core.screenshot_save import (
     reserve_screenshot_paths,
     write_png_to_staged,
 )
-from ui.screenshot_editor import ScreenshotEditor
+from ui.screenshot_editor import ScreenshotEditor, ScreenshotShareWindow
 
 
 def _test_image() -> QImage:
@@ -161,3 +161,38 @@ def test_editor_crop_encodes_in_worker_then_publishes_both_pngs(qtbot, tmp_path)
     assert crop_path.is_file()
     assert QImage(str(crop_path)).size().width() == 1
     assert QImage(str(crop_path)).size().height() == 1
+
+
+def test_screenshot_shares_original_or_saved_crop(qtbot, tmp_path):
+    source = tmp_path / 'original #1.png'
+    assert _test_image().save(str(source))
+    original = source.read_bytes()
+    viewer = ScreenshotEditor(str(source))
+    qtbot.addWidget(viewer)
+    viewer.show()
+    qtbot.mouseClick(viewer.share_btn, Qt.MouseButton.LeftButton)
+    share = viewer.findChild(ScreenshotShareWindow)
+    assert share.isVisible() and not share.isModal()
+    assert share.path == source
+    assert len(list(tmp_path.iterdir())) == 1
+    share.reject()
+    qtbot.waitUntil(lambda: viewer.findChild(ScreenshotShareWindow) is None)
+
+    shown = viewer.canvas._image_rect()
+    start = shown.topLeft()
+    end = start + QPoint(shown.width() // 2 - 1, shown.height() // 2 - 1)
+    qtbot.mousePress(viewer.canvas, Qt.MouseButton.LeftButton, pos=start)
+    qtbot.mouseMove(viewer.canvas, end)
+    qtbot.mouseRelease(viewer.canvas, Qt.MouseButton.LeftButton, pos=end)
+    assert viewer.share_btn.text() == 'Share crop'
+    with qtbot.waitSignal(viewer.crop_saved):
+        qtbot.mouseClick(viewer.share_btn, Qt.MouseButton.LeftButton)
+
+    cropped = source.with_stem(f'{source.stem}_cropped')
+    share = viewer.findChild(ScreenshotShareWindow)
+    assert share.isVisible() and share.path == cropped
+    assert QImage(str(cropped)).size().toTuple() == (1, 1)
+    assert source.read_bytes() == original
+    qtbot.mouseClick(viewer.share_btn, Qt.MouseButton.LeftButton)
+    assert viewer.findChildren(ScreenshotShareWindow) == [share]
+    assert sorted(tmp_path.iterdir()) == sorted((source, cropped))

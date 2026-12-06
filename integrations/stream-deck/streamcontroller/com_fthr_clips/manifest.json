@@ -1,0 +1,8 @@
+{
+  "id": "com_fthr_clips",
+  "name": "FTHRClips",
+  "version": "1.0.0",
+  "github": "https://github.com/FTHR-Community/FTHR-Clips",
+  "app-version": "1.5.0-beta.16",
+  "minimum-app-version": "1.5.0-beta.16"
+}

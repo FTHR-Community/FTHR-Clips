@@ -15,8 +15,8 @@ from PySide6.QtWidgets import QPushButton
 
 from core.plugin_manager import PluginManager
 from core.capture_compatibility import (
-    register_border_free_capture, register_wgc_capture,
-    unregister_border_free_capture, unregister_wgc_capture,
+    register_border_free_capture, register_osu_display_capture, register_wgc_capture,
+    unregister_border_free_capture, unregister_osu_display_capture, unregister_wgc_capture,
 )
 from core.audio_effects import (register_microphone_effect,
                                unregister_microphone_effect,
@@ -42,7 +42,7 @@ class PluginContext:
         unregister_microphone_effect(effect_id, owner=self._effect_owner)
 
     def register_border_free_capture(self):
-        """Opt into full selected-display DXGI capture, with the cursor."""
+        """Opt into the qualified platform's full-display border-free capture."""
         register_border_free_capture(self.window, owner=self._effect_owner)
 
     def unregister_border_free_capture(self):
@@ -56,6 +56,14 @@ class PluginContext:
     def unregister_wgc_capture(self):
         """Release only this plugin's Windows Graphics Capture registration."""
         unregister_wgc_capture(self.window, owner=self._effect_owner)
+
+    def register_osu_display_capture(self):
+        """Temporarily use the Linux full-display path."""
+        register_osu_display_capture(self.window, owner=self._effect_owner)
+
+    def unregister_osu_display_capture(self):
+        """Release only this plugin's Linux display capture registration."""
+        unregister_osu_display_capture(self.window, owner=self._effect_owner)
 
     @property
     def ready(self):
@@ -140,6 +148,7 @@ class PluginRuntime:
                         log.exception('Feature plugin cleanup failed')
                 unregister_microphone_effects(namespace)
                 unregister_border_free_capture(self.context.window, owner=namespace)
+                unregister_osu_display_capture(self.context.window, owner=namespace)
                 unregister_wgc_capture(self.context.window, owner=namespace)
                 self._release(directory, namespace)
 
@@ -177,6 +186,7 @@ class PluginRuntime:
         finally:
             unregister_microphone_effects(namespace)
             unregister_border_free_capture(self.context.window, owner=namespace)
+            unregister_osu_display_capture(self.context.window, owner=namespace)
             unregister_wgc_capture(self.context.window, owner=namespace)
             self._release(directory, namespace)
 

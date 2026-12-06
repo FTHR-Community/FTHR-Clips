@@ -11,6 +11,7 @@ import pytest
 from PySide6.QtWidgets import QWidget
 
 import main
+from core import capture_compatibility
 from core.capture_admission import AdmissionPolicy
 from core.capture_compatibility import (
     apply_border_free_capture, border_free_capture_enabled,
@@ -108,7 +109,9 @@ def test_registration_rejects_unsupported_platform_and_desktop_admission(qtbot, 
     qtbot.addWidget(window)
     context = PluginContext(window, {}, 'plugin')
     monkeypatch.setattr(main.sys, 'platform', 'linux')
-    with pytest.raises(RuntimeError, match='Windows'):
+    monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-0')
+    monkeypatch.setenv('DISPLAY', ':0')
+    with pytest.raises(RuntimeError, match='Wayland controls its own capture indicators'):
         context.register_border_free_capture()
     monkeypatch.setattr(main.sys, 'platform', 'win32')
     seen = []
@@ -118,6 +121,58 @@ def test_registration_rejects_unsupported_platform_and_desktop_admission(qtbot, 
         context.register_border_free_capture()
     assert seen == [{'source_mode_override': 'desktop'}]
     assert not border_free_capture_enabled(window)
+
+
+@pytest.mark.parametrize('feature,backend,cursor', [
+    ('border_free', 'x11', False),
+    ('osu_display', 'linux-display', True),
+])
+def test_linux_display_policy_leaves_saved_source_untouched(
+        qtbot, monkeypatch, tmp_path, feature, backend, cursor):
+    monkeypatch.setattr(main.sys, 'platform', 'linux')
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('DISPLAY', ':9')
+    monkeypatch.delenv('WAYLAND_DISPLAY', raising=False)
+    monkeypatch.setenv('XDG_SESSION_TYPE', 'x11')
+    monkeypatch.setattr(capture_compatibility.linux_tools, 'path', lambda name: '/bin/xrandr')
+    monkeypatch.setattr(capture_compatibility, 'native_x11_display_capture_supported', lambda _: True)
+    monitors = []
+    monkeypatch.setattr(capture_compatibility, 'resolve_x11_capture_target',
+                        lambda monitor, tool: monitors.append((monitor, tool)))
+    settings = SettingsManager()
+    settings.set('capture_mode', 'window')
+    settings.set('capture_monitor', 'DP-2')
+    settings.set('capture_cursor', True)
+    original = copy.deepcopy(settings.settings)
+    host = QWidget()
+    qtbot.addWidget(host)
+    host.settings_manager = settings
+    host.engine_path = '/path/to/engine'
+    host._capture_request_token = 0
+    for name in ('_capture_global_defaults_snapshot', '_capture_source_snapshot',
+                 '_begin_capture_intent'):
+        setattr(host, name, getattr(main.MainWindow, name).__get__(host))
+    context = PluginContext(host, settings, 'feature')
+    previous = main.MainWindow._resolve_capture_request(host)
+    assert previous.source.source_mode == 'window'
+    getattr(context, f'register_{feature}_capture')()
+    request = main.MainWindow._resolve_capture_request(host, source_snapshot=previous.source)
+    assert monitors == [('DP-2', '/bin/xrandr')]
+    assert capture_policy_is_current(host, request)
+    assert not capture_policy_is_current(host, previous)
+    assert request.source.source_mode == 'desktop'
+    assert request.source.live_identity is None
+    assert request.capture_config.capture_backend == backend
+    assert request.capture_config.monitor == 'DP-2'
+    assert request.capture_config.capture_cursor is cursor
+    assert not request.capture_config.crop_enabled
+    assert not main.MainWindow._game_candidate_authorized(host)
+    getattr(context, f'unregister_{feature}_capture')()
+    restored = main.MainWindow._resolve_capture_request(host)
+    assert restored.source == previous.source
+    assert restored.capture_config == previous.capture_config
+    assert not capture_policy_is_current(host, request)
+    assert settings.settings == original
 
 
 def test_resolver_freezes_desktop_before_profiles_and_preserves_preferences(
@@ -212,6 +267,24 @@ def test_transition_uses_existing_restart_and_does_not_duplicate_initial_start()
     host._shutdown_requested = True
     main.MainWindow._on_border_free_capture_changed(host)
     assert calls == ['apply']
+
+
+def test_releasing_linux_display_stops_capture_if_original_source_is_gone(monkeypatch):
+    monkeypatch.setattr(main.sys, 'platform', 'linux')
+    calls = []
+    request = ResolvedCaptureRequest(
+        1, 'clips', SourceSnapshot('desktop'), config(capture_backend='linux-display'))
+    active = SimpleNamespace(request=request)
+    host = SimpleNamespace(
+        _accepted_capture_session=active,
+        _capture_resources_busy=lambda: False,
+        _capture_owner_snapshot=lambda session: session,
+        _capture_owner_snapshot_is_current=lambda session: session is active,
+        _prepare_next_capture_request=lambda purpose: None,
+        stop_engine=lambda: calls.append('stop'))
+
+    assert main.MainWindow._restart_capture_engine(host) is False
+    assert calls == ['stop']
 
 
 def test_production_launch_uses_frozen_backend():

@@ -40,8 +40,8 @@ def test_model_cache_is_verified(tmp_path):
     assert hashlib.sha256(model.read_bytes()).hexdigest() == engine.MODEL_SHA256
     assert engine.cached_model(tmp_path) == model
     model.write_bytes(b'corrupt')
-    with pytest.raises(RuntimeError, match='cached model verification failed'):
-        engine.cached_model(tmp_path)
+    assert engine.cached_model(tmp_path) == model
+    assert hashlib.sha256(model.read_bytes()).hexdigest() == engine.MODEL_SHA256
 
 
 def test_lifecycle_settings_and_snapshot_path_survive_stop(tmp_path, qtbot, monkeypatch):
@@ -50,14 +50,13 @@ def test_lifecycle_settings_and_snapshot_path_survive_stop(tmp_path, qtbot, monk
     plugin = Plugin(host)
     plugin.start()
     factory = host.effects[plugin.effect_id]
-    assert factory() == ''
+    assert factory().endswith(':mix=1.00')
     panel = plugin.settings_widget()
     qtbot.addWidget(panel)
-    assert not panel.enabled.isChecked() and not panel.amount.isEnabled()
-    panel.enabled.setChecked(True)
+    assert panel.enabled.isChecked() and panel.amount.isEnabled()
     panel.amount.setValue(65)
     assert host.settings['rnnoise_enabled'] is True
-    assert host.settings['rnnoise_amount'] == 65 and host.settings.saves == 2
+    assert host.settings['rnnoise_amount'] == 65 and host.settings.saves == 1
     snapshot = factory()
     assert snapshot.endswith(':mix=0.65')
     panel.enabled.setChecked(False)
@@ -98,9 +97,8 @@ def test_deterministic_package_validates_without_install(tmp_path):
 
 
 def test_real_bundled_ffmpeg_denoises_and_handles_special_cache_paths(tmp_path):
-    executable = ROOT / 'FTHRcapture/FTHRclips/third_party/ffmpeg/bin/ffmpeg.exe'
-    if not executable.is_file():
-        pytest.skip('Bundled Windows FFmpeg is unavailable')
+    from core.ffmpeg_tools import get_ffmpeg_exe
+    executable = get_ffmpeg_exe()
     # Both FFmpeg parse layers must preserve colon, apostrophe, comma and brackets.
     model = engine.cached_model(tmp_path / "cache's [model],semicolon;")
     rng = random.Random(2026)

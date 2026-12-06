@@ -3,6 +3,7 @@
 from ui.style import set_theme_style
 import json, math, os, sys, threading, subprocess, time
 from ui.icons import IconButton
+from ui.file_drag import FileDragZone
 from ui.timeline_segments import TimelineSegment
 from ui.editor_timeline import TrimSlider
 from ui.editor_layout import AUDIO_LANE_HEIGHT, audio_lane_capacity
@@ -194,7 +195,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
 )
 from PySide6.QtCore import (
-    Qt, Signal, QUrl, QTimer, QSize, QRect, QPoint, QEvent, QMimeData, QObject, QRunnable,
+    Qt, Signal, QUrl, QTimer, QSize, QRect, QPoint, QEvent, QObject, QRunnable,
     QThreadPool, Slot,
 )
 from PySide6.QtMultimedia import (
@@ -203,7 +204,7 @@ from PySide6.QtMultimedia import (
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from ui.quick_video_preview import QuickVideoPreview, quick_preview_supported
 from PySide6.QtGui import (
-    QPainter, QBrush, QPen, QColor, QFont, QPixmap, QImage, QDrag, QIcon,
+    QPainter, QBrush, QPen, QColor, QFont, QPixmap, QImage, QIcon,
     QRegion, QFontMetrics, QIntValidator, QKeySequence, QShortcut, QRadialGradient,
 )
 
@@ -2419,48 +2420,6 @@ class StretchDialog(QDialog):
 
 
 
-class _DragZone(QWidget):
-    """Transparent overlay that initiates a QDrag on mouse-move (>10px threshold)."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._file_path  = None
-        self._drag_start = None
-
-    def set_file(self, path: str):
-        self._file_path = path
-        self.setCursor(Qt.CursorShape.OpenHandCursor)
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and self._file_path:
-            self._drag_start = event.pos()
-
-    def mouseMoveEvent(self, event):
-        if not self._file_path or not self._drag_start:
-            return
-        if (event.pos() - self._drag_start).manhattanLength() < 10:
-            return
-        self._drag_start = None
-        drag = QDrag(self)
-        mime = QMimeData()
-        mime.setUrls([QUrl.fromLocalFile(self._file_path)])
-        drag.setMimeData(mime)
-        px = QPixmap(100, 56)
-        px.fill(QColor(Colors.SURFACE_2))
-        p = QPainter(px)
-        p.setPen(QPen(QColor(Colors.TEXT_DIM)))
-        p.setFont(QFont(Fonts.DISPLAY_FAMILY, 7, QFont.Weight.Bold))
-        p.drawText(px.rect(), Qt.AlignmentFlag.AlignCenter, 'FTHRClips')
-        p.end()
-        drag.setPixmap(px)
-        drag.setHotSpot(QPoint(50, 28))
-        drag.exec(Qt.DropAction.CopyAction)
-
-    def mouseReleaseEvent(self, event):
-        self._drag_start = None
-
-
-
 class CropDialog(QDialog):
     """Show first frame of clip; user creates/adjusts crop with 8-handle net."""
 
@@ -3083,7 +3042,7 @@ class ShareWindow(QDialog):
         root.addWidget(hdr)
 
         # Thumbnail area (also the drag zone once ready)
-        self._drag_zone = _DragZone(self)
+        self._drag_zone = FileDragZone(self)
         self._drag_zone.setFixedHeight(174)
         set_theme_style(self._drag_zone, lambda: (f'background-color: {Colors.SURFACE_1};'))
 

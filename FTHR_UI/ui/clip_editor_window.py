@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QRectF, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QPainter, QRegion
+from PySide6.QtCore import QRect, QRectF, QTimer, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton, QStackedLayout, QWidget
 
 from ui.frameless_window_windows import apply_native_resize_style
@@ -19,7 +19,6 @@ class _EditorSkeleton(QWidget):
         super().__init__(parent)
         self._title = title
         self._painted = False
-        self._regions = None
         self.setAccessibleName(f'Loading clip editor: {title}')
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.close_button = IconButton('close.png', label='Close editor')
@@ -35,41 +34,9 @@ class _EditorSkeleton(QWidget):
         self.close_button.move(self.width() - 40, 0)
         super().resizeEvent(event)
 
-    def reveal_controls(self, regions):
-        """Cover only unfinished content; ready controls also receive input."""
-        if regions == self._regions:
-            return
-        self._regions = regions
-        self.close_button.hide()
-        mask = QRegion()
-        for rect in regions.values():
-            mask |= QRegion(rect)
-        self.setMask(mask)
-        self.setAccessibleName('Loading ' + ' and '.join(regions))
-        self.update()
-
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        if self._regions is not None:
-            painter.setFont(QFont(Fonts.DISPLAY_FAMILY, Fonts.SIZE_BODY))
-            for name, rect in self._regions.items():
-                painter.fillRect(rect, QColor(Colors.BG))
-                if name == 'video':
-                    painter.fillRect(rect.adjusted(4, 4, -4, -4), QColor(Colors.SURFACE_1))
-                    painter.setPen(QColor(Colors.TEXT))
-                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, 'Loading video…')
-                else:
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.setBrush(QColor(Colors.SURFACE_3))
-                    for row in range(max(1, min(3, rect.height() // 48))):
-                        y = rect.y() + 8 + row * 48
-                        painter.drawRoundedRect(QRectF(rect.x() + 8, y,
-                                                      min(100, rect.width() - 16), 10), 3, 3)
-                        painter.drawRoundedRect(QRectF(rect.x() + 8, y + 20,
-                                                      max(1, rect.width() - 16), 7), 3, 3)
-            painter.end()
-            return
         painter.fillRect(self.rect(), QColor(Colors.BG))
         header = QRect(0, 0, self.width(), 40)
         painter.fillRect(header, QColor(Colors.SHELL_BG))
@@ -133,6 +100,32 @@ class _EditorSkeleton(QWidget):
             QTimer.singleShot(0, self, self.first_paint.emit)
 
 
+class _LoadingPlaceholder(QWidget):
+    def __init__(self, kind, parent):
+        super().__init__(parent)
+        self._kind = kind
+        self.setAccessibleName(f'Loading {kind}')
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = self.rect()
+        painter.fillRect(rect, QColor(Colors.BG))
+        if self._kind == 'video':
+            painter.fillRect(rect.adjusted(4, 4, -4, -4), QColor(Colors.SURFACE_1))
+            painter.setFont(QFont(Fonts.DISPLAY_FAMILY, Fonts.SIZE_BODY))
+            painter.setPen(QColor(Colors.TEXT))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, 'Loading video…')
+        else:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(Colors.SURFACE_3))
+            for row in range(max(1, min(3, rect.height() // 48))):
+                y = 8 + row * 48
+                painter.drawRoundedRect(QRectF(8, y, max(1, min(100, rect.width() - 16)), 10), 3, 3)
+                painter.drawRoundedRect(QRectF(8, y + 20, max(1, rect.width() - 16), 7), 3, 3)
+
+
 class ClipEditorWindow(QDialog):
     upload_requested = Signal(str)
     export_error = Signal(str, str, str)
@@ -151,6 +144,7 @@ class ClipEditorWindow(QDialog):
         self._page = None
         self._pending = None
         self._poster = None
+        self._loading_placeholders = {}
         self._deferred_preview = None
         self._bridge = bridge
         self._options = {key: value for key, value in options.items()
@@ -165,7 +159,6 @@ class ClipEditorWindow(QDialog):
                             | Qt.WindowType.WindowMaximizeButtonHint)
         self.setMinimumSize(960, 600)
         self._content = QStackedLayout(self)
-        self._content.setStackingMode(QStackedLayout.StackingMode.StackAll)
         self._content.setContentsMargins(0, 0, 0, 0)
         self._content.setSpacing(0)
         self._loading_timer = QTimer(self)
@@ -220,55 +213,61 @@ class ClipEditorWindow(QDialog):
             self.destroyed.connect(prepared.dispose)
         self._poster = _EditorSkeleton(title, self)
         self._poster.first_paint.connect(lambda: self._open_painted_clip(request))
-        if self._page is not None:
-            self._page.hide()
         self._content.addWidget(self._poster)
         self._content.setCurrentWidget(self._poster)
-        self._poster.show()
 
     def _remove_poster(self):
-        self._loading_timer.stop()
         poster, self._poster = self._poster, None
         if poster is not None:
-            self._content.removeWidget(poster)
             poster.hide()
+            self._content.removeWidget(poster)
             poster.deleteLater()
 
+    def _remove_placeholder(self, kind):
+        placeholder = self._loading_placeholders.pop(kind, None)
+        if placeholder is not None:
+            placeholder.hide()
+            placeholder.deleteLater()
+
     def _finish_loading_if_ready(self):
+        if self._poster is None and not self._loading_placeholders:
+            return
         page = self._page
-        if page is None:
-            self._remove_poster()
-            return
-        failed = getattr(getattr(page, 'player_state', None), 'value', '') == 'FAILED'
-        frame_ready = (getattr(page, '_native_has_real_frame', False)
-                       or getattr(page.video_widget, '_has_real_frame', False))
-        if self._poster is None:
-            return
-        if failed:
-            self._remove_poster()
-            return
-        regions = {}
-        def region(name, widget):
-            if not widget.isVisible():
-                return
-            origin = widget.mapTo(self, QPoint())
-            regions[name] = QRect(origin, widget.size()).intersected(self._poster.rect())
-        if not frame_ready:
-            region('video', page._video_clip_frame)
-        # Leave the video timeline usable while the track inventory loads.
-        if not (page._playback_sources or page._audio_preparation_ready):
-            region('audio', page._audio_mix_panel)
-        if regions:
-            self._poster.reveal_controls(regions)
-        else:
-            self._remove_poster()
+        if page is not None:
+            # A full-window opaque widget must be removed when its page is
+            # ready. Shrinking its mask can leave the Qt backing store undrawn.
+            if self._poster is not None:
+                self._content.setCurrentWidget(page)
+            failed = getattr(getattr(page, 'player_state', None), 'value', '') == 'FAILED'
+            frame_ready = (getattr(page, '_native_has_real_frame', False)
+                           or getattr(page.video_widget, '_has_real_frame', False))
+            audio_ready = page._playback_sources or page._audio_preparation_ready
+            for kind, widget, ready in (
+                ('video', page._video_clip_frame, frame_ready),
+                ('audio', page._audio_mix_panel, audio_ready),
+            ):
+                if failed or ready or not widget.isVisibleTo(page):
+                    self._remove_placeholder(kind)
+                    continue
+                placeholder = self._loading_placeholders.get(kind)
+                if placeholder is None:
+                    placeholder = _LoadingPlaceholder(kind, widget)
+                    self._loading_placeholders[kind] = placeholder
+                placeholder.setGeometry(widget.rect())
+                if placeholder.isHidden():
+                    placeholder.show()
+        self._remove_poster()
+        if not self._loading_placeholders:
+            self._loading_timer.stop()
 
     def _cancel_queued_clip(self):
         request, self._pending = self._pending, None
-        if request is None:
-            return
+        self._loading_timer.stop()
         self._remove_poster()
-        self._release_preload(request[3])
+        for kind in tuple(self._loading_placeholders):
+            self._remove_placeholder(kind)
+        if request is not None:
+            self._release_preload(request[3])
 
     def _release_preload(self, options):
         prepared = options.get('preloaded_media')
@@ -292,8 +291,10 @@ class ClipEditorWindow(QDialog):
             self._release_preload(options)
         if opened:
             self._finish_loading_if_ready()
-            if self._poster is not None:
+            if self._loading_placeholders:
                 self._loading_timer.start()
+            if self._page is not None:
+                self._page.play_btn.setFocus()
             from core.field_diagnostics import emit_event
             emit_event('playback', 'editor_controls_ready')
             self.clip_page_ready.emit()
@@ -333,7 +334,12 @@ class ClipEditorWindow(QDialog):
             return False
         if previous is not None and not self._prepare_page_details(previous):
             return False
-        self.setUpdatesEnabled(False)
+        freeze_updates = previous is not None and self._poster is None
+        if freeze_updates:
+            self.setUpdatesEnabled(False)
+            for kind in tuple(self._loading_placeholders):
+                self._remove_placeholder(kind)
+            self._loading_timer.stop()
         replacement_error = None
         settings = {**self._options, **options}
         try:
@@ -354,8 +360,6 @@ class ClipEditorWindow(QDialog):
                 page.finished.connect(self._page_finished)
                 self._page = page
                 self._content.addWidget(page)
-                if self._poster is not None:
-                    self._content.setCurrentWidget(self._poster)
                 for button in page.findChildren(QPushButton):
                     button.setAutoDefault(False)
                     button.setDefault(False)
@@ -376,13 +380,13 @@ class ClipEditorWindow(QDialog):
             set_theme_style(self, lambda: self._page._theme_style_factory())
             if session_state is not None:
                 page.restore_session_state(session_state)
-            if self.isVisible():
-                page.show()
             if autoplay:
                 page.start_autoplay()
-            page.play_btn.setFocus()
+            if self._poster is None:
+                page.play_btn.setFocus()
         finally:
-            self.setUpdatesEnabled(True)
+            if freeze_updates:
+                self.setUpdatesEnabled(True)
         if replacement_error is not None:
             QMessageBox.warning(self, 'Could not open clip', replacement_error)
             self.update()
@@ -394,7 +398,7 @@ class ClipEditorWindow(QDialog):
         super().resizeEvent(event)
         self._content.invalidate()
         self._content.activate()
-        if self._page is not None and self._pending is None:
+        if self._loading_timer.isActive():
             self._finish_loading_if_ready()
 
     def hideEvent(self, event):
@@ -424,7 +428,6 @@ class ClipEditorWindow(QDialog):
 
     def _teardown_player(self, **options):
         self._cancel_queued_clip()
-        self._remove_poster()
         if self._page is not None:
             self._page._teardown_player(**options)
 

@@ -1,24 +1,106 @@
-# screenshot_editor.py - Screenshot crop tool
+"""FTHR screenshot viewer and crop tool."""
 
-from ui.style import set_theme_style
-from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
-)
-from PySide6.QtCore import Qt, QRect, QSize, QPoint, QTimer, QEvent
-from PySide6.QtGui import QPixmap, QPainter, QPen, QImageReader
 import math
-from ui.style import Colors, Sizes
-from ui.dialogs import FthrMessageDialog, install_fthr_titlebar
 from pathlib import Path
-import os
+import sys
+
+from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QImageReader, QPainter, QPen, QPixmap, QRegion
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout
+
 from core.screenshot_save import (
     ScreenshotCropSaveWorker,
     ScreenshotSaveError,
     publish_staged_png,
     reserve_cropped_screenshot_paths,
 )
+from ui.dialogs import FthrDialog, FthrMessageDialog
+from ui.file_drag import FileDragZone
+from ui.style import Colors, button_outline_qss, button_primary_qss, set_theme_style
+
+
+def _read_preview(path: Path, bounds: QSize):
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if not size.isEmpty():
+        target = QSize(bounds)
+        if int(reader.transformation().value) & 4:
+            target.transpose()
+        reader.setScaledSize(size.scaled(
+            target, Qt.AspectRatioMode.KeepAspectRatio).boundedTo(size))
+    image = reader.read()
+    if image.isNull():
+        raise ScreenshotSaveError(
+            'IMAGE_OPEN_FAILED', f'Could not read {path.name}. {reader.errorString()}')
+    return image
+
+
+class ScreenshotShareWindow(FthrDialog):
+    def __init__(self, path: Path, parent=None):
+        super().__init__('Share screenshot', parent, width=350)
+        self.path = path
+        self.setModal(False)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        self.setFixedWidth(350)
+        self.drag_zone = FileDragZone(self, document_portal=True)
+        self.drag_zone.setAccessibleName('Drag the screenshot to share it')
+        set_theme_style(self.drag_zone, lambda: f'background: {Colors.SURFACE_1};')
+        zone_layout = QVBoxLayout(self.drag_zone)
+        zone_layout.setContentsMargins(0, 0, 0, 0)
+        preview = QLabel()
+        preview.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        preview.setFixedHeight(172)
+        zone_layout.addWidget(preview)
+        self.body_layout.addWidget(self.drag_zone)
+
+        pixmap = QPixmap()
+        try:
+            ratio = self.devicePixelRatioF()
+            pixmap = QPixmap.fromImage(_read_preview(path, QSize(318, 172) * ratio))
+            pixmap.setDevicePixelRatio(ratio)
+            preview.setPixmap(pixmap)
+        except ScreenshotSaveError:
+            preview.setText('Preview unavailable')
+        self.drag_zone.set_file(path, pixmap)
+
+        hint = QLabel('Drag the image to share it.')
+        set_theme_style(hint, lambda: f'color: {Colors.TEXT}; font-weight: 600;')
+        self.body_layout.addWidget(hint)
+        name = QLabel()
+        name.setTextFormat(Qt.TextFormat.PlainText)
+        name.setAccessibleName(path.name)
+        name.setToolTip(path.name)
+        set_theme_style(name, lambda: f'color: {Colors.TEXT_DIM};')
+        name.setText(name.fontMetrics().elidedText(path.name, Qt.TextElideMode.ElideMiddle, 310))
+        self.action_layout.addWidget(name)
+
+        def file_unavailable():
+            hint.setText('This screenshot is no longer available.')
+            self.drag_zone.setEnabled(False)
+
+        self.drag_zone.file_unavailable.connect(file_unavailable)
+        self.setFixedHeight(self.sizeHint().height())
+
+
+def show_screenshot_share(path, parent):
+    path = Path(path).absolute()
+    if not path.is_file():
+        FthrMessageDialog.warning(parent, 'Could not share screenshot',
+                                  'This screenshot is no longer available.', plain_text=True)
+        return
+    for window in parent.findChildren(ScreenshotShareWindow, options=Qt.FindChildOption.FindDirectChildrenOnly):
+        if window.path == path and window.isVisible():
+            window.raise_()
+            window.activateWindow()
+            return
+    ScreenshotShareWindow(path, parent).show()
+
 
 class CropCanvas(QLabel):
+    selection_changed = Signal()
+
     def __init__(self, pixmap: QPixmap, parent=None, *, source_size=None):
         super().__init__(parent)
         self._preview_pixmap = pixmap
@@ -30,7 +112,8 @@ class CropCanvas(QLabel):
         self._source_crop_visual = QRect()
         self.drag_start = None
         self.is_dragging = False
-        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setAccessibleName('Screenshot crop area')
 
     def sizeHint(self):
         return QSize(820, 560)
@@ -46,44 +129,57 @@ class CropCanvas(QLabel):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(Colors.SURFACE_1))
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(self._image_rect(), self._preview_pixmap)
+        image_rect = self._image_rect()
+        painter.drawPixmap(image_rect, self._preview_pixmap)
         if self.crop_rect.isEmpty():
             return
 
-        painter.setBrush(Qt.GlobalColor.black)
-        painter.setOpacity(0.5)
-
-        full, crop = self.rect(), self.crop_rect
-        painter.drawRect(full.x(), full.y(), full.width(), crop.y() - full.y())
-        painter.drawRect(full.x(), crop.bottom(), full.width(), full.bottom() - crop.bottom())
-        painter.drawRect(full.x(), crop.y(), crop.x() - full.x(), crop.height())
-        painter.drawRect(crop.right(), crop.y(), full.right() - crop.right(), crop.height())
-
-        painter.setOpacity(1.0)
+        painter.save()
+        painter.setClipRegion(QRegion(image_rect).subtracted(QRegion(self.crop_rect)))
+        painter.fillRect(image_rect, QColor(0, 0, 0, 150))
+        painter.restore()
         painter.setPen(QPen(Qt.GlobalColor.white, 2, Qt.PenStyle.DashLine))
         painter.drawRect(self.crop_rect)
 
-        painter.setBrush(Qt.GlobalColor.white)
-        for corner in [crop.topLeft(), crop.topRight(), crop.bottomLeft(), crop.bottomRight()]:
-            painter.drawRect(corner.x() - 4, corner.y() - 4, 8, 8)
-
     def mousePressEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton:
+        if (event.button() != Qt.MouseButton.LeftButton
+                or not self._image_rect().contains(event.position().toPoint())):
+            super().mousePressEvent(event)
             return
-        self.drag_start = self._clamp_point(event.position().toPoint())
+        self.clear_selection()
+        self.drag_start = event.position().toPoint()
         self.is_dragging = True
-        self.crop_rect = QRect(self.drag_start, self.drag_start)
-        self.update()
+        event.accept()
 
     def mouseMoveEvent(self, event):
         if self.is_dragging:
-            self.crop_rect = QRect(
-                self.drag_start, self._clamp_point(event.position().toPoint())).normalized()
-            self.update()
+            self._update_drag(event.position().toPoint())
+        else:
+            super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
-        self.is_dragging = False
+        if self.is_dragging and event.button() == Qt.MouseButton.LeftButton:
+            self._update_drag(event.position().toPoint())
+            self.is_dragging = False
+            event.accept()
+        else:
+            super().mouseReleaseEvent(event)
+
+    def clear_selection(self):
+        self._set_selection(QRect())
+
+    def _update_drag(self, point):
+        end = self._clamp_point(point)
+        self._set_selection(QRect(self.drag_start, end).normalized()
+                            if self.drag_start != end else QRect())
+
+    def _set_selection(self, rect):
+        if rect != self.crop_rect:
+            self.crop_rect = rect
+            self.update()
+            self.selection_changed.emit()
 
     def _clamp_point(self, point):
         bounds = self._image_rect()
@@ -130,66 +226,112 @@ class CropCanvas(QLabel):
             self._source_crop_visual = QRect(self.crop_rect)
         super().resizeEvent(event)
 
-class ScreenshotEditor(QDialog):
-    def __init__(self, staged_image_path: str, final_image_path: str, parent=None):
-        super().__init__(parent)
-        self.staged_image_path = Path(staged_image_path)
-        self.final_image_path = Path(final_image_path)
-        self._full_published = False
+class ScreenshotEditor(FthrDialog):
+    crop_saved = Signal()
+
+    def __init__(self, staged_image_path: str, final_image_path: str | None = None, parent=None):
+        # A library screenshot is already published. Staged callers can still
+        # publish the original and a crop together using the same editor.
+        self.source_path = Path(staged_image_path)
+        self.final_image_path = Path(final_image_path) if final_image_path else self.source_path
+        self._viewing_saved_image = final_image_path is None
+        super().__init__('Screenshot', parent, width=420)
+        self.setWindowTitle(f'FTHR — {self.final_image_path.name}')
+        self.setModal(not self._viewing_saved_image)
+        self._full_published = self._viewing_saved_image
         self._crop_worker = None
+        self._crop_paths = None
+        self._share_after_save = False
+        self._shared_crop = None
+        self._preview_tier = None
         self._preview_timer = QTimer(self)
         self._preview_timer.setSingleShot(True)
         self._preview_timer.setInterval(120)
         self._preview_timer.timeout.connect(self._load_preview)
-        self._preview_tier = None
-        self.setWindowTitle(f'FTHR - {os.path.basename(final_image_path)}')
-        self.setMinimumSize(900, 700)
-        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.setMinimumHeight(300)
         self._setup_ui()
-        self._apply_styles()
-        install_fthr_titlebar(
-            self, f'FTHR - {os.path.basename(final_image_path)}')
+        available = self.screen().availableGeometry().size()
+        self.resize(QSize(1000, 720).boundedTo(available * 0.9))
+        self.layout().activate()
+        self._load_preview()
+        if self._viewing_saved_image and self._preview_tier is None:
+            self.deleteLater()
+            raise ScreenshotSaveError('IMAGE_OPEN_FAILED', self._hint.text())
+        QApplication.instance().aboutToQuit.connect(self._finish_crop_before_exit)
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(16)
-
-        reader = QImageReader(str(self.staged_image_path))
+        reader = QImageReader(str(self.source_path))
         reader.setAutoTransform(True)
         source_size = reader.size()
         if int(reader.transformation().value) & 4:
             source_size.transpose()
         self.canvas = CropCanvas(QPixmap(), source_size=source_size)
-        layout.addWidget(self.canvas)
-        self._load_preview()
+        self.body_layout.addWidget(self.canvas, 1)
 
-        buttons = QHBoxLayout()
-        buttons.addStretch()
-        self.save_btn = QPushButton('Save crop')
+        self._hint = QLabel('Drag on the image to select a crop.')
+        self._hint.setTextFormat(Qt.TextFormat.PlainText)
+        self._hint.setWordWrap(True)
+        self._hint.setAccessibleDescription(self.final_image_path.name)
+        set_theme_style(self._hint, lambda: f'color: {Colors.TEXT_DIM};')
+        self.body_layout.addWidget(self._hint)
+        self.action_layout.addStretch(1)
+
+        self.reset_btn = QPushButton('Reset')
+        self.reset_btn.setToolTip('Clear crop selection')
+        self.reset_btn.clicked.connect(self.canvas.clear_selection)
+        self.action_layout.addWidget(self.reset_btn)
+
+        self.save_btn = QPushButton('Save crop copy' if self._viewing_saved_image else 'Save crop')
         self.save_btn.clicked.connect(self._save_crop)
-        buttons.addWidget(self.save_btn)
-        self.save_full_btn = QPushButton('Save full')
-        self.save_full_btn.clicked.connect(self._save_full)
-        buttons.addWidget(self.save_full_btn)
-        self.cancel_btn = QPushButton('Cancel')
+        self.action_layout.addWidget(self.save_btn)
+        self.share_btn = None
+        self.save_full_btn = None
+        if self._viewing_saved_image:
+            self.share_btn = QPushButton('Share')
+            self.share_btn.setAutoDefault(False)
+            self.share_btn.clicked.connect(self._share_screenshot)
+            set_theme_style(self.share_btn, button_primary_qss)
+            self.action_layout.addWidget(self.share_btn)
+        else:
+            self.save_full_btn = QPushButton('Save full')
+            self.save_full_btn.clicked.connect(self._save_full)
+            self.action_layout.addWidget(self.save_full_btn)
+        self.cancel_btn = QPushButton('Close' if self._viewing_saved_image else 'Cancel')
         self.cancel_btn.clicked.connect(self.reject)
-        buttons.addWidget(self.cancel_btn)
-        layout.addLayout(buttons)
+        self.action_layout.addWidget(self.cancel_btn)
 
-    def _apply_styles(self):
-        set_theme_style(self, lambda: (f'''QDialog {{ background-color: {Colors.BG}; }}
-            QPushButton {{ background-color: {Colors.SURFACE_2};
-            border: 1px solid {Colors.BORDER_HI}; border-radius: {Sizes.RADIUS_MD}px;
-            padding: 10px 24px; color: {Colors.TEXT}; font-weight: 600; }}
-            QPushButton:hover {{ border-color: {Colors.ACCENT}; }}'''))
+        for button in (self.reset_btn, self.save_btn, self.save_full_btn, self.cancel_btn):
+            if button is not None:
+                set_theme_style(button, lambda: button_outline_qss() + f'''
+                    QPushButton:disabled {{ color: {Colors.TEXT_MUTED}; }}''')
+                button.setAutoDefault(False)
+        self.save_btn.setAutoDefault(False)
+        self.canvas.selection_changed.connect(self._sync_crop_buttons)
+        self._sync_crop_buttons()
 
-    def _save_crop(self):
+    def _sync_crop_buttons(self):
+        selected = not self.canvas.crop_rect.isEmpty()
+        idle = self._crop_worker is None
+        self.reset_btn.setEnabled(idle and selected)
+        self.save_btn.setEnabled(idle and selected)
+        if self.share_btn is not None:
+            self.share_btn.setText('Share crop' if selected else 'Share')
+            self.share_btn.setEnabled(idle)
+
+    def _share_screenshot(self):
+        crop = self.canvas.get_crop_rect()
+        if crop.isEmpty():
+            show_screenshot_share(self.source_path, self)
+        elif self._shared_crop and self._shared_crop[0] == crop and self._shared_crop[1].is_file():
+            show_screenshot_share(self._shared_crop[1], self)
+        else:
+            self._save_crop(share=True)
+
+    def _save_crop(self, *, share=False):
         if self._crop_worker is not None:
             return
         crop_rect = self.canvas.get_crop_rect()
         if crop_rect.isEmpty():
-            self._save_full()
             return
         try:
             crop_paths = reserve_cropped_screenshot_paths(self.final_image_path)
@@ -197,37 +339,37 @@ class ScreenshotEditor(QDialog):
             self._show_save_error(error.code, error.detail)
             return
 
-        self._set_saving(True)
         worker = ScreenshotCropSaveWorker(
-            self.staged_image_path, crop_rect, crop_paths.staged, self)
+            self.source_path, crop_rect, crop_paths.staged, self)
+        self._crop_paths = crop_paths
         self._crop_worker = worker
-        worker.succeeded.connect(
-            lambda _staged, paths=crop_paths: self._publish_crop(paths))
-        worker.failed.connect(self._on_crop_save_failed)
-        worker.finished.connect(worker.deleteLater)
+        self._share_after_save = share
+        self._set_saving(True)
+        worker.finished.connect(self._finish_crop_save)
         worker.start()
 
     def _load_preview(self):
-        if self._crop_worker is not None or self._full_published:
+        if self._crop_worker is not None:
             return
         ratio = self.canvas.devicePixelRatioF()
         target = QSize(max(128, math.ceil(self.canvas.width() * ratio / 128) * 128),
                        max(128, math.ceil(self.canvas.height() * ratio / 128) * 128))
         if target == self._preview_tier:
             return
-        reader = QImageReader(str(self.staged_image_path))
-        reader.setAutoTransform(True)
-        size = reader.size()
-        if size.isEmpty():
+        try:
+            image = _read_preview(self.source_path, target)
+        except ScreenshotSaveError as error:
+            self._hint.setText(error.detail)
             return
-        if int(reader.transformation().value) & 4:
-            target.transpose()
-        reader.setScaledSize(size.scaled(target, Qt.AspectRatioMode.KeepAspectRatio).boundedTo(size))
-        image = reader.read()
-        if not image.isNull():
-            self.canvas.set_preview(QPixmap.fromImage(image))
-            self._preview_tier = QSize(max(128, math.ceil(self.canvas.width() * ratio / 128) * 128),
-                                      max(128, math.ceil(self.canvas.height() * ratio / 128) * 128))
+        self.canvas.set_preview(QPixmap.fromImage(image))
+        self._preview_tier = target
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if sys.platform == 'linux':
+            from ui.frameless_window_linux import install_resize_filter
+
+            install_resize_filter(self.windowHandle())
 
     def resizeEvent(self, event):
         self._preview_timer.start()
@@ -247,37 +389,59 @@ class ScreenshotEditor(QDialog):
             return
         self.accept()
 
-    def _publish_crop(self, crop_paths) -> None:
-        self._crop_worker = None
+    def _finish_crop_save(self, *, exiting=False) -> None:
+        worker, self._crop_worker = self._crop_worker, None
+        if worker is None:
+            return
+        crop_paths, self._crop_paths = self._crop_paths, None
+        share, self._share_after_save = self._share_after_save, False
+        error = worker.error
+        worker.deleteLater()
         try:
+            if error is not None:
+                raise ScreenshotSaveError(*error)
             self._publish_full_if_needed()
             publish_staged_png(crop_paths.staged, crop_paths.final)
         except ScreenshotSaveError as error:
             crop_paths.staged.unlink(missing_ok=True)
             self._set_saving(False)
-            self._show_save_error(error.code, error.detail)
+            if not exiting:
+                self._show_save_error(error.code, error.detail)
             return
-        self.accept()
+        if exiting:
+            self.accept()
+            return
+        self.crop_saved.emit()
+        if share:
+            self._shared_crop = self.canvas.get_crop_rect(), crop_paths.final
+            self._set_saving(False)
+            show_screenshot_share(crop_paths.final, self)
+        else:
+            self.accept()
 
-    def _on_crop_save_failed(self, code: str, detail: str) -> None:
-        self._crop_worker = None
-        self._set_saving(False)
-        self._show_save_error(code, detail)
+    def _finish_crop_before_exit(self) -> None:
+        if self._crop_worker is not None:
+            self._crop_worker.wait()
+            self._finish_crop_save(exiting=True)
 
     def _publish_full_if_needed(self) -> None:
         if not self._full_published:
-            publish_staged_png(self.staged_image_path, self.final_image_path)
+            publish_staged_png(self.source_path, self.final_image_path)
             self._full_published = True
+            self.source_path = self.final_image_path
 
     def _set_saving(self, saving: bool) -> None:
-        self.save_btn.setEnabled(not saving)
-        self.save_full_btn.setEnabled(not saving)
+        self.canvas.setEnabled(not saving)
+        self._sync_crop_buttons()
+        if self.save_full_btn is not None:
+            self.save_full_btn.setEnabled(not saving)
         self.cancel_btn.setEnabled(not saving)
+        self._hint.setText('Saving crop…' if saving else 'Drag on the image to select a crop.')
 
     def _show_save_error(self, code: str, detail: str) -> None:
-        FthrMessageDialog.warning(self, 'Screenshot Failed', f'{code}\n\n{detail}')
+        FthrMessageDialog.warning(self, 'Screenshot Failed', f'{code}\n\n{detail}', plain_text=True)
 
     def reject(self):
-        if self._crop_worker is not None and self._crop_worker.isRunning():
+        if self._crop_worker is not None:
             return
         super().reject()

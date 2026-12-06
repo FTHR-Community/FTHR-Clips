@@ -151,6 +151,9 @@ def test_repeated_apply_and_restore_preserves_settings(host, qtbot):
 def test_plugin_install_is_inert_and_keyboard_recovery_restores_settings(host, qtbot):
     from plugins.interface_editor import Plugin
     window, _live = host
+    # A blinking search caret can change pixels while plugin.start() imports the viewer.
+    window.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    window.setFocus()
     before = window.grab().toImage()
     plugin = Plugin(SimpleNamespace(window=window, settings=window._settings_page_widget.sm))
     plugin.start()

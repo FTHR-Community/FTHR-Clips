@@ -297,7 +297,7 @@ class Plugin:
             if not isinstance(widget, (SeasonalEdge, SceneDock)):
                 self.style_widget(widget)
                 self.decorate(widget)
-                widget.update()
+                QWidget.update(widget)
         if self.preview is not None and isValid(self.preview):
             self.preview.update()
         self.sync_scene()

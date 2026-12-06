@@ -1,7 +1,7 @@
 {
   "id": "fthr.rnnoise",
   "name": "RNNoise Microphone Noise Reduction",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api_version": 1,
   "author": "FTHR",
   "type": "feature",

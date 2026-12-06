@@ -1,4 +1,4 @@
-"""Use WGC for the selected source while osu! is running on Windows."""
+"""Request the platform's compatible capture source while osu! is running."""
 import logging
 import sys
 
@@ -21,8 +21,8 @@ class Plugin:
     def start(self):
         if self.timer is not None:
             return
-        if sys.platform != 'win32':
-            raise RuntimeError('osu! Capture Compatibility requires Windows.')
+        if sys.platform != 'win32' and not sys.platform.startswith('linux'):
+            raise RuntimeError('osu! Capture Compatibility requires Windows or Linux.')
         self.override = CaptureOverride(self.context)
         from PySide6.QtCore import QTimer
         self.timer = QTimer()
@@ -58,7 +58,10 @@ class Plugin:
                     self.registered = False
                 self._set_status('Compatibility unavailable: ' + str(error))
                 return
-            self._set_status('osu! detected. WGC requested for the selected capture source.')
+            if sys.platform.startswith('linux'):
+                self._set_status('osu! detected. Display capture requested through FTHRClips.')
+            else:
+                self._set_status('osu! detected. WGC requested for the selected capture source.')
         else:
             self.missing += 1
             # Keep the same backend through short process restarts and alt-tab.
@@ -72,6 +75,18 @@ class Plugin:
                 self._set_status('Waiting for osu!. Normal capture policy is selected.')
 
     def _description(self):
+        if sys.platform.startswith('linux'):
+            return (self.status + '\n\n'
+                    'While native osu! lazer or osu! under Wine or Proton is running, '
+                    'FTHRClips requests the selected display on X11 and uses the '
+                    'compositor’s display capture on Wayland. If a ScreenCast dialog '
+                    'opens, choose the display where osu! runs. The compositor may '
+                    'show a capture indicator. All visible content on the display '
+                    'can be recorded, including notifications.\n\n'
+                    'The switch waits for recordings and saves to finish and resets '
+                    'replay history. The saved source is restored after osu! exits or '
+                    'the plugin stops. Requires FTHRClips 2.1.4 with Linux capture '
+                    'plugin support.')
         return (self.status + '\n\n'
                 'While osu!.exe is running, this plugin requests Windows Graphics '
                 'Capture (WGC) instead of Desktop Duplication (DXGI). It keeps your '

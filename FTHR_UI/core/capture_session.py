@@ -353,7 +353,7 @@ def _validate_capture_config(config: object) -> CaptureConfig:
         scaling = _text(config.scaling, 'scaling')
         if scaling not in _SCALING:
             raise ValueError('scaling is invalid')
-        if config.capture_backend not in ('auto', 'dxgi', 'wgc'):
+        if config.capture_backend not in ('auto', 'dxgi', 'wgc', 'x11', 'linux-display'):
             raise ValueError('capture_backend is invalid')
         for field_name in ('audio_enabled', 'multiband_enabled',
                            'separate_audio_enabled', 'microphone_mono',

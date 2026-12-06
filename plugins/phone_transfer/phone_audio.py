@@ -94,6 +94,9 @@ def _encode(path, output, end, audio_sources, draft, master, cancel):
         command += ['-protocol_whitelist', 'file', '-i', imported]
     command += ['-map', '0:V:0', '-c:v', 'copy', '-metadata', 'fthr_audio_mode=']
     if mix:
+        # FFmpeg 6 can keep requesting frames from an unbounded apad after
+        # atrim reaches EOF when the mix reads from a separate audio file.
+        filters[-1] = filters[-1].replace(f',apad{mix}', f',apad=whole_dur={end:.9f}{mix}')
         filters.append(f'{mix}atrim=end={end:.9f}[phoneaudio]')
         command += ['-filter_complex', ';'.join(filters), '-map', '[phoneaudio]',
                     '-c:a', 'aac', '-profile:a', 'aac_low', '-b:a', '192k',

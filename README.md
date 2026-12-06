@@ -45,7 +45,7 @@ FTHRClips run silently in the background capturing your game and when you press 
 | **Plugins** | Install local ZIP themes, export presets, and optional features such as Gary Mode in Settings; [create a plugin](docs/plugins.md) |
 | **Clip browser** | Thumbnail grid, linked-folder protection, trim editor and transactional export |
 | **Upload** | Optional, consent-installed Catbox or Lustful uploader; Lustful hardware identity is a second install |
-| **Packaging** | Windows installer and experimental Linux AppImage build paths |
+| **Packaging** | Windows installer, Linux AppImage and Flatpak |
 
 ---
 
@@ -61,9 +61,17 @@ or compile the code yourself with this repo.
 Download the x86-64 AppImage and its matching checksum. Run these commands from the download folder.
 
 ```bash
-sha256sum -c FTHRClips-2.1.4-x86_64.AppImage.sha256 &&
-  install -Dm755 FTHRClips-2.1.4-x86_64.AppImage "$HOME/Applications/FTHRClips.AppImage" &&
+sha256sum -c FTHRClips-2.1.5-x86_64.AppImage.sha256 &&
+  install -Dm755 FTHRClips-2.1.5-x86_64.AppImage "$HOME/Applications/FTHRClips.AppImage" &&
   "$HOME/Applications/FTHRClips.AppImage"
+```
+
+For the x86-64 Flatpak, install the downloaded bundle and launch the app.
+
+```bash
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user ./FTHRClips-2.1.5-x86_64.flatpak
+flatpak run --user --branch=stable app.fthr.Clips
 ```
 
 The setup guide covers Wayland and X11 source selection, recording microphone and desktop audio, saving replays during a recording, playback, shortcuts and troubleshooting. [Linux setup guide](docs/linux.md)

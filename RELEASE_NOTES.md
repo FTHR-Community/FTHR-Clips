@@ -1,4 +1,11 @@
-# FTHR Clips 2.1.4
+# FTHR Clips 2.1.5
+
+## 6 December 2026 — Linux release
+
+- View and crop screenshots in their own window. Drag the original or cropped image from the Share window into another app.
+- Added a Flatpak build alongside the AppImage and refreshed the Linux plugin packs.
+- Updated the clip editor's loading handoff so the controls can render while playback and audio initialize.
+- Improved window restore on Hyprland, capture startup feedback, terminal shutdown, and size-limited clip sharing.
 
 ## 25 November 2026 — Linux tester update
 

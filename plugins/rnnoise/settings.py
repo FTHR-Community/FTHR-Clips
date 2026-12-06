@@ -1,4 +1,4 @@
-"""Small native settings surface; processing is explicitly opt-in."""
+"""Small native settings surface; the installed effect can be adjusted or bypassed."""
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QSpinBox
 from ui.style import checkbox_qss, set_theme_style
 from .engine import amount_percent
@@ -13,7 +13,7 @@ class SettingsWidget(QWidget):
         layout.setSpacing(8)
         self.enabled = QCheckBox('Enable RNNoise microphone noise reduction')
         set_theme_style(self.enabled, checkbox_qss)
-        self.enabled.setChecked(bool(settings.get('rnnoise_enabled', False)))
+        self.enabled.setChecked(bool(settings.get('rnnoise_enabled', True)))
         layout.addWidget(self.enabled)
         row = QHBoxLayout()
         label = QLabel('Amount')

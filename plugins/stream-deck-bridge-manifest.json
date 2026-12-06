@@ -1,10 +1,10 @@
 {
   "id": "fthr.stream-deck",
   "name": "Stream Deck Bridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "api_version": 1,
   "author": "FTHR",
-  "description": "Authenticated local connection for the FTHR Stream Deck companion. Save clips, mark highlights, toggle recording and take screenshots using normal FTHR safeguards. No live microphone mute support. Only one running bridge per user.",
+  "description": "Connects the FTHRClips companion for Elgato Stream Deck on Windows or StreamController on Linux. Save clips, mark highlights, toggle recording and take screenshots using normal FTHR safeguards.",
   "type": "feature",
   "contributes": {"feature": "feature.zip"}
 }

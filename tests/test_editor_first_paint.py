@@ -92,12 +92,12 @@ def test_parked_editor_rebinds_after_paint_and_preserves_page(monkeypatch, qtbot
     assert window.clip_page is page
     assert page.clip_path == str(next_clip)
     assert page.isVisible()
-    assert window._poster is not None
+    assert 'video' in window._loading_placeholders
     page._playback_ready = True
     page._audio_preparation_ready = True
     page._native_has_real_frame = True
     window._finish_loading_if_ready()
-    assert window._poster is None
+    assert not window._loading_placeholders
 
 
 def test_ready_controls_and_video_reveal_while_audio_is_loading(monkeypatch, qtbot, tmp_path):
@@ -111,19 +111,24 @@ def test_ready_controls_and_video_reveal_while_audio_is_loading(monkeypatch, qtb
     qtbot.addWidget(window)
     with qtbot.waitSignal(window.clip_page_ready):
         window.show()
-    assert window.isVisible() and window._poster.isVisible()
-    assert window._content.currentWidget() is window._poster
     page = window.clip_page
-    assert set(window._poster._regions) == {'video', 'audio'}
-    assert not window._poster.mask().contains(page.play_btn.mapTo(window, page.play_btn.rect().center()))
-    assert not window._poster.mask().contains(page.trim_slider.mapTo(window, page.trim_slider.rect().center()))
+    assert window._content.currentWidget() is page
+    assert page.isVisible() and window._poster is None
+    assert set(window._loading_placeholders) == {'video', 'audio'}
+    for kind, widget in (('video', page._video_clip_frame), ('audio', page._audio_mix_panel)):
+        placeholder = window._loading_placeholders[kind]
+        assert placeholder.isVisible() and placeholder.parentWidget() is widget
+        assert placeholder.geometry() == widget.rect()
+    for control in (page.play_btn, page.trim_slider):
+        target = window.childAt(control.mapTo(window, control.rect().center()))
+        assert target is control or control.isAncestorOf(target)
     page._native_has_real_frame = True
     window._finish_loading_if_ready()
-    assert set(window._poster._regions) == {'audio'}
+    assert set(window._loading_placeholders) == {'audio'}
     assert not page._playback_ready
     page._player_lifecycle_state = PlayerLifecycleState.FAILED
     window._finish_loading_if_ready()
-    assert window._poster is None
+    assert not window._loading_placeholders
     assert window.clip_page.isVisible()
 
 
@@ -140,10 +145,10 @@ def test_audio_reveals_before_video_and_before_mixer_readiness(monkeypatch, qtbo
     page = window.clip_page
     page._playback_sources = (object(),)
     window._finish_loading_if_ready()
-    assert set(window._poster._regions) == {'video'}
+    assert set(window._loading_placeholders) == {'video'}
     assert not page._audio_preparation_ready
     page._native_has_real_frame = True
     window._finish_loading_if_ready()
-    assert window._poster is None
+    assert not window._loading_placeholders
     assert not window._loading_timer.isActive()
     page._playback_sources = ()

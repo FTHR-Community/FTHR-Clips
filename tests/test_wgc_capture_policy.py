@@ -172,12 +172,12 @@ def test_wgc_switch_waits_for_capture_owners_to_release(busy_fields):
         setattr(host, name, getattr(main.MainWindow, name).__get__(host))
     main.MainWindow._on_wgc_capture_changed(host)
     assert calls == []
-    assert host._wgc_capture_change_pending
+    assert host._capture_compatibility_change_pending
     for field in busy_fields:
         delattr(host, field)
     host._apply_latest_desired_request_if_idle()
     assert calls == ['apply']
-    assert not host._wgc_capture_change_pending
+    assert not host._capture_compatibility_change_pending
 
 
 def test_wgc_policy_already_applied_or_removed_requires_no_restart(monkeypatch):
@@ -187,8 +187,8 @@ def test_wgc_policy_already_applied_or_removed_requires_no_restart(monkeypatch):
         _accepted_capture_session=SimpleNamespace(request=auto_request),
         _capture_resources_busy=lambda: False,
         _desired_capture_request=None,
-        _wgc_capture_change_pending=True,
+        _capture_compatibility_change_pending=True,
         _on_capture_settings_restart_requested=lambda: pytest.fail('policy is already current'),
     )
     assert main.MainWindow._apply_latest_desired_request_if_idle(host) is False
-    assert not host._wgc_capture_change_pending
+    assert not host._capture_compatibility_change_pending

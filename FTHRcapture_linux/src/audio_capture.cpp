@@ -208,8 +208,7 @@ static std::string resolve_default_source(bool microphone) {
 }
 
 // A direct monitor is tied to one sink input and its current sink. Resolve
-// only local clients with a process ID; anonymous streams cannot be excluded
-// or grouped reliably.
+// local streams only. Flatpak cannot resolve host process IDs via /proc.
 struct PlaybackStreamListing {
     std::map<uint32_t, std::string> sinks;
     std::vector<PulsePlaybackStream> streams;
@@ -220,6 +219,7 @@ struct PlaybackStreamListing {
 bool ListPlaybackStreams(std::vector<PulsePlaybackStream>& streams) {
     PlaybackStreamListing listing;
     const bool connected = with_pa_context([&](pa_mainloop* loop, pa_context* context) {
+        if (pa_context_is_local(context) != 1) return;
         auto sinks = [](pa_context*, const pa_sink_info* info, int eol, void* data) {
             auto& list = *static_cast<PlaybackStreamListing*>(data);
             if (eol) { list.done = true; list.ok = eol > 0; }
@@ -232,15 +232,23 @@ bool ListPlaybackStreams(std::vector<PulsePlaybackStream>& streams) {
             auto& list = *static_cast<PlaybackStreamListing*>(data);
             if (eol) { list.done = true; list.ok = eol > 0; return; }
             if (!info || !info->proplist || !list.sinks.count(info->sink)) return;
+            if (pa_proplist_gets(info->proplist, "fthr.capture.owner")) return;
             const char* pid = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_ID);
             const char* host = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_HOST);
             char local[256] = {};
-            if (!pid || !host || gethostname(local, sizeof(local) - 1) || std::strcmp(host, local)) return;
+            if (host && (gethostname(local, sizeof(local) - 1) || std::strcmp(host, local))) return;
             uint32_t process_id = 0;
-            const auto end = pid + std::strlen(pid);
-            const auto parsed = std::from_chars(pid, end, process_id);
-            if (parsed.ec != std::errc() || parsed.ptr != end || !process_id) return;
-            list.streams.push_back({info->index, process_id, list.sinks[info->sink]});
+            if (pid) {
+                const auto end = pid + std::strlen(pid);
+                const auto parsed = std::from_chars(pid, end, process_id);
+                if (parsed.ec != std::errc() || parsed.ptr != end) process_id = 0;
+            }
+            const char* binary = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_BINARY);
+            const char* id = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_ID);
+            if (!id) id = pa_proplist_gets(info->proplist, "pipewire.access.portal.app_id");
+            const char* program = binary && *binary ? binary : id;
+            list.streams.push_back({info->index, process_id, list.sinks[info->sink],
+                                    program ? program : "", id ? id : ""});
         };
         if (!run_operation(loop, context, pa_context_get_sink_input_info_list(context, inputs, &listing),
                            [&] { return listing.done; })) listing.ok = false;
@@ -300,15 +308,20 @@ int PreviewMicrophone(const std::string& requested_source, bool listen, unsigned
 static constexpr auto kReopenInterval = std::chrono::seconds(1);
 static constexpr auto kDefaultOutputPoll = std::chrono::seconds(2);
 
+// Replay reads 10 ms blocks but does not need interactive device latency.
+static pa_buffer_attr CaptureBufferAttributes() {
+    pa_buffer_attr attr{};
+    attr.maxlength = attr.tlength = attr.prebuf = attr.minreq = UINT32_MAX;
+    attr.fragsize = 5 * kFramesPerChunk * AudioCapture::kChannels * sizeof(float);
+    return attr;
+}
+
 pa_simple* AudioCapture::OpenStream(const std::string& source_name) const {
     pa_sample_spec ss;
     ss.format   = PA_SAMPLE_FLOAT32LE;
     ss.rate     = static_cast<uint32_t>(kSampleRate);
     ss.channels = static_cast<uint8_t>(kChannels);
-    pa_buffer_attr buffer_attr{};
-    buffer_attr.maxlength = static_cast<uint32_t>(kFramesPerChunk * kChannels * sizeof(float) * 20);
-    buffer_attr.fragsize = static_cast<uint32_t>(kFramesPerChunk * kChannels * sizeof(float));
-    buffer_attr.prebuf = buffer_attr.minreq = buffer_attr.tlength = static_cast<uint32_t>(-1);
+    const auto buffer_attr = CaptureBufferAttributes();
     int pa_err = 0;
     pa_simple* stream = pa_simple_new(
         nullptr, "FTHRclips", PA_STREAM_RECORD, source_name.c_str(),
@@ -342,10 +355,7 @@ bool AudioCapture::Start(const std::string& sink_name, std::shared_ptr<ReplaySto
     ss.format   = PA_SAMPLE_FLOAT32LE;
     ss.rate     = static_cast<uint32_t>(kSampleRate);
     ss.channels = static_cast<uint8_t>(kChannels);
-    pa_buffer_attr buffer_attr{};
-    buffer_attr.maxlength = static_cast<uint32_t>(kFramesPerChunk * kChannels * sizeof(float) * 20);
-    buffer_attr.fragsize = static_cast<uint32_t>(kFramesPerChunk * kChannels * sizeof(float));
-    buffer_attr.prebuf = buffer_attr.minreq = buffer_attr.tlength = static_cast<uint32_t>(-1);
+    const auto buffer_attr = CaptureBufferAttributes();
     if (sink_name.empty()) {
         source_name_ = source_name;
         if (!source_name.empty()) stream_ = OpenStream(source_name);
@@ -359,7 +369,7 @@ bool AudioCapture::Start(const std::string& sink_name, std::shared_ptr<ReplaySto
                 }, std::chrono::seconds(2))) return false;
         selected_stream_ = pa_stream_new(selected_context_, microphone_ ? "selected-microphone" : "selected-output-loopback", &ss, nullptr);
         const auto flags = static_cast<pa_stream_flags_t>(PA_STREAM_DONT_MOVE
-            | PA_STREAM_ADJUST_LATENCY | PA_STREAM_AUTO_TIMING_UPDATE | PA_STREAM_INTERPOLATE_TIMING);
+            | PA_STREAM_AUTO_TIMING_UPDATE | PA_STREAM_INTERPOLATE_TIMING);
         if (!selected_stream_ || (sink_input != PA_INVALID_INDEX
                 && pa_stream_set_monitor_stream(selected_stream_, sink_input) < 0)
                 || pa_stream_connect_record(selected_stream_, source_name.c_str(), &buffer_attr, flags) < 0
@@ -374,7 +384,7 @@ bool AudioCapture::Start(const std::string& sink_name, std::shared_ptr<ReplaySto
     }
     stream_open_.store(stream_ || selected_stream_);
     if (stream_open_.load())
-        std::cout << "[Audio] Capturing output monitor: " << source_name << std::endl;
+        std::cout << (microphone_ ? "[Audio] Capturing microphone: " : "[Audio] Capturing output monitor: ") << source_name << std::endl;
     running_.store(true);
     thread_ = std::thread(&AudioCapture::CaptureLoop, this);
     if (sink_name.empty()) watcher_ = std::thread(&AudioCapture::WatchDefaultOutput, this);
@@ -492,7 +502,7 @@ void AudioCapture::CaptureLoop() {
                     stream_open_.store(true);
                     std::lock_guard<std::mutex> lock(source_mutex_);
                     source_name_ = source;
-                    std::cout << "[Audio] Capturing output monitor: " << source << std::endl;
+                    std::cout << (microphone_ ? "[Audio] Capturing microphone: " : "[Audio] Capturing output monitor: ") << source << std::endl;
                 }
             }
             if (!stream_) {

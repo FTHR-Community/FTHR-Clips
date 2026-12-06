@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from ui.style import set_theme_style
 
-import sys
 from ui.icons import IconButton
 
 from PySide6.QtCore import QPoint, Qt
@@ -63,8 +62,7 @@ class _DialogHeader(QFrame):
 
     def mousePressEvent(self, event):  # noqa: N802 - Qt API name
         if event.button() == Qt.MouseButton.LeftButton:
-            if (sys.platform == 'win32'
-                    and start_system_move(self._dialog.windowHandle())):
+            if start_system_move(self._dialog.windowHandle()):
                 self._drag_offset = None
                 event.accept()
                 return

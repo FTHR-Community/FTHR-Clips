@@ -1,0 +1,143 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+  "UUID": "com.fthr.clips",
+  "Name": "FTHRClips",
+  "Version": "1.0.0.0",
+  "Author": "FTHR",
+  "Description": "Control FTHRClips capture and recording through its local authenticated bridge.",
+  "Category": "FTHRClips",
+  "CategoryIcon": "imgs/plugin",
+  "Icon": "imgs/marketplace",
+  "CodePath": "bin/plugin.cjs",
+  "SDKVersion": 2,
+  "Nodejs": {
+    "Version": "20"
+  },
+  "Software": {
+    "MinimumVersion": "7.1"
+  },
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "PropertyInspectorPath": "inspector.html",
+  "Actions": [
+    {
+      "UUID": "com.fthr.clips.save-clip",
+      "Name": "Save Clip",
+      "Tooltip": "Request a replay clip from the current capture.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "Icon": "imgs/save_clip",
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/save_clip",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        },
+        {
+          "Image": "imgs/save_clip-active",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "com.fthr.clips.mark-highlight",
+      "Name": "Mark Highlight",
+      "Tooltip": "Mark a highlight in the current capture.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "Icon": "imgs/mark_highlight",
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/mark_highlight",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        },
+        {
+          "Image": "imgs/mark_highlight-active",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "com.fthr.clips.toggle-recording",
+      "Name": "Toggle Recording",
+      "Tooltip": "Start or stop recording. Live state comes from FTHRClips.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "Icon": "imgs/toggle_recording",
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/toggle_recording",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        },
+        {
+          "Image": "imgs/toggle_recording-active",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "com.fthr.clips.save-screenshot",
+      "Name": "Save Screenshot",
+      "Tooltip": "Request a screenshot from the current capture.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "Icon": "imgs/save_screenshot",
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/save_screenshot",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        },
+        {
+          "Image": "imgs/save_screenshot-active",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    },
+    {
+      "UUID": "com.fthr.clips.status",
+      "Name": "FTHRClips Status",
+      "Tooltip": "Show connection, capture and recording status. Press to refresh.",
+      "Controllers": [
+        "Keypad"
+      ],
+      "Icon": "imgs/status",
+      "DisableAutomaticStates": true,
+      "UserTitleEnabled": false,
+      "States": [
+        {
+          "Image": "imgs/status",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        },
+        {
+          "Image": "imgs/status-active",
+          "TitleAlignment": "bottom",
+          "FontSize": 12
+        }
+      ]
+    }
+  ]
+}

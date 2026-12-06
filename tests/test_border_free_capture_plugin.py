@@ -45,9 +45,8 @@ def test_lifecycle_is_idempotent_and_preserves_preferences(monkeypatch, qtbot):
     assert host.calls == ['register', 'unregister', 'register', 'unregister']
 
 
-@pytest.mark.parametrize('platform', ['linux', 'darwin'])
-def test_non_windows_host_is_unchanged(monkeypatch, platform):
-    monkeypatch.setattr(border_free_capture.sys, 'platform', platform)
+def test_unsupported_host_is_unchanged(monkeypatch):
+    monkeypatch.setattr(border_free_capture.sys, 'platform', 'darwin')
     host = context()
     plugin = border_free_capture.Plugin(host)
     with pytest.raises(RuntimeError, match='requires Windows 10'):
@@ -104,3 +103,34 @@ def test_shipped_packages_match_source(tmp_path):
     rebuilt = build(tmp_path / 'rebuilt.zip').read_bytes()
     assert (ROOT / 'plugin-packages/FTHR-Border-Free-Capture.fthrplugin').read_bytes() == rebuilt
     assert (ROOT / 'examples/plugins/fthr-border-free-capture.zip').read_bytes() == rebuilt
+
+
+def test_wayland_settings_explain_unavailable_policy(qtbot, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QWidget
+    from core.capture_compatibility import border_free_capture_enabled
+    from core.plugin_manager import PluginManager
+    from core.plugin_runtime import PluginRuntime
+
+    monkeypatch.setattr(border_free_capture.sys, 'platform', 'linux')
+    monkeypatch.setenv('WAYLAND_DISPLAY', 'wayland-0')
+    monkeypatch.setenv('DISPLAY', ':0')
+    manager = PluginManager(tmp_path / 'installed')
+    manager.install(build(tmp_path / 'shared.zip'))
+    window = QWidget()
+    qtbot.addWidget(window)
+    window.settings_manager = {'capture_mode': 'window'}
+    changes = []
+    window._on_border_free_capture_changed = lambda: changes.append(True)
+    runtime = PluginRuntime(window, manager)
+    try:
+        runtime.refresh()
+        first = runtime.active['fthr.border-free-capture'][1]
+        runtime.refresh()
+        assert runtime.active['fthr.border-free-capture'][1] is first
+        assert 'Wayland controls its own capture indicators' in first.settings_widget().text()
+        assert not runtime.errors
+        assert not border_free_capture_enabled(window)
+        qtbot.wait(1)
+        assert changes == []
+    finally:
+        runtime.close()

@@ -1,5 +1,7 @@
 """Gary Mode: microphone-reactive, click-through desktop companion."""
 from pathlib import Path
+import sys
+import time
 from PySide6.QtCore import QTimer
 from core.mic_recorder import MicRecorder
 from .gary_overlay import GaryOverlay
@@ -21,6 +23,12 @@ class Plugin:
         self.image_path = object()
         self.retry_ticks = 0
         self.meter_embedded = False
+        self.preview = None
+        self.preview_source = None
+        self.preview_gain = None
+        self.preview_level = 0.0
+        self.preview_sample_time = 0.0
+        self.preview_retry_at = 0.0
 
     def start(self):
         self.overlay = GaryOverlay(Path(__file__).parent / 'assets/gary.png', self.context.window)
@@ -50,6 +58,17 @@ class Plugin:
         if image_path != self.image_path:
             self.overlay.set_image(image_path)
             self.image_path = image_path
+        engine = getattr(self.context.window, 'engine_path', None)
+        if sys.platform.startswith('linux') and engine:
+            if not enabled:
+                self._stop_preview()
+                self.current = 0.0
+                self._display_level(0.0)
+                return
+            level = self._linux_level(str(engine), settings.get('mic_device_id') or '',
+                                      settings.get('mic_volume', 100))
+            self._display_level(level)
+            return
         recorder = MicRecorder()
         config = (settings.get('mic_device_name'), settings.get('mic_volume', 100))
         if not enabled or not recorder.is_available():
@@ -75,15 +94,54 @@ class Plugin:
                 self.context.refresh_microphone_preview()
                 self.retry_ticks = 90
             self.retry_ticks -= 1
+        self._display_level(recorder.latest_level())
+
+    def _display_level(self, level):
+        settings = self.context.settings
         low, high = clamp_thresholds(settings.get('gary_min_level', 55), settings.get('gary_max_level', 85))
-        level = recorder.latest_level()
         self.current = step_intensity(self.current, intensity_for_level(level, low, high))
         self.overlay.set_intensity(self.current)
         if self.panel is not None and not self.meter_embedded:
             self.panel.mic_level_meter._on_level(level)
             self.panel.mic_level_meter._decay_peak()
 
+    def _stop_preview(self):
+        if self.preview is not None:
+            self.preview.stop()
+            self.preview.close()
+            self.preview = None
+        self.preview_level = 0.0
+        self.preview_retry_at = 0.0
+
+    def _linux_level(self, engine, endpoint, gain):
+        from core.linux_microphone_preview import LinuxMicrophone, LinuxMicrophonePreview
+        from PySide6.QtCore import QProcess
+
+        source = LinuxMicrophone(engine, endpoint)
+        now = time.monotonic()
+        if source != self.preview_source:
+            self._stop_preview()
+            self.preview_source = source
+        if self.preview and self.preview.process.state() == QProcess.ProcessState.NotRunning:
+            self._stop_preview()
+            self.preview_retry_at = now + 3
+        if self.preview is None and now >= self.preview_retry_at:
+            self.preview = LinuxMicrophonePreview(self.context.window, source, gain,
+                                                  meter=self._receive_rms)
+            self.preview_gain = gain
+            self.preview.start()
+        elif (self.preview and gain != self.preview_gain
+              and self.preview.process.state() == QProcess.ProcessState.Running):
+            self.preview.set_gain(gain)
+            self.preview_gain = gain
+        return self.preview_level if now - self.preview_sample_time < 0.35 else 0.0
+
+    def _receive_rms(self, value):
+        self.preview_level = min(1.0, max(0.0, value * 4.0))
+        self.preview_sample_time = time.monotonic()
+
     def stop(self):
+        self._stop_preview()
         if self.timer is not None:
             self.timer.stop()
             self.timer.deleteLater()
