@@ -2,6 +2,7 @@ import hashlib
 from http.client import IncompleteRead
 import io
 import json
+import ssl
 from threading import Event
 from urllib.request import Request
 
@@ -13,6 +14,28 @@ from generate_update_manifest import main as generate_manifest
 
 PAYLOAD = b'example installer bytes'
 URL = 'https://downloads.example.test/FTHR-2.1.0-windows-x64.exe'
+
+# Self-signed CA used only to prove CA bundles load into the TLS context.
+TEST_CA_PEM = """-----BEGIN CERTIFICATE-----
+MIIDADCCAeigAwIBAgIUJUcEamk3kdaL2WIK8AkHB/rYvVkwDQYJKoZIhvcNAQEL
+BQAwFzEVMBMGA1UEAwwMRlRIUiBUZXN0IENBMCAXDTI2MTIyNjE2NTEzOFoYDzIx
+MjYxMjAyMTY1MTM4WjAXMRUwEwYDVQQDDAxGVEhSIFRlc3QgQ0EwggEiMA0GCSqG
+SIb3DQEBAQUAA4IBDwAwggEKAoIBAQC52G3sYbwBK6pDpE1Vk+y5qEu596oPh7fb
+QJon9E27A8IW0OChZHdKtEsr8Yu/k7khUar30JJ0RJI4MT6TKEbyo04TBCZKTkCR
+4CO9uYSD197sM8T1gCFE6ZT70Y2MHGkzIKACMHwi33mEPszrAQmgKFCPSabe65oL
+Ps2MG9EzG9z0r7b3KXAcWmBZWxun8K7VkMCrG1vfkQW2Ci79WgdPUwaUZODIjKpp
+lj7bPdgTId8sqPg3TCTU6yHT4eMBs+8juj/UWi2aiMnLXaK7iAP+l9Ipk6o1K3Nj
+l+kkD5avE3rpzl2o5xHZodYOd32EFFX0VKDmoBOqLAtdOUGyJBN5AgMBAAGjQjBA
+MB0GA1UdDgQWBBS31bYXDj7DNuy548pNp+0qfhj6djAPBgNVHRMBAf8EBTADAQH/
+MA4GA1UdDwEB/wQEAwIBBjANBgkqhkiG9w0BAQsFAAOCAQEAXk8gdnk0nFWm15Bo
++7HQ8fmwlhm74CL8eSl1Ju6pl51b4UU23xJZTaTNyaeYSSLURlkQoJIn6Dm8NnjQ
+JSnU41Met8sdza2342P5gJWkq0xCOR1DKX6iiC2VuryINzvuTnuTpeNWWMwSNB26
+WnfdzkL029Z2WMVp6jt0GzQ9+7migRP4DIw0oyQwICk0w+D9wuNfk4b3SfAhY0jp
+RR7+CWJ3hakYyy/2ljv5Y59ek2CEt3mb5pDVrpNJQ16h7kVGIDYHkeixyhF5Sk5Q
+fIKOvMsBdYmnUv5N91iadZveB9uswOy+O3yBzyPYdvhP1rbL7bHukkySU9gPhUy9
+nxNRWw==
+-----END CERTIFICATE-----
+"""
 
 
 def manifest(version='2.1.0', **changes):
@@ -123,10 +146,98 @@ def test_redirect_policy_and_timeout(monkeypatch):
             calls.append((req.full_url, timeout))
             return Response(PAYLOAD, url='http://example.test/a.exe')
 
-    monkeypatch.setattr(updates.request, 'build_opener', lambda handler: Opener())
+    monkeypatch.setattr(updates, '_ssl_context', lambda: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    monkeypatch.setattr(updates.request, 'build_opener', lambda *handlers: Opener())
     with pytest.raises(updates.UpdateError):
         updates._open(URL)
     assert calls == [(URL, updates.REQUEST_TIMEOUT)]
+
+
+def test_ssl_context_loads_configured_ca_bundle(monkeypatch, tmp_path):
+    bundle = tmp_path / 'ca.pem'
+    bundle.write_text(TEST_CA_PEM, encoding='ascii')
+    monkeypatch.setenv('SSL_CERT_FILE', str(bundle))
+    monkeypatch.delenv('SSL_CERT_DIR', raising=False)
+    monkeypatch.setattr(updates.ssl, 'create_default_context',
+                        lambda *args: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    context = updates._ssl_context()
+    assert context.cert_store_stats()['x509_ca'] == 1
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
+def test_ssl_context_falls_back_to_host_ca_bundle(monkeypatch, tmp_path):
+    bundle = tmp_path / 'ca-certificates.crt'
+    bundle.write_text(TEST_CA_PEM, encoding='ascii')
+    monkeypatch.delenv('SSL_CERT_FILE', raising=False)
+    monkeypatch.delenv('SSL_CERT_DIR', raising=False)
+    monkeypatch.setattr(updates.ssl, 'create_default_context',
+                        lambda *args: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    monkeypatch.setattr(updates, 'CA_BUNDLE_FILES',
+                        (str(tmp_path / 'missing.crt'), str(bundle)))
+    monkeypatch.setattr(updates, 'CA_BUNDLE_DIRS', ())
+    context = updates._ssl_context()
+    assert context.cert_store_stats()['x509_ca'] == 1
+    assert context.verify_mode == ssl.CERT_REQUIRED
+    assert context.check_hostname is True
+
+
+def test_ssl_context_missing_configured_bundle_is_reported(monkeypatch, tmp_path):
+    missing = tmp_path / 'missing-ca.pem'
+    monkeypatch.setenv('SSL_CERT_FILE', str(missing))
+    monkeypatch.delenv('SSL_CERT_DIR', raising=False)
+    monkeypatch.setattr(updates.ssl, 'create_default_context',
+                        lambda *args: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    with pytest.raises(updates.UpdateError) as error:
+        updates._ssl_context()
+    assert 'SSL_CERT_FILE' in str(error.value)
+    assert str(missing) in str(error.value)
+
+
+def test_ssl_context_reports_when_no_trusted_ca_is_available(monkeypatch, tmp_path):
+    monkeypatch.delenv('SSL_CERT_FILE', raising=False)
+    monkeypatch.delenv('SSL_CERT_DIR', raising=False)
+    monkeypatch.setattr(updates.ssl, 'create_default_context',
+                        lambda *args: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    monkeypatch.setattr(updates, 'CA_BUNDLE_FILES', (str(tmp_path / 'absent.crt'),))
+    monkeypatch.setattr(updates, 'CA_BUNDLE_DIRS', ())
+    with pytest.raises(updates.UpdateError, match='no trusted CA certificates'):
+        updates._ssl_context()
+
+
+def test_open_uses_verified_https_context(monkeypatch, tmp_path):
+    bundle = tmp_path / 'ca.pem'
+    bundle.write_text(TEST_CA_PEM, encoding='ascii')
+    monkeypatch.setenv('SSL_CERT_FILE', str(bundle))
+    monkeypatch.delenv('SSL_CERT_DIR', raising=False)
+    captured = {}
+
+    class Opener:
+        def open(self, req, timeout):
+            captured['url'] = req.full_url
+            return Response(b'ok')
+
+    def build_opener(*handlers):
+        captured['handlers'] = handlers
+        return Opener()
+
+    monkeypatch.setattr(updates.request, 'build_opener', build_opener)
+    with updates._open(URL) as response:
+        assert response.read() == b'ok'
+    redirect, https = captured['handlers']
+    assert isinstance(redirect, updates._HTTPSRedirectHandler)
+    assert isinstance(https, updates.request.HTTPSHandler)
+    assert https._context.verify_mode == ssl.CERT_REQUIRED
+    assert https._context.check_hostname is True
+    assert captured['url'] == URL
+
+
+def test_check_reports_update_found_and_none_when_current(monkeypatch):
+    serve(monkeypatch, json.dumps(manifest('2.1.1')).encode())
+    release = updates.check_for_update('https://example.test/updates.json', '2.1.0')
+    assert release is not None and release.version == '2.1.1'
+    serve(monkeypatch, json.dumps(manifest('2.1.0')).encode())
+    assert updates.check_for_update('https://example.test/updates.json', '2.1.0') is None
 
 
 def test_download_verified_and_atomic(monkeypatch, tmp_path):
