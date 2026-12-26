@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import ssl
 import tempfile
 import time
 from urllib import error, parse, request
@@ -20,6 +21,23 @@ MAX_INSTALLER_BYTES = 2 * 1024**3
 REQUEST_TIMEOUT = 30
 DOWNLOAD_TIMEOUT = 30 * 60
 MAX_NOTES_LENGTH = 8000
+
+# Standard host CA bundle locations, checked when the TLS defaults find no
+# certificates. PyInstaller Linux bundles carry the build host's OpenSSL, whose
+# compiled-in CA paths can be absent on the machine running the AppImage.
+CA_BUNDLE_FILES = (
+    '/etc/ssl/certs/ca-certificates.crt',
+    '/etc/pki/tls/certs/ca-bundle.crt',
+    '/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem',
+    '/etc/ssl/ca-bundle.pem',
+    '/var/lib/ca-certificates/ca-bundle.pem',
+    '/etc/ssl/cert.pem',
+    '/etc/pki/tls/cacert.pem',
+)
+CA_BUNDLE_DIRS = (
+    '/etc/ssl/certs',
+    '/etc/pki/tls/certs',
+)
 _VERSION = re.compile(
     r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
     r'(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?'
@@ -85,9 +103,68 @@ class _HTTPSRedirectHandler(request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _load_ca_location(context, path, source):
+    """Load one CA bundle file or hashed certificate directory into context."""
+    bundle = Path(path)
+    try:
+        if bundle.is_file():
+            context.load_verify_locations(cafile=str(bundle))
+        elif bundle.is_dir():
+            context.load_verify_locations(capath=str(bundle))
+        else:
+            raise UpdateError(
+                f'Could not check for updates: {source} CA path does not exist: {path}')
+    except OSError as exc:
+        raise UpdateError(
+            f'Could not check for updates: {source} CA bundle could not be loaded: '
+            f'{path}: {exc}') from exc
+
+
+def _ssl_context():
+    """Return a client TLS context that verifies servers against trusted CAs.
+
+    SSL_CERT_FILE and SSL_CERT_DIR override discovery and must be usable. Without
+    them, load the host's standard CA bundle in addition to the default store;
+    when nothing is found, fail with a clear error instead of an empty store.
+    Certificate and hostname verification always stay enabled.
+    """
+    env_file = os.environ.get('SSL_CERT_FILE')
+    env_dir = os.environ.get('SSL_CERT_DIR')
+    for source, path in (('SSL_CERT_FILE', env_file), ('SSL_CERT_DIR', env_dir)):
+        if path and not Path(path).exists():
+            raise UpdateError(
+                f'Could not check for updates: {source} CA path does not exist: {path}')
+    context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    if env_file:
+        _load_ca_location(context, env_file, 'SSL_CERT_FILE')
+    if env_dir:
+        _load_ca_location(context, env_dir, 'SSL_CERT_DIR')
+    if not env_file and not env_dir:
+        for candidate in (*CA_BUNDLE_FILES, *CA_BUNDLE_DIRS):
+            if not os.path.exists(candidate):
+                continue
+            try:
+                _load_ca_location(context, candidate, 'system')
+            except UpdateError:
+                # A broken candidate must not hide a usable bundle later in the
+                # list; the trust-store check below fails if none loaded.
+                continue
+            if context.cert_store_stats().get('x509_ca', 0) > 0:
+                break
+    if context.cert_store_stats().get('x509_ca', 0) <= 0:
+        raise UpdateError(
+            'Could not check for updates: no trusted CA certificates were found. '
+            "Install the system ca-certificates package or set SSL_CERT_FILE.")
+    if context.verify_mode != ssl.CERT_REQUIRED or not context.check_hostname:
+        raise UpdateError(
+            'Could not check for updates: TLS certificate verification is disabled.')
+    return context
+
+
 def _open(url):
     _https_url(url)
-    opener = request.build_opener(_HTTPSRedirectHandler())
+    opener = request.build_opener(_HTTPSRedirectHandler(),
+                                  request.HTTPSHandler(context=_ssl_context()))
     response = opener.open(request.Request(url, headers={
         'User-Agent': 'FTHR-Clips-Updater/1', 'Cache-Control': 'no-cache',
         'Accept-Encoding': 'identity',
