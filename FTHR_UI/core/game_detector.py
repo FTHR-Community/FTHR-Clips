@@ -22,7 +22,7 @@ from typing import Callable, Optional
 from PySide6.QtCore import QObject, QTimer, Signal
 from core.compositor import detect_compositor
 from core import linux_tools
-from core.x11_windows import native_x11, query_windows
+from core.x11_windows import native_x11, query_windows, query_xwayland_windows
 
 
 def _enumerate_via_hyprctl() -> list:
@@ -46,8 +46,27 @@ def _enumerate_via_hyprctl() -> list:
         return []
 
 
+def _xprop_fullscreen(window_id: str, xprop: Optional[str]) -> bool:
+    """Read the EWMH fullscreen state when xprop is installed."""
+    if not xprop:
+        return False
+    try:
+        result = subprocess.run(
+            [xprop, '-id', window_id, '_NET_WM_STATE'],
+            capture_output=True, timeout=1)
+    except Exception:
+        return False
+    return (result.returncode == 0
+            and '_NET_WM_STATE_FULLSCREEN' in result.stdout.decode(errors='replace'))
+
+
 def _enumerate_via_xdotool() -> list:
-    """List visible windows via xdotool + xprop on X11/XWayland."""
+    """List visible windows via xdotool on X11/XWayland.
+
+    xprop only adds fullscreen state. Without it windows are still listed so
+    Settings and Manual games can show and select them; they are just not
+    heuristically marked as games.
+    """
     if not linux_tools.available('xdotool'):
         return []
     try:
@@ -57,37 +76,67 @@ def _enumerate_via_xdotool() -> list:
             capture_output=True, timeout=3)
         if result.returncode != 0:
             return []
-        window_ids = [value.strip() for value in result.stdout.decode().splitlines()
+        window_ids = [value.strip() for value in result.stdout.decode(errors='replace').splitlines()
                       if value.strip()]
     except Exception:
         return []
 
+    xprop = linux_tools.path('xprop')
     windows = []
     for window_id in window_ids[:50]:
         try:
             result_name = subprocess.run(
                 [linux_tools.require('xdotool'), 'getwindowname', window_id],
                 capture_output=True, timeout=1)
-            title = result_name.stdout.decode().strip()
+            title = result_name.stdout.decode(errors='replace').strip()
             if not title:
                 continue
-
-            is_game = False
-            xprop = linux_tools.path('xprop')
-            result_prop = subprocess.run(
-                [xprop, '-id', window_id, '_NET_WM_STATE'],
-                capture_output=True, timeout=1)
-            if result_prop.returncode == 0:
-                is_game = '_NET_WM_STATE_FULLSCREEN' in result_prop.stdout.decode()
 
             windows.append({
                 'hwnd': int(window_id) & 0xFFFFFFFF,
                 'display_name': title,
                 'title': title,
-                'is_game': is_game,
+                'is_game': _xprop_fullscreen(window_id, xprop),
             })
         except Exception:
             continue
+    return windows
+
+
+def _enumerate_via_wmctrl() -> list:
+    """List X11/XWayland windows with wmctrl when xdotool is unavailable."""
+    if not linux_tools.available('wmctrl'):
+        return []
+    try:
+        result = subprocess.run(
+            [linux_tools.require('wmctrl'), '-l', '-p', '-x'],
+            capture_output=True, timeout=3)
+        if result.returncode != 0:
+            return []
+        lines = result.stdout.decode(errors='replace').splitlines()
+    except Exception:
+        return []
+
+    xprop = linux_tools.path('xprop')
+    windows = []
+    for line in lines[:50]:
+        # wmctrl -l -p -x: id desktop pid class host title
+        parts = line.split(None, 5)
+        if len(parts) < 6:
+            continue
+        try:
+            hwnd = int(parts[0], 16) & 0xFFFFFFFF
+        except ValueError:
+            continue
+        title = parts[5].strip()
+        if not hwnd or not title:
+            continue
+        windows.append({
+            'hwnd': hwnd,
+            'display_name': title,
+            'title': title,
+            'is_game': _xprop_fullscreen(str(hwnd), xprop),
+        })
     return windows
 
 
@@ -99,15 +148,68 @@ def _enumerate_linux_windows() -> list:
     compositor = detect_compositor()
     if compositor == 'hyprland':
         return _enumerate_via_hyprctl()
-    return _enumerate_via_xdotool()
+    windows = query_xwayland_windows()
+    if not windows:
+        windows = _enumerate_via_xdotool()
+    if not windows:
+        windows = _enumerate_via_wmctrl()
+    return windows
+
+
+def _xwayland_enumeration_available() -> bool:
+    """True when the bundled Xlib can inspect an XWayland DISPLAY."""
+    if not sys.platform.startswith('linux') or not os.environ.get('DISPLAY'):
+        return False
+    try:
+        from Xlib import display as xlib_display
+    except ImportError:
+        return False
+    del xlib_display
+    return True
+
+
+def _linux_enumeration_available() -> bool:
+    """True when a compositor window inventory backend can run."""
+    if detect_compositor() == 'hyprland':
+        return linux_tools.available('hyprctl')
+    return (_xwayland_enumeration_available()
+            or linux_tools.available('xdotool')
+            or linux_tools.available('wmctrl'))
+
+
+def game_window_from_record(window: object) -> Optional[GameWindow]:
+    """Build the GameWindow view used for manual and blacklist rule matching."""
+    if not isinstance(window, dict):
+        return None
+    try:
+        hwnd = int(window.get('hwnd', 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    if not hwnd:
+        return None
+    try:
+        pid = int(window.get('pid', 0) or 0)
+    except (TypeError, ValueError):
+        pid = 0
+    return GameWindow(
+        hwnd=hwnd,
+        pid=pid,
+        title=str(window.get('title') or window.get('display_name') or ''),
+        exe_path=str(window.get('exe_path') or ''),
+        exe_name=str(window.get('exe_name') or ''),
+        class_name=str(window.get('class_name') or ''),
+    )
 
 
 class GameDetector(QObject):
+    """Poll compositor window inventories for new fullscreen/manual games."""
+
     game_appeared = Signal(dict)   # new is_game=True window
     game_closed   = Signal(int)    # hwnd of a game that disappeared
     _windows_enumerated = Signal(list)  # worker thread → main thread
 
-    def __init__(self, enumerate_fn=None, parent=None):
+    def __init__(self, enumerate_fn=None, parent=None, *,
+                 custom_game_rules=(), blacklist_rules=()):
         super().__init__(parent)
         if enumerate_fn is None:
             if sys.platform == 'win32':
@@ -115,22 +217,87 @@ class GameDetector(QObject):
                 enumerate_fn = _enumerate_capturable_windows
             else:
                 enumerate_fn = _enumerate_linux_windows
+        self._default_linux_enumeration = enumerate_fn is _enumerate_linux_windows
         self._enumerate = enumerate_fn
+        self._custom_game_rules = normalise_custom_game_rules(custom_game_rules)
+        self._blacklist_rules = normalise_custom_game_rules(blacklist_rules)
         self._known: dict[int, dict] = {}   # hwnd → window dict
+        self._suppressed: set[int] = set()
         self._poll_running = False          # skip ticks while worker is busy
         self._timer = QTimer(self)
         self._timer.setInterval(3000)
-        # subprocess calls) — never run that on the Qt main thread. The worker
+        # Enumeration shells out to helper tools (dozens of blocking
+        # subprocess calls), so never run it on the Qt main thread. The worker
         # thread enumerates; results come back via queued signal.
         self._timer.timeout.connect(self._start_poll)
         self._windows_enumerated.connect(self._apply_windows)
 
-    def start(self):
+    @property
+    def available(self) -> bool:
+        if self._default_linux_enumeration:
+            return _linux_enumeration_available()
+        return True
+
+    @property
+    def unavailable_reason(self) -> str:
+        if self.available:
+            return ''
+        if detect_compositor() == 'hyprland':
+            return linux_tools.missing_message('hyprctl')
+        return linux_tools.missing_message('xdotool')
+
+    @property
+    def is_running(self) -> bool:
+        return self._timer.isActive()
+
+    def start(self) -> bool:
+        if not self.available:
+            self.stop()
+            return False
         self._known.clear()
+        self._suppressed.clear()
         self._timer.start()
+        return True
 
     def stop(self):
         self._timer.stop()
+
+    def set_enabled(self, enabled: bool) -> bool:
+        if not enabled:
+            self.stop()
+            return True
+        if not self.available:
+            self.stop()
+            return False
+        if not self._timer.isActive():
+            self.start()
+        return True
+
+    def set_custom_game_rules(self, rules: object):
+        self._custom_game_rules = normalise_custom_game_rules(rules)
+
+    def set_blacklist_rules(self, rules: object):
+        self._blacklist_rules = normalise_custom_game_rules(rules)
+
+    def reconsider_current_game(self) -> None:
+        """Forget emitted windows so the next poll can offer current games."""
+        if not self._timer.isActive():
+            return
+        self._known.clear()
+        self._suppressed.clear()
+
+    def suppress(self, window: object) -> None:
+        if isinstance(window, dict):
+            try:
+                hwnd = int(window.get('hwnd', 0) or 0)
+            except (TypeError, ValueError):
+                hwnd = 0
+        elif isinstance(window, GameWindow):
+            hwnd = int(window.hwnd or 0)
+        else:
+            hwnd = 0
+        if hwnd:
+            self._suppressed.add(hwnd)
 
     def _start_poll(self):
         if self._poll_running:
@@ -149,14 +316,45 @@ class GameDetector(QObject):
         threading.Thread(target=_work, daemon=True,
                          name='fthr-game-detect').start()
 
+    def _game_windows(self, windows: list) -> list:
+        games = []
+        for window in windows or ():
+            if not isinstance(window, dict):
+                continue
+            try:
+                hwnd = int(window.get('hwnd', 0) or 0)
+            except (TypeError, ValueError):
+                continue
+            if not hwnd:
+                continue
+            rule_window = game_window_from_record(window)
+            if (self._blacklist_rules and rule_window is not None
+                    and matching_custom_game_rule(
+                        rule_window, self._blacklist_rules) is not None):
+                continue
+            is_game = bool(window.get('is_game'))
+            if (not is_game and self._custom_game_rules and rule_window is not None
+                    and matching_custom_game_rule(
+                        rule_window, self._custom_game_rules) is not None):
+                is_game = True
+            if is_game:
+                games.append({**window, 'hwnd': hwnd})
+        return games
+
+    def _update_games(self, games: list) -> None:
+        live = {window['hwnd']: window for window in games}
+        self._suppressed.intersection_update(live)
+        current = {hwnd: window for hwnd, window in live.items()
+                   if hwnd not in self._suppressed}
+        self._diff_and_emit(current)
+
     def _apply_windows(self, windows: list):
         self._poll_running = False
-        self._diff_and_emit({w['hwnd']: w for w in windows if w.get('is_game')})
+        self._update_games(self._game_windows(windows))
 
     def _poll(self):
         """Synchronous poll — used by tests and as a manual refresh."""
-        current = {w['hwnd']: w for w in self._enumerate() if w.get('is_game')}
-        self._diff_and_emit(current)
+        self._update_games(self._game_windows(self._enumerate()))
 
     def _diff_and_emit(self, current: dict):
         for hwnd, window in current.items():
@@ -969,8 +1167,19 @@ class ForegroundGameDetector(QObject):
 
     def suppress(self, window: Optional[GameWindow]):
         """Ignore a prompted candidate until it leaves the foreground."""
+        if isinstance(window, GameWindow):
+            identity = window.identity
+        elif isinstance(window, dict):
+            try:
+                identity = (int(window.get('pid', 0) or 0),
+                            int(window.get('hwnd', 0) or 0))
+            except (TypeError, ValueError):
+                identity = None
+        else:
+            identity = None
         with self._lock:
-            self._suppressed_identity = window.identity if window else None
+            self._suppressed_identity = (
+                identity if identity and identity[1] else None)
 
     def reconsider_current_game(self):
         """Require fresh observations after an explicit detection choice.
@@ -1098,6 +1307,7 @@ __all__ = [
     'ForegroundGameDetector',
     'GameDetector',
     'GameWindow',
+    'game_window_from_record',
     'get_foreground_window',
     'get_window_info',
     'is_capture_window_valid',

@@ -19,12 +19,12 @@ _TOOLS: dict[str, tuple[bool, str]] = {
     # name:            (required_for_its_feature, what it is used for)
     'hyprctl':  (True,  'Hyprland hotkey binds and window/game detection'),
     'xdotool':  (True,  'window focus and game detection on X11/XWayland'),
-    'xprop':    (False, 'fullscreen detection on X11 (falls back to geometry)'),
+    'xprop':    (False, 'fullscreen state for game detection on X11/XWayland'),
     'xrandr':   (True,  'selected-monitor geometry for native X11 capture'),
     'grim':     (True,  'Wayland screenshots'),
     'nc':       (True,  'the hotkey socket client used by compositor binds'),
     'xdg-open': (False, 'opening the clips folder in a file manager'),
-    'wmctrl':   (False, 'alternative window listing when xdotool is absent'),
+    'wmctrl':   (False, 'window listing on X11/XWayland when xdotool is absent'),
 }
 
 

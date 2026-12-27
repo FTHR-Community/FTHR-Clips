@@ -92,6 +92,91 @@ def query_windows(*, xid=None, foreground=False, own_pid=None):
         return []
 
 
+def _window_title(dpy, window):
+    utf8_title = _property(dpy, window, '_NET_WM_NAME')
+    if utf8_title is not None and utf8_title.value:
+        value = utf8_title.value
+        if isinstance(value, bytes):
+            return value.decode('utf-8', 'replace').strip()
+        try:
+            return bytes(value).decode('utf-8', 'replace').strip()
+        except (TypeError, ValueError):
+            return str(value).strip()
+    title = window.get_wm_name()
+    if isinstance(title, bytes):
+        title = title.decode('utf-8', 'replace')
+    return str(title or '').strip()
+
+
+def _window_pid(dpy, window):
+    try:
+        pid_prop = _property(dpy, window, '_NET_WM_PID')
+        if pid_prop is None or isinstance(pid_prop.value, (bytes, str)):
+            return 0
+        return int(pid_prop.value[0]) if pid_prop.value else 0
+    except Exception:
+        return 0
+
+
+def query_xwayland_windows():
+    """List viewable XWayland windows for Wayland window/game inventory.
+
+    Read-only EWMH data only; this never supplies capture or executable
+    ownership, which still requires native X11's X-Resource identity.
+    """
+    if sys.platform != 'linux' or not os.environ.get('DISPLAY'):
+        return []
+    try:
+        from Xlib import X, display, error
+        with closing(display.Display()) as dpy:
+            root = dpy.screen().root
+            clients = _property(dpy, root, '_NET_CLIENT_LIST_STACKING')
+            if clients is not None and clients.value:
+                ids = clients.value
+            else:
+                ids = [w.id for w in root.query_tree().children]
+            fullscreen_atom = dpy.intern_atom('_NET_WM_STATE_FULLSCREEN')
+            found = []
+            for wid in ids:
+                if not wid:
+                    continue
+                try:
+                    window = dpy.create_resource_object(
+                        'window', int(wid))
+                    if window.get_attributes().map_state != X.IsViewable:
+                        continue
+                    title = _window_title(dpy, window)
+                    if not title:
+                        continue
+                    try:
+                        classes = window.get_wm_class() or ()
+                    except (error.XError, OSError, ValueError, TypeError):
+                        classes = ()
+                    try:
+                        state = _property(dpy, window, '_NET_WM_STATE')
+                        fullscreen = bool(
+                            state is not None
+                            and fullscreen_atom in (state.value or ()))
+                    except (error.XError, TypeError, ValueError):
+                        fullscreen = False
+                    found.append({
+                        'hwnd': int(wid) & 0xFFFFFFFF,
+                        'title': title,
+                        'display_name': title,
+                        'class_name': str(classes[-1]) if classes else '',
+                        'pid': _window_pid(dpy, window),
+                        'is_game': fullscreen,
+                    })
+                except (error.XError, OSError, ValueError, IndexError, TypeError):
+                    continue  # A closed window can vanish during lookup.
+            return found
+    except (ImportError, OSError, ValueError):
+        return []
+    except Exception:
+        # Xlib uses separate exceptions for a failed connection and a closed display.
+        return []
+
+
 def open_visualizer(dpy, xid, identity):
     """Sample the selected window's backing pixmap, including when it is covered."""
     from Xlib import X, error
