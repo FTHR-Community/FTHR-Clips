@@ -304,7 +304,8 @@ fails at runtime with `OSError: PortAudio library not found`. `pip install
 sounddevice` does not fix it — the missing piece is the system library.
 
 Optional helpers, each enabling one feature: `hyprctl` (Hyprland binds),
-`xdotool` + `xprop` (X11 window and game detection), `grim` (Wayland
+`xdotool` + `xprop` (fallback X11/XWayland window listing and fullscreen game
+detection; `wmctrl` can list windows when `xdotool` is absent), `grim` (Wayland
 screenshots), `openbsd-netcat` (hotkey socket client), `xdg-utils` (open clips
 folder). Check what you have:
 

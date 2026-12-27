@@ -232,8 +232,10 @@ from core.hotkey_manager import HotkeyManager
 from core.x11_windows import native_x11, supports_window_identity
 from core.game_detector import (
     ForegroundGameDetector,
+    GameDetector,
     GameWindow,
     crop_profile_for_window,
+    game_window_from_record,
     get_window_info,
     is_fthr_application_executable,
     is_capture_window_valid,
@@ -1892,6 +1894,7 @@ class GameDetectionPopup(_PopupPanel):
         self._enabled = self.sm.get('game_detection_enabled', True) is not False
         self._custom_rules = list(normalise_custom_game_rules(
             self.sm.get('game_detection_custom_games', [])))
+        self._running_windows: list[dict] = []
         self._build_ui()
 
     def _build_ui(self):
@@ -2168,6 +2171,7 @@ class GameDetectionPopup(_PopupPanel):
         selected = self.running_window_combo.currentData()
         self.running_window_combo.clear()
         windows = _enumerate_capturable_windows(include_icons=False)
+        self._running_windows = list(windows or ())
         for window in windows:
             self.running_window_combo.addItem(
                 f"{window['display_name']} · {window['title']}", window['hwnd'])
@@ -2181,13 +2185,42 @@ class GameDetectionPopup(_PopupPanel):
         from core.game_detector import get_window_info
         hwnd = self.running_window_combo.currentData()
         window = get_window_info(hwnd) if hwnd else None
-        if window is None:
+        record = None
+        if window is None and hwnd:
+            try:
+                target_hwnd = int(hwnd)
+            except (TypeError, ValueError):
+                target_hwnd = 0
+            if target_hwnd:
+                for item in getattr(self, '_running_windows', ()):
+                    if not isinstance(item, dict):
+                        continue
+                    try:
+                        item_hwnd = int(item.get('hwnd', 0) or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if item_hwnd == target_hwnd:
+                        record = item
+                        break
+        if window is None and record is None:
             self._set_browser_status('That window has closed. Refresh the list.', error=True)
             return
-        rule = {'exe_path': window.exe_path, 'exe_name': window.exe_name,
-                'title_contains': '' if window.exe_path or window.exe_name else window.title}
+        if window is not None:
+            rule = {'exe_path': window.exe_path, 'exe_name': window.exe_name,
+                    'title_contains': '' if window.exe_path or window.exe_name else window.title}
+        else:
+            # Wayland/XWayland enumeration has no verified process identity;
+            # match the title so the window can still be added or blocked.
+            exe_path = str(record.get('exe_path', '') or '').strip()
+            exe_name = str(record.get('exe_name', '') or '').strip()
+            title = str(record.get('title', '')
+                        or record.get('display_name', '') or '').strip()
+            rule = {'exe_path': exe_path, 'exe_name': exe_name,
+                    'title_contains': '' if exe_path or exe_name else title}
         rules = list(normalise_custom_game_rules([rule]))
         if not rules:
+            self._set_browser_status(
+                'That window cannot be added. Refresh the list.', error=True)
             return
         if blacklist:
             blocked = list(normalise_custom_game_rules(
@@ -2970,14 +3003,14 @@ class MainWindow(QMainWindow):
         self._fallback_watch_timer.setInterval(1000)
         self._fallback_watch_timer.timeout.connect(self._on_game_lost)
 
-        self._game_detector = ForegroundGameDetector(
-            self,
-            custom_game_rules=self.settings_manager.get(
-                'game_detection_custom_games', []),
-            blacklist_rules=self.settings_manager.get('game_detection_blacklist', []),
-        )
-        self._game_detector.game_detected.connect(self._on_game_detected)
-        self._game_detector.game_lost.connect(self._on_game_lost)
+        self._game_detector = MainWindow._create_game_detector(
+            self.settings_manager, self)
+        if isinstance(self._game_detector, GameDetector):
+            self._game_detector.game_appeared.connect(self._on_game_appeared)
+            self._game_detector.game_closed.connect(self._on_game_closed)
+        else:
+            self._game_detector.game_detected.connect(self._on_game_detected)
+            self._game_detector.game_lost.connect(self._on_game_lost)
 
         self._focus_monitor = FocusMonitor()
         self._focus_monitor.focus_lost.connect(self._on_focus_lost)
@@ -8175,6 +8208,23 @@ class MainWindow(QMainWindow):
         print('[GameDetection] Startup source reset to Desktop; '
               'waiting for a stable game candidate')
 
+    @staticmethod
+    def _create_game_detector(settings_manager, parent=None):
+        """Use verified foreground identity where available, else compositor enumeration."""
+        custom_rules = settings_manager.get('game_detection_custom_games', [])
+        blacklist_rules = settings_manager.get('game_detection_blacklist', [])
+        if sys.platform.startswith('linux') and not native_x11():
+            return GameDetector(
+                parent=parent,
+                custom_game_rules=custom_rules,
+                blacklist_rules=blacklist_rules,
+            )
+        return ForegroundGameDetector(
+            parent,
+            custom_game_rules=custom_rules,
+            blacklist_rules=blacklist_rules,
+        )
+
     def _start_game_detection(self) -> None:
         """Start detection after the initial engine launch is queued."""
         if not getattr(self, '_file_operations_ready', True):
@@ -8184,7 +8234,9 @@ class MainWindow(QMainWindow):
         if not self._game_detector.start():
             button = getattr(self, 'game_detection_btn', None)
             if button is not None:
-                button.setToolTip('Game detection is unavailable on this platform.')
+                reason = getattr(self._game_detector, 'unavailable_reason', '')
+                button.setToolTip(
+                    reason or 'Game detection is unavailable on this platform.')
 
     def _on_manual_capture_source_intent(self, _authority: str = 'manual') -> None:
         """Invalidate queued automatic switches after any direct source choice."""
@@ -8297,7 +8349,8 @@ class MainWindow(QMainWindow):
             return 0
 
     def _suppress_game_candidate(self, window) -> None:
-        if isinstance(window, GameWindow) and hasattr(self._game_detector, 'suppress'):
+        if (isinstance(window, (GameWindow, dict))
+                and hasattr(self._game_detector, 'suppress')):
             self._game_detector.suppress(window)
 
     def _game_candidate_authorized(self) -> bool:
@@ -8400,9 +8453,14 @@ class MainWindow(QMainWindow):
         self._handle_game_candidate(window)
 
     def _game_candidate_blocked(self, window) -> bool:
-        return bool(isinstance(window, GameWindow)
-                    and matching_custom_game_rule(window, self.settings_manager.get(
-                        'game_detection_blacklist', [])))
+        rules = self.settings_manager.get('game_detection_blacklist', [])
+        if isinstance(window, GameWindow):
+            return bool(matching_custom_game_rule(window, rules))
+        if isinstance(window, dict):
+            record = game_window_from_record(window)
+            return bool(record is not None
+                        and matching_custom_game_rule(record, rules))
+        return False
 
     def _handle_game_candidate(self, window) -> None:
         if not MainWindow._game_candidate_authorized(self):
@@ -9216,12 +9274,19 @@ class MainWindow(QMainWindow):
             exe_path = ''
         live_identity = saved_identity if isinstance(saved_identity, dict) else None
         if not supports_window_identity():
-            linux_hwnd = source_map.get('hwnd', hwnd) if source_map else hwnd
-            try:
-                linux_hwnd = int(linux_hwnd or 0)
-            except (TypeError, ValueError):
-                linux_hwnd = 0
-            live_identity = {'hwnd': linux_hwnd} if linux_hwnd > 0 else None
+            if sys.platform.startswith('linux'):
+                # Wayland window capture is owned by the ScreenCast portal and
+                # the Linux engine rejects an XID there. Keep the stored HWND
+                # only as an opaque selection token; the engine gets hwnd=0 so
+                # it opens the desktop's window picker.
+                live_identity = None
+            else:
+                linux_hwnd = source_map.get('hwnd', hwnd) if source_map else hwnd
+                try:
+                    linux_hwnd = int(linux_hwnd or 0)
+                except (TypeError, ValueError):
+                    linux_hwnd = 0
+                live_identity = {'hwnd': linux_hwnd} if linux_hwnd > 0 else None
         display_name = str(values.get('target_window_name', '') or '')
         if source_map:
             display_name = str(source_map.get(
@@ -9449,7 +9514,9 @@ class MainWindow(QMainWindow):
         identity = source.live_identity
         if sys.platform.startswith('linux') and identity is None:
             # The portal validates the selected window when it opens the stream.
-            return source.authority == 'manual'
+            # Automatic game detection still goes through that user-approved
+            # picker because Wayland has no local XID capture handoff.
+            return source.authority in {'manual', 'automatic'}
         if not isinstance(identity, dict) and identity is not None:
             identity = dict(identity)
         identity = identity or {}
